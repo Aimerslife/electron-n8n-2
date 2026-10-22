@@ -1,0 +1,415 @@
+/**
+ * FlowPilot Design Tokens —— 唯一真源（SSOT）
+ *
+ * 设计语言：Aura（slate 近单色体系）
+ *   1. 结构来自 1px hairline（#e2e8f0），而不是阴影 —— 卡片是「描边」出来的，不是「浮起」出来的。
+ *   2. Ink Black（#020617）是唯一的主色/激活色：主按钮、激活导航块、选中芯片、进度填充。
+ *   3. #f1f5f9 是通用的「悬停 / 选中 / 凹陷」填充，一个 token 取代所有灰调与蓝调。
+ *   4. 彩色只属于「数据与状态」：图表、涨跌、状态徽标是屏幕上唯一的高饱和像素。
+ *   5. 圆角阶梯固定：4 气泡 → 6 芯片 → 8 输入/导航行 → 10 内嵌 → 12 按钮/卡片 → 16 工作区/弹窗 → 999 胶囊。
+ *   6. 字号阶梯固定：11 徽标/元信息 → 12 标签 → 13 正文 → 16 分节 → 24 KPI → 26 页标题。
+ *      （整体比原阶梯紧凑 1–2px：桌面端信息密度优先，11px 为可读下限、不再下调。）
+ *      字重阶梯固定：400 / 500 / 600 / 700，其中 600 是「标题字重」，只有页标题与 KPI 到 700。
+ *
+ * 命名约定：
+ *   --surface-*  背景；--text-*  文字；--border-*  描边；--r-*  圆角；--shadow-*  阴影；--state-*  语义状态。
+ *   变量名保持与旧版一致（surface-panel / text-secondary / r-card …），因此全部视图会自动换肤；
+ *   新增的 Aura 语义名（surface-rail / text-body / border-strong …）作为更精确的表达补充。
+ */
+
+:root {
+  /* ---- 字体族 ----
+     拉丁字形走本地打包的 Inter Variable；
+     中日韩字形由 unicode-range 自动落到 PingFang / YaHei UI —— 两者在同一行内不会互相打架。
+     Aura 规范：UI 与数字共用同一字族，数字启用 tabular figures 对齐；等宽只用于「代码 / 选择器 / 原始 ID」。 */
+  --font-sans: 'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC',
+    'Microsoft YaHei UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', 'Cascadia Code',
+    'SFMono-Regular', Consolas, monospace;
+
+  /* ---- 图标尺寸刻度 ----
+     lucide 是 24px 网格 + 2px 描边：缩到 13px 时描边只剩 ~1.08px，再小就会出现「灰糊」。
+     Aura 规范：图标 16–20px。12px 作为本应用的可读下限保留。
+     控件整体缩一档后，图标同步下调 1px，避免「图标比文字大一号」。 */
+  --icon-xs: 12px;
+  --icon-sm: 12px;
+  --icon-md: 14px;
+  --icon-lg: 16px;
+  --icon-xl: 18px;
+
+  /* ---- 控件字号（输入 / 选择 / 按钮内部的文字） ----
+     与下方高度成比例：文字 12px 配 32px 输入框、11px 配 28px 小控件。
+     自研组件与 PrimeVue 预设都读这两个变量，改一处即可整体缩放。 */
+  --fs-control: 12px;
+  --fs-control-sm: 11px;
+
+  /* ---- 结构尺寸（4px 基数） ---- */
+  --w-rail: 64px; /* Aura Icon Rail：64–68px */
+  --h-titlebar: 40px;
+  --h-toolbar: 48px;
+  --h-pagehead: 72px; /* eyebrow → title → subtitle 三段式头部 */
+  --h-statusbar: 28px;
+  --h-row: 40px; /* 列表 / 侧栏行 */
+  --h-row-table: 48px; /* 数据表行（Aura：48–56px） */
+  --h-input-sm: 28px;
+  --h-input: 32px; /* 输入 / 选择：与 12px 控件字号同比例 */
+  --h-btn-xs: 22px;
+  --h-btn-sm: 28px; /* 与 --h-input-sm 对齐，工具条里并排不出现高低差 */
+  --h-btn: 32px; /* 与 --h-input 对齐 */
+  --h-control-min: 38px;
+  /* 图标按钮：24 用于卡片/行内工具条，28 与 --h-btn-sm 对齐，32 与 --h-btn 对齐 */
+  --h-icon-btn-sm: 24px;
+  --h-icon-btn-md: 28px;
+  --h-icon-btn-lg: 32px;
+  --h-btn-lg: 36px;
+
+  /* ---- 间距（4px 基数：4,6,8,10,12,14,16,20,24,32,40） ---- */
+  --pad-page: 24px;
+  --pad-panel: 16px;
+  --pad-panel-lg: 20px;
+  --gutter-panel: 16px;
+
+  /* ---- 圆角阶梯（Aura 固定六档） ---- */
+  --r-xs: 4px; /* 气泡尾巴、柱状图顶端 */
+  --r-chip: 6px; /* 芯片 / 标签 / 轨道内的激活段 */
+  --r-field: 8px; /* 输入 / 下拉 / 导航行 / 图标块 / 内嵌徽标 */
+  --r-btn: 12px; /* 所有按钮（用户指定 12px） */
+  --r-inner: 10px; /* 拖放区 / 缩略图 / 内嵌容器 */
+  --r-card: 12px; /* 卡片 / 面板 / 产品标识块 */
+  --r-feature: 16px; /* 工作区表面 / 弹窗 */
+  --r-pill: 999px; /* 状态胶囊 / 开关 / 进度条 / 头像 / 圆形按钮 */
+  --r-circle: 50%;
+
+  /* ---- 动效（方正、干脆，禁止弹簧） ---- */
+  --t-fast: 120ms;
+  --t-base: 180ms;
+  --t-slow: 240ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* ---- 层级 ---- */
+  --z-panel: 10;
+  --z-sticky: 20;
+  --z-rail: 30;
+  --z-popover: 40;
+  --z-dialog: 50;
+  --z-toast: 60;
+
+  /* ---- 数据可视化（Aura 限定五色，不用于 chrome） ---- */
+  --viz-slate-dark: #94a3b8; /* 堆叠柱下层 / 主序列 */
+  --viz-slate-light: #cbd5e1; /* 堆叠柱上层 / 次序列 */
+  --viz-amber: #f59e0b;
+  --viz-green: #22c55e;
+  --viz-teal: #14b8a6;
+
+  /* ---- DOM 结构树：元素类型识别色（只用于节点左侧色条与标签 tint） ---- */
+  --dom-el-root: #6366f1; /* html / head / body 等骨架与文档头 */
+  --dom-el-layout: #64748b; /* div / section / nav 等布局容器 */
+  --dom-el-list: #8b5cf6; /* ul / ol / li / dl */
+  --dom-el-table: #0ea5e9; /* table / tr / td */
+  --dom-el-heading: #f59e0b; /* h1–h6 */
+  --dom-el-text: #14b8a6; /* p / span / strong 等文本 */
+  --dom-el-link: #2563eb; /* a / area */
+  --dom-el-control: #ea580c; /* button */
+  --dom-el-form: #22c55e; /* input / select / textarea / label */
+  --dom-el-code: #a855f7; /* pre / code / script / style */
+  --dom-el-media: #ec4899; /* img / svg / video / canvas / iframe */
+  --dom-el-other: #94a3b8; /* 未归类 */
+
+  /* ---- 流程图节点：按动作类别识别（图标砖 + 类型文字 + 卡片微底色） ---- */
+  --node-cat-nav: #2563eb; /* 打开页面 */
+  --node-cat-interact: #ea580c; /* 点击 / 悬停 */
+  --node-cat-input: #22c55e; /* 填充 / 上传 */
+  --node-cat-extract: #14b8a6; /* 提取数据 */
+  --node-cat-wait: #f59e0b; /* 等待 */
+  --node-cat-asset: #ec4899; /* 截图 / 下载 */
+  --node-cat-flow: #8b5cf6; /* 分支 / 循环 / 工作流引用 */
+  --node-cat-data: #6366f1; /* 数据源 / 脚本 / 请求 */
+}
+
+/* ================================================================== */
+/* 亮色主题（Aura 主形态）：纸白画布 + hairline 结构 + Ink 激活          */
+/* ================================================================== */
+:root,
+[data-theme='light'] {
+  /* 表面：工作区与面板同为纯白 —— 二者只靠 1px hairline 区分，不靠色差，更不靠阴影 */
+  --surface-app: #ffffff;
+  --surface-panel: #ffffff;
+  --surface-rail: #f8fafc; /* Shell Gray：图标轨 */
+  --surface-inset: #f8fafc; /* 卡内凹陷块（统计卡图标砖、只读区） */
+  --surface-sunken: #f8fafc; /* 画布底 */
+  --surface-chip: #f1f5f9; /* Subtle Fill：芯片 / 分段轨道 / 悬停行 / 凹陷 */
+  --surface-hover: #f8fafc;
+  --surface-selected: #f1f5f9;
+  --surface-inverse: #020617; /* Ink Black：唯一主色 */
+  --surface-inverse-hover: #0f172a;
+  --surface-inverse-active: #020617;
+  --surface-overlay: rgba(255, 255, 255, 0.92);
+  --surface-scrim: rgba(2, 6, 23, 0.32);
+
+  /* 文字 */
+  --text-primary: #020617; /* Ink：标题 / KPI / 值 / 激活标签 */
+  --text-body: #334155; /* Body Slate：正文 / 表格单元格 */
+  --text-secondary: #64748b; /* Muted Slate：字段标签 / 列头 / 时间戳 */
+  --text-tertiary: #94a3b8; /* Faint Slate：占位符 / 坐标轴 / 次要图标 */
+  --text-disabled: #cbd5e1;
+  --text-inverse: #ffffff;
+
+  /* 描边：结构由 hairline 承担，永不超过 1px */
+  --border-default: #e2e8f0; /* Hairline */
+  --border-subtle: #f1f5f9;
+  --border-strong: #cbd5e1; /* 仅用于 hover 边框与「关闭态」轨道 */
+  --border-ink: #020617;
+
+  /* 中性填充按钮（既非主色也非幽灵） */
+  --fill-neutral: #6b7280;
+  --fill-neutral-hover: #52525b;
+
+  /* 焦点：Aura = 柔和外环 + 描边转 #94a3b8（不是反色内嵌环） */
+  --ring-color: rgba(2, 6, 23, 0.06);
+  --ring-border: #94a3b8;
+
+  /* 阴影只做两件事：把控件从「着色轨道」上抬起来；把浮层抬到平面之上 */
+  --shadow-1: 0 1px 2px rgba(2, 6, 23, 0.06);
+  --shadow-2: 0 4px 12px rgba(2, 6, 23, 0.08);
+  --shadow-float: 0 8px 24px rgba(2, 6, 23, 0.1);
+  --pressed-inset: inset 0 1px 2px rgba(2, 6, 23, 0.06);
+
+  /* 图形辅助 */
+  --canvas-dot: rgba(2, 6, 23, 0.12);
+  --canvas-grid: rgba(2, 6, 23, 0.05);
+  --scrollbar-thumb: rgba(2, 6, 23, 0.18);
+  --scrollbar-thumb-hover: rgba(2, 6, 23, 0.32);
+
+  /* 语义状态：唯一彩色。tint 作底、text 作字（Aura 成对约定） */
+  --state-running: #3b82f6;
+  --state-running-tint: #e0f2fe;
+  --state-running-text: #1d4ed8;
+  --state-success: #22c55e;
+  --state-success-tint: #dcfce7;
+  --state-success-text: #15803d;
+  --state-warning: #f59e0b;
+  --state-warning-tint: #fef3c7;
+  --state-warning-text: #b45309;
+  --state-danger: #ef4444;
+  --state-danger-tint: #fee2e2;
+  --state-danger-text: #b91c1c;
+  --state-idle: #64748b;
+  --state-idle-tint: #f1f5f9;
+  --state-idle-text: #475569;
+
+  /* 兼容旧语义名 */
+  --state-running-soft: var(--state-running-tint);
+  --state-success-soft: var(--state-success-tint);
+  --state-warning-soft: var(--state-warning-tint);
+  --state-danger-soft: var(--state-danger-tint);
+}
+
+/* ================================================================== */
+/* 彩色主题：保持亮色可读性，只改变品牌强调、浅色表面与焦点层级             */
+/* ================================================================== */
+[data-theme='ocean'] {
+  --surface-app: #f0f9ff;
+  --surface-panel: #ffffff;
+  --surface-rail: #e0f2fe;
+  --surface-inset: #f0f9ff;
+  --surface-sunken: #eaf7ff;
+  --surface-chip: #e0f2fe;
+  --surface-hover: #f0f9ff;
+  --surface-selected: #dbeafe;
+  --surface-inverse: #0369a1;
+  --surface-inverse-hover: #075985;
+  --surface-inverse-active: #0c4a6e;
+  --surface-overlay: rgba(255, 255, 255, 0.94);
+  --surface-scrim: rgba(3, 105, 161, 0.24);
+  --text-primary: #082f49;
+  --text-body: #164e63;
+  --text-secondary: #47728a;
+  --text-tertiary: #7aa0b5;
+  --text-disabled: #bad7e5;
+  --text-inverse: #ffffff;
+  --border-default: #bae6fd;
+  --border-subtle: #e0f2fe;
+  --border-strong: #7dd3fc;
+  --border-ink: #0369a1;
+  --fill-neutral: #0ea5e9;
+  --fill-neutral-hover: #0284c7;
+  --ring-color: rgba(14, 165, 233, 0.15);
+  --ring-border: #38bdf8;
+  --canvas-dot: rgba(3, 105, 161, 0.2);
+  --canvas-grid: rgba(3, 105, 161, 0.07);
+  --scrollbar-thumb: rgba(3, 105, 161, 0.22);
+  --scrollbar-thumb-hover: rgba(3, 105, 161, 0.4);
+}
+
+[data-theme='forest'] {
+  --surface-app: #f0fdf4;
+  --surface-panel: #ffffff;
+  --surface-rail: #dcfce7;
+  --surface-inset: #f0fdf4;
+  --surface-sunken: #eafaf0;
+  --surface-chip: #dcfce7;
+  --surface-hover: #f0fdf4;
+  --surface-selected: #d1fae5;
+  --surface-inverse: #15803d;
+  --surface-inverse-hover: #166534;
+  --surface-inverse-active: #14532d;
+  --surface-overlay: rgba(255, 255, 255, 0.94);
+  --surface-scrim: rgba(21, 128, 61, 0.24);
+  --text-primary: #14532d;
+  --text-body: #245b39;
+  --text-secondary: #52745e;
+  --text-tertiary: #83a38d;
+  --text-disabled: #bdd6c4;
+  --text-inverse: #ffffff;
+  --border-default: #bbf7d0;
+  --border-subtle: #dcfce7;
+  --border-strong: #86efac;
+  --border-ink: #15803d;
+  --fill-neutral: #22c55e;
+  --fill-neutral-hover: #16a34a;
+  --ring-color: rgba(34, 197, 94, 0.15);
+  --ring-border: #4ade80;
+  --canvas-dot: rgba(21, 128, 61, 0.2);
+  --canvas-grid: rgba(21, 128, 61, 0.07);
+  --scrollbar-thumb: rgba(21, 128, 61, 0.22);
+  --scrollbar-thumb-hover: rgba(21, 128, 61, 0.4);
+}
+
+[data-theme='violet'] {
+  --surface-app: #faf5ff;
+  --surface-panel: #ffffff;
+  --surface-rail: #f3e8ff;
+  --surface-inset: #faf5ff;
+  --surface-sunken: #f7efff;
+  --surface-chip: #f3e8ff;
+  --surface-hover: #faf5ff;
+  --surface-selected: #ede9fe;
+  --surface-inverse: #7e22ce;
+  --surface-inverse-hover: #6b21a8;
+  --surface-inverse-active: #581c87;
+  --surface-overlay: rgba(255, 255, 255, 0.94);
+  --surface-scrim: rgba(126, 34, 206, 0.24);
+  --text-primary: #3b0764;
+  --text-body: #553169;
+  --text-secondary: #775c86;
+  --text-tertiary: #a58daf;
+  --text-disabled: #d8c6df;
+  --text-inverse: #ffffff;
+  --border-default: #e9d5ff;
+  --border-subtle: #f3e8ff;
+  --border-strong: #d8b4fe;
+  --border-ink: #7e22ce;
+  --fill-neutral: #a855f7;
+  --fill-neutral-hover: #9333ea;
+  --ring-color: rgba(168, 85, 247, 0.15);
+  --ring-border: #c084fc;
+  --canvas-dot: rgba(126, 34, 206, 0.2);
+  --canvas-grid: rgba(126, 34, 206, 0.07);
+  --scrollbar-thumb: rgba(126, 34, 206, 0.22);
+  --scrollbar-thumb-hover: rgba(126, 34, 206, 0.4);
+}
+
+[data-theme='sunset'] {
+  --surface-app: #fff7ed;
+  --surface-panel: #ffffff;
+  --surface-rail: #ffedd5;
+  --surface-inset: #fff7ed;
+  --surface-sunken: #fff2e2;
+  --surface-chip: #ffedd5;
+  --surface-hover: #fff7ed;
+  --surface-selected: #ffedd5;
+  --surface-inverse: #c2410c;
+  --surface-inverse-hover: #9a3412;
+  --surface-inverse-active: #7c2d12;
+  --surface-overlay: rgba(255, 255, 255, 0.94);
+  --surface-scrim: rgba(194, 65, 12, 0.24);
+  --text-primary: #431407;
+  --text-body: #65301f;
+  --text-secondary: #8a5b49;
+  --text-tertiary: #b28d7d;
+  --text-disabled: #dec8bd;
+  --text-inverse: #ffffff;
+  --border-default: #fed7aa;
+  --border-subtle: #ffedd5;
+  --border-strong: #fdba74;
+  --border-ink: #c2410c;
+  --fill-neutral: #f97316;
+  --fill-neutral-hover: #ea580c;
+  --ring-color: rgba(249, 115, 22, 0.15);
+  --ring-border: #fb923c;
+  --canvas-dot: rgba(194, 65, 12, 0.2);
+  --canvas-grid: rgba(194, 65, 12, 0.07);
+  --scrollbar-thumb: rgba(194, 65, 12, 0.22);
+  --scrollbar-thumb-hover: rgba(194, 65, 12, 0.4);
+}
+
+/* ================================================================== */
+/* 暗色主题：把「表面逻辑」反转，而不是把语义反转                        */
+/*   工作区与面板进入 ink 色族；#f1f5f9 凹陷变成「比表面更亮」的着色；    */
+/*   hairline 变成 10% 白；Ink 主按钮变成「白底深字」。                  */
+/* ================================================================== */
+[data-theme='dark'] {
+  --surface-app: #020617;
+  --surface-panel: #020617;
+  --surface-rail: #010409;
+  --surface-inset: #0f172a;
+  --surface-sunken: #010409;
+  --surface-chip: #0f172a;
+  --surface-hover: #0f172a;
+  --surface-selected: #1e293b;
+  --surface-inverse: #ffffff;
+  --surface-inverse-hover: #f1f5f9;
+  --surface-inverse-active: #e2e8f0;
+  --surface-overlay: rgba(2, 6, 23, 0.94);
+  --surface-scrim: rgba(2, 6, 23, 0.72);
+
+  --text-primary: #f8fafc;
+  --text-body: #cbd5e1;
+  --text-secondary: #94a3b8;
+  --text-tertiary: #64748b;
+  --text-disabled: #475569;
+  --text-inverse: #020617;
+
+  --border-default: rgba(248, 250, 252, 0.1);
+  --border-subtle: rgba(248, 250, 252, 0.06);
+  --border-strong: rgba(248, 250, 252, 0.18);
+  --border-ink: #ffffff;
+
+  --fill-neutral: #334155;
+  --fill-neutral-hover: #475569;
+
+  --ring-color: rgba(248, 250, 252, 0.1);
+  --ring-border: #64748b;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 4px 12px rgba(0, 0, 0, 0.5);
+  --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.6);
+  --pressed-inset: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+
+  --canvas-dot: rgba(248, 250, 252, 0.14);
+  --canvas-grid: rgba(248, 250, 252, 0.04);
+  --scrollbar-thumb: rgba(248, 250, 252, 0.16);
+  --scrollbar-thumb-hover: rgba(248, 250, 252, 0.3);
+
+  /* 暗色下状态色改用「半透明底 + 提亮字」，保证在 ink 底上依然可读 */
+  --state-running: #60a5fa;
+  --state-running-tint: rgba(59, 130, 246, 0.16);
+  --state-running-text: #93c5fd;
+  --state-success: #4ade80;
+  --state-success-tint: rgba(34, 197, 94, 0.16);
+  --state-success-text: #86efac;
+  --state-warning: #fbbf24;
+  --state-warning-tint: rgba(245, 158, 11, 0.16);
+  --state-warning-text: #fcd34d;
+  --state-danger: #f87171;
+  --state-danger-tint: rgba(239, 68, 68, 0.16);
+  --state-danger-text: #fca5a5;
+  --state-idle: #94a3b8;
+  --state-idle-tint: rgba(148, 163, 184, 0.14);
+  --state-idle-text: #cbd5e1;
+
+  --state-running-soft: var(--state-running-tint);
+  --state-success-soft: var(--state-success-tint);
+  --state-warning-soft: var(--state-warning-tint);
+  --state-danger-soft: var(--state-danger-tint);
+}

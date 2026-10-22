@@ -1,0 +1,116 @@
+/**
+ * 用户偏好配置（electron-store 11，纯 ESM）。
+ * 说明：业务数据一律入 SQLite，这里只放「不参与业务查询的偏好项」。
+ */
+import { app, BrowserWindow } from 'electron'
+import { renameSync } from 'node:fs'
+import { join } from 'node:path'
+import Store from 'electron-store'
+import type { AppSettings } from '@shared/types'
+import { EVENT_CH } from '@shared/channels'
+import { mainLog } from '../utils/logger'
+
+let store: Store<AppSettings> | null = null
+
+function defaultSettings(): AppSettings {
+  const documents = app.getPath('documents')
+  return {
+    // 默认亮色：Aura 的主形态是「纸白画布」，暗色是它的表面逻辑反转版本。
+    // 注意这里是首启默认值的唯一真源 —— 渲染层的 readInitial() 只负责设置加载前的首帧。
+    locale: 'zh-CN',
+    theme: 'light',
+    workspaceDir: join(documents, 'FlowPilot'),
+    downloadDir: join(app.getPath('downloads'), 'FlowPilot'),
+    browserDir: join(app.getPath('userData'), 'browsers'),
+    maxConcurrentRuns: 3,
+    maxPagesPerProject: 4,
+    memoryLimitMb: 2048,
+    memoryPolicy: 'warn',
+    headless: true,
+    defaultTimeoutMs: 30_000,
+    logRetentionDays: 30,
+    logRetentionCount: 5000
+  }
+}
+
+function instance(): Store<AppSettings> {
+  if (!store) {
+    store = createStore()
+    dropUnknownKeys(store)
+    mainLog.info('配置文件已加载', { path: store.path })
+  }
+  return store
+}
+
+/**
+ * 创建配置存储，并容忍配置文件损坏。
+ *
+ * 为什么必须容忍：electron-store 在构造时就会 JSON.parse 整个文件，
+ * 一旦内容不合法（写入过程断电、被其他工具写成带 BOM 的编码、手工编辑出错），
+ * 构造就会抛错 —— 而配置在启动链路的**最前端**，这会让应用从此永远起不来，
+ * 用户只能自己去 userData 目录删文件。把坏文件改名留证、用默认值继续跑，才是可恢复的行为。
+ */
+function createStore(): Store<AppSettings> {
+  const options = { name: 'config', defaults: defaultSettings() } as const
+  try {
+    return new Store<AppSettings>(options)
+  } catch (error) {
+    const path = join(app.getPath('userData'), 'config.json')
+    const backup = `${path}.broken-${Date.now()}`
+    try {
+      renameSync(path, backup)
+    } catch {
+      // 改名也失败时不阻断启动：宁可被下一次写入覆盖，也不要卡在无法启动的状态
+      mainLog.error('配置文件改名失败', { path })
+    }
+    mainLog.error('配置文件损坏，已备份并恢复默认设置', {
+      backup,
+      message: error instanceof Error ? error.message : String(error)
+    })
+    return new Store<AppSettings>(options)
+  }
+}
+
+/**
+ * 清掉已经不存在的设置项。
+ * electron-store 会把历史键原样留着（`store.store` 里能读出来），
+ * 而界面已经不展示它们了 —— 留在 config.json 里只会让排障的人以为「这个设置还在」。
+ */
+function dropUnknownKeys(target: Store<AppSettings>): void {
+  const known = new Set(Object.keys(defaultSettings()))
+  const stale = Object.keys(target.store).filter((key) => !known.has(key))
+  if (!stale.length) return
+  for (const key of stale) target.delete(key as keyof AppSettings)
+  mainLog.info('清理了已废弃的设置项', { keys: stale })
+}
+
+export function getSettings(): AppSettings {
+  return instance().store
+}
+
+export function updateSettings(patch: Partial<AppSettings>): AppSettings {
+  const target = instance()
+  const allowed = Object.keys(defaultSettings()) as Array<keyof AppSettings>
+  for (const key of Object.keys(patch) as Array<keyof AppSettings>) {
+    if (!allowed.includes(key)) continue
+    const value = patch[key]
+    if (value === undefined) continue
+    target.set(key, value as never)
+  }
+  const next = target.store
+  broadcastSettings(next)
+  return next
+}
+
+export function resetSettings(): AppSettings {
+  instance().clear()
+  const next = getSettings()
+  broadcastSettings(next)
+  return next
+}
+
+function broadcastSettings(payload: AppSettings): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    win.webContents.send(EVENT_CH.settingChanged, payload)
+  }
+}

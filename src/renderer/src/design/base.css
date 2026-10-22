@@ -1,0 +1,404 @@
+/**
+ * 基础层：必要的归一化 + Aura 全局契约。
+ * 设计规则来源见 tokens.css 顶部的 6 条 Aura 原则。
+ *
+ * 这里只放「全局且无法用组件表达」的规则。PrimeVue 组件的外观由 design/primevue.ts
+ * 的预设 token 驱动，本文件不猜它的内部类名 —— 那会变成一碰就碎的皮肤层。
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+/* #app 是 App Shell 的宿主：必须是列向 flex，标题栏/视图区/状态栏才能按弹性分配高度 */
+#app {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+body {
+  overflow: hidden;
+  background: var(--surface-app);
+  color: var(--text-body);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  font-weight: 400;
+  -webkit-font-smoothing: antialiased;
+  /* 让 Inter 的光学尺寸轴生效：11–14px 会自动加粗字干、放宽字距，小字不再发虚 */
+  font-optical-sizing: auto;
+  /* 关闭「伪粗体/伪斜体」：字体缺该字重时选最接近的实字重，而不是描边加粗（后者正是模糊的来源） */
+  font-synthesis: none;
+  user-select: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* 图标：PrimeIcons 的全局基线（入口是 ui/UiIcon.vue）                    */
+/*   PrimeIcons 渲染的是真实 <svg>，尺寸由 width/height 决定，不吃 font-size。 */
+/*   旧版 UnoCSS 图标是「1em + 最小 12px + -0.12em 对齐」，这里用 CSS 属性  */
+/*   把同样的行为补回来（CSS 属性优先级高于 svg 的 width/height 表现属性）；  */
+/*   --px-icon-size 是 PrimeIcons 官方的尺寸钩子，由 UiIcon 的 size prop 写入。 */
+/* ------------------------------------------------------------------ */
+.p-icon {
+  /* 不传 size 时跟随父级字号，并保留 12px 可读下限；传了 size 则完全听它的 */
+  width: var(--px-icon-size, max(var(--icon-xs), 1em));
+  height: var(--px-icon-size, max(var(--icon-xs), 1em));
+  vertical-align: -0.12em;
+  flex-shrink: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* 排版：Aura 由「字号阶梯 + 字重阶梯」承担层级，禁止斜体、全大写、字距     */
+/* ------------------------------------------------------------------ */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  margin: 0;
+  /* 600 是标题字重；只有页标题与 KPI 才到 700（在组件里显式指定） */
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0;
+  color: var(--text-primary);
+}
+
+/* 一切可数的东西都对账：金额、百分比、计数、表格列 */
+.tabular,
+[data-numeric] {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+/* 可选中文本的场合（数据、代码、路径） */
+.selectable,
+input,
+textarea,
+pre,
+code {
+  user-select: text;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+::selection {
+  background: var(--surface-inverse);
+  color: var(--text-inverse);
+}
+
+/* ---- 滚动条：细、无轨道、随主题 ---- */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ---- 窗口拖动区（自绘标题栏） ---- */
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag,
+button,
+input,
+select,
+textarea,
+a {
+  -webkit-app-region: no-drag;
+}
+
+/* ------------------------------------------------------------------ */
+/* 结构工具类：Aura 用 1px hairline 做结构，因此这四个类是高频原语        */
+/* ------------------------------------------------------------------ */
+.hairline-t {
+  border-top: 1px solid var(--border-default);
+}
+.hairline-b {
+  border-bottom: 1px solid var(--border-default);
+}
+.hairline-l {
+  border-left: 1px solid var(--border-default);
+}
+.hairline-r {
+  border-right: 1px solid var(--border-default);
+}
+.hairline-subtle-b {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* 面板：Aura 的「原子」。白底 + 1px hairline + 12px 圆角，永不加阴影 */
+.panel {
+  background: var(--surface-panel);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-card);
+}
+
+/* 凹陷填充：悬停 / 选中 / 内嵌的统一表达 */
+.inset-fill {
+  background: var(--surface-chip);
+}
+
+/* ---- 画布点阵背景 ---- */
+.dot-grid {
+  background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+/* ------------------------------------------------------------------ */
+/* 拖拽把手：不占布局宽度，两侧面板严丝合缝；hover 出 1px 描边，激活 2px Ink */
+/*                                                                     */
+/* 以前把手在流内占 5px 透明宽度，透出的是页面底色（白）：紧邻凹陷画布时 */
+/* 会显出一道白缝，面板看起来「没有贴边」。现在把手宽度归零，命中区由     */
+/* ::before 向两侧各外扩 3px 提供（6px 抓取宽度），视觉上不留任何间隙。   */
+/* 分隔线仍由面板自身的 hairline 提供，把手只负责 hover / 拖拽高亮。      */
+/* ------------------------------------------------------------------ */
+.split-handle {
+  position: relative;
+  flex: none;
+  /* 盖在两侧面板之上：面板是静态元素，定位元素天然在更上层 */
+  z-index: 2;
+}
+
+/* 透明命中区：只吃指针，不参与绘制 */
+.split-handle::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.split-handle::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  background: transparent;
+  border-radius: 999px;
+  transition: background var(--t-fast) var(--ease);
+}
+
+.split-handle[data-orientation='vertical'] {
+  width: 0;
+  cursor: col-resize;
+}
+
+.split-handle[data-orientation='vertical']::before {
+  margin: 0 -3px;
+}
+
+.split-handle[data-orientation='vertical']::after {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  margin: 0;
+}
+
+.split-handle[data-orientation='horizontal'] {
+  height: 0;
+  cursor: row-resize;
+}
+
+.split-handle[data-orientation='horizontal']::before {
+  margin: -3px 0;
+}
+
+.split-handle[data-orientation='horizontal']::after {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  margin: 0;
+}
+
+.split-handle:hover::after {
+  background: var(--border-strong);
+}
+
+.split-handle[data-active='true']::after {
+  background: var(--surface-inverse);
+}
+
+/* 激活线以边界为中心加粗：1px 描边位置不变，2px 时向两侧各占一半 */
+.split-handle[data-active='true'][data-orientation='vertical']::after {
+  left: -1px;
+  width: 2px;
+}
+
+.split-handle[data-active='true'][data-orientation='horizontal']::after {
+  top: -1px;
+  height: 2px;
+}
+
+/* ================================================================== */
+/* 动效：只做位移 + 透明度，禁止弹簧与 >300ms                            */
+/* ================================================================== */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity var(--t-base) var(--ease);
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+.slide-up-enter-active,
+.slide-up-leave-active {
+  transition: opacity var(--t-base) var(--ease), transform var(--t-base) var(--ease);
+}
+.slide-up-enter-from,
+.slide-up-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+/* 运行中呼吸点：全应用唯一的循环动画 */
+@keyframes fp-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.pulse {
+  animation: fp-pulse 1.6s var(--ease) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse {
+    animation: none;
+  }
+  * {
+    transition-duration: 1ms !important;
+  }
+}
+
+/* ================================================================== */
+/* PrimeVue 收口                                                        */
+/* 只做「预设 token 表达不了」的三件事，其余一律交给 design/primevue.ts。  */
+/* 选择器统一带 html[data-theme] 前缀：PrimeVue 的样式是运行时注入的 <style>，*/
+/* 位置在我们的样式表之后，同特异性下它会赢 —— 提高一级特异性是最省事、    */
+/* 也最可预测的解法（比 !important 可控）。                              */
+/* ================================================================== */
+.p-component {
+  font-family: var(--font-sans);
+}
+
+/* 1. 遮罩：Aura 的 scrim 是墨色半透明，不是纯黑 */
+html[data-theme] .p-dialog-mask,
+html[data-theme] .p-confirmdialog-mask {
+  background: var(--surface-scrim);
+}
+
+/* 2. 组件排版：Aura 的字号阶梯是硬约束，而 PrimeVue 的默认字号偏大。
+      统一在这里钉住，作为组件排版的唯一来源（不散落在主题 token 与组件样式两处）。 */
+html[data-theme] .p-button {
+  font-size: var(--fs-control-sm);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+html[data-theme] .p-datatable .p-datatable-header-cell {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+html[data-theme] .p-datatable .p-datatable-body-cell {
+  font-size: 13px;
+}
+
+html[data-theme] .p-tag {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+html[data-theme] .p-paginator .p-paginator-page,
+html[data-theme] .p-paginator .p-paginator-next,
+html[data-theme] .p-paginator .p-paginator-prev,
+html[data-theme] .p-paginator .p-paginator-first,
+html[data-theme] .p-paginator .p-paginator-last {
+  font-size: 12px;
+}
+
+html[data-theme] .p-paginator .p-paginator-current {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+html[data-theme] .p-tooltip .p-tooltip-text {
+  font-size: 11px;
+}
+
+html[data-theme] .p-dialog .p-dialog-title {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+html[data-theme] .p-panel .p-panel-title,
+html[data-theme] .p-card .p-card-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* 2. 数据表：行高与分隔线（Aura 的表格是「分隔线分隔的行」，不是斑马纹） */
+html[data-theme] .p-datatable .p-datatable-tbody > tr {
+  height: var(--h-row-table);
+  border-bottom: 1px solid var(--border-default);
+}
+
+html[data-theme] .p-datatable .p-datatable-tbody > tr:last-child {
+  border-bottom: 0;
+}
+
+html[data-theme] .p-datatable .p-datatable-thead > tr > th {
+  height: 40px;
+}
+
+/* 3. 开关：把轨道与旋钮钉在 Aura 的 32×18 上，防止预设与默认值叠加出错 */
+html[data-theme] .p-toggleswitch {
+  width: 32px;
+  height: 18px;
+}
+
+html[data-theme] .p-toggleswitch .p-toggleswitch-handle {
+  width: 14px;
+  height: 14px;
+}

@@ -1,0 +1,457 @@
+/**
+ * FlowPilot 领域模型 —— 主进程 / 渲染进程共享的唯一定义源。
+ * 契约冻结原则：本文件与 channels.ts、api.ts、schemas.ts 在 S1 阶段冻结，之后只增不改。
+ */
+import type { WorkflowEnvironment } from './env'
+
+/* ------------------------------------------------------------------ */
+/* 基础枚举                                                            */
+/* ------------------------------------------------------------------ */
+
+export type WorkflowType = 'page' | 'http' | 'script'
+
+export type LoginMode = 'guest' | 'authed'
+
+export type ProjectStatus = 'draft' | 'tested' | 'published'
+
+export type TriggerType = 'manual' | 'cron' | 'upstream'
+
+export type RunStatus = 'queued' | 'running' | 'paused' | 'success' | 'failed' | 'stopped'
+
+export type NodeStatus = 'pending' | 'running' | 'success' | 'failed' | 'skipped' | 'paused'
+
+export type RunEventType = 'run:start' | 'run:end' | 'node:start' | 'node:success' | 'node:failed' | 'log'
+
+export type PortDataType = 'string' | 'number' | 'boolean' | 'object' | 'array' | 'file' | 'any'
+
+/** 明暗模式 + 彩色主题（彩色主题为浅色底 + 品牌强调色，data-theme 直接取主题名） */
+export type ThemeMode = 'light' | 'dark' | 'system' | 'ocean' | 'forest' | 'violet' | 'sunset'
+
+export type Locale = 'zh-CN' | 'en-US'
+
+/** 浏览器内核来源：自定义目录 > playwright 自带 > 系统回退 > 未找到 */
+export type BrowserSource = 'custom' | 'bundled' | 'system' | 'none'
+
+/* ------------------------------------------------------------------ */
+/* 节点图                                                              */
+/* ------------------------------------------------------------------ */
+
+export interface PortDef {
+  key: string
+  label: string
+  dataType: PortDataType
+  required?: boolean
+}
+
+export interface NodeRetryPolicy {
+  count: number
+  intervalMs: number
+}
+
+export interface WorkflowNode {
+  id: string
+  /** 节点类型，对应执行器注册表 key，如 'script.js' | 'browser.click' | 'http.request' */
+  type: string
+  name: string
+  config: Record<string, unknown>
+  inputs: PortDef[]
+  outputs: PortDef[]
+  position: { x: number; y: number }
+  retry?: NodeRetryPolicy
+  timeoutMs?: number
+}
+
+export interface WorkflowEdge {
+  id: string
+  source: string
+  sourceHandle?: string | null
+  target: string
+  targetHandle?: string | null
+}
+
+export interface WorkflowGraph {
+  nodes: WorkflowNode[]
+  edges: WorkflowEdge[]
+}
+
+/* ------------------------------------------------------------------ */
+/* 工作流                                                              */
+/* ------------------------------------------------------------------ */
+
+export interface Workflow {
+  id: string
+  name: string
+  type: WorkflowType
+  description: string | null
+  tags: string[]
+  draft: WorkflowGraph
+  targetUrl: string | null
+  loginMode: LoginMode
+  credentialId: string | null
+  /** 多环境变量表（M5 P1）：active 环境生效，运行时以 `{{env.KEY}}` 引用 */
+  environment: WorkflowEnvironment
+  archived: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface WorkflowStat {
+  runCount: number
+  successCount: number
+  failureCount: number
+  successRate: number
+  avgDurationMs: number
+  peakMemoryMb: number
+}
+
+export interface WorkflowSummary {
+  id: string
+  name: string
+  type: WorkflowType
+  targetUrl: string | null
+  loginMode: LoginMode
+  tags: string[]
+  archived: boolean
+  nodeCount: number
+  createdAt: string
+  updatedAt: string
+  stat: WorkflowStat
+  lastRun: RunRecord | null
+}
+
+export interface WorkflowVersion {
+  id: string
+  workflowId: string
+  version: number
+  snapshot: WorkflowGraph
+  publishedAt: string
+}
+
+/* ------------------------------------------------------------------ */
+/* 项目                                                                */
+/* ------------------------------------------------------------------ */
+
+export interface ProjectResourceQuota {
+  maxMemoryMB: number
+  maxBrowsers: number
+  maxPages: number
+}
+
+export interface ProjectCanvasNode {
+  nodeKey: string
+  workflowId: string
+  versionId: string | null
+  position: { x: number; y: number }
+}
+
+export interface ProjectCanvas {
+  nodes: ProjectCanvasNode[]
+  edges: WorkflowEdge[]
+}
+
+export interface Project {
+  id: string
+  name: string
+  description: string | null
+  canvas: ProjectCanvas
+  triggerType: TriggerType
+  cronExpr: string | null
+  timezone: string | null
+  resource: ProjectResourceQuota
+  status: ProjectStatus
+  /** 最近一次测试运行，用于测试通过后回填输出面板 */
+  lastTestRunId: string | null
+  /** 调度器推导出的下次计划运行时间（非内容字段，变化不改 updatedAt） */
+  nextRunAt: string | null
+  /** 最近一次按计划触发的时间（错过调度检查的判据） */
+  lastRunAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export type ProjectIssueLevel = 'error' | 'warning'
+
+export type ProjectIssueCode =
+  | 'empty-canvas'
+  | 'missing-workflow'
+  | 'missing-snapshot'
+  | 'draft-behind'
+  | 'broken-edge'
+  | 'port-mismatch'
+  | 'cycle'
+  | 'node-untested'
+  /** 校验服务本身不可用（如 IPC 异常）：不能伪装成「校验通过」 */
+  | 'validation-unavailable'
+
+export interface ProjectIssue {
+  level: ProjectIssueLevel
+  code: ProjectIssueCode
+  message: string
+  /** 定位到画布节点的提示可点击跳转；画布级问题（如空画布、成环）不带 */
+  nodeKey?: string
+}
+
+/** 发布前的画布校验结果：ok 只看 error 级，warning 不阻断发布 */
+export interface ProjectValidation {
+  ok: boolean
+  issues: ProjectIssue[]
+}
+
+/* ------------------------------------------------------------------ */
+/* 调度                                                                */
+/* ------------------------------------------------------------------ */
+
+/** cron 表达式预览：可视化生成器展示「接下来 N 次触发时间」 */
+export interface SchedulePreview {
+  valid: boolean
+  error: string | null
+  times: string[]
+}
+
+/** 调度器主动提示（错过计划、被并发挡住、计划运行未能启动） */
+export interface ScheduleNotice {
+  projectId: string
+  projectName: string
+  level: 'info' | 'warn'
+  message: string
+  ts: string
+}
+
+/* ------------------------------------------------------------------ */
+/* 运行记录与日志                                                      */
+/* ------------------------------------------------------------------ */
+
+export interface RunRecord {
+  id: string
+  projectId: string | null
+  workflowId: string | null
+  workflowName: string | null
+  projectName: string | null
+  trigger: TriggerType
+  status: RunStatus
+  startedAt: string
+  endedAt: string | null
+  durationMs: number | null
+  peakMemoryMb: number | null
+  isTest: boolean
+  context: Record<string, unknown> | null
+  error: RunError | null
+}
+
+/** 运行资源采样点：日志详情的内存曲线（写入端与读取端共用同一结构） */
+export interface RunSample {
+  ts: string
+  cpu: number
+  memoryMb: number
+  browserCount: number
+}
+
+export interface RunError {
+  message: string
+  nodeKey?: string
+  nodeName?: string
+  stack?: string
+  screenshotPath?: string
+}
+
+export interface RunNodeEvent {
+  id: number
+  runId: string
+  nodeKey: string
+  nodeName: string
+  event: 'start' | 'success' | 'failed' | 'log' | 'skipped'
+  status: NodeStatus
+  message: string | null
+  payload: unknown
+  ts: string
+  durationMs: number | null
+}
+
+/** 主进程 → 渲染进程的实时事件（通道 run:event） */
+export interface RunEvent {
+  runId: string
+  projectId: string | null
+  workflowId: string | null
+  workflowName: string
+  type: RunEventType
+  nodeKey?: string
+  nodeName?: string
+  /** 节点级事件携带 NodeStatus，运行级事件携带 RunStatus */
+  status?: NodeStatus | RunStatus
+  message?: string
+  durationMs?: number
+  payload?: unknown
+  /** run:end 专用：测试运行保留下来的浏览器会话，编辑器接管后画面停在最后一个节点 */
+  browserSessionId?: string | null
+  ts: string
+}
+
+/**
+ * 节点过程快照（只有测试运行采集）。
+ * 刻意不走 run:event：截图体积大、也不需要落库，单独走 run:shot 通道，只在内存里留存，
+ * 供编辑器「运行过程」面板回看每一步的页面样子。
+ */
+export interface RunNodeShot {
+  runId: string
+  nodeKey: string
+  nodeName: string
+  status: 'success' | 'failed'
+  dataUrl: string
+  width: number
+  height: number
+  durationMs: number
+  ts: string
+}
+
+/* ------------------------------------------------------------------ */
+/* 运行实例（Dashboard 卡片）                                          */
+/* ------------------------------------------------------------------ */
+
+export interface RunInstanceMetric {
+  cpu: number
+  memoryMb: number
+  browserCount: number
+}
+
+export interface RunInstance {
+  runId: string
+  projectId: string | null
+  projectName: string
+  workflowId: string | null
+  workflowName: string
+  status: RunStatus
+  trigger: TriggerType
+  startedAt: string
+  elapsedMs: number
+  currentNodeKey: string | null
+  currentNodeName: string | null
+  cronExpr: string | null
+  quota: ProjectResourceQuota | null
+  metric: RunInstanceMetric
+  overQuota: boolean
+  /** 已触及全局内存水位并触发告警（渲染层据此每次运行只提示一次） */
+  memoryWarned: boolean
+}
+
+/* ------------------------------------------------------------------ */
+/* 凭证 / 数据源                                                       */
+/* ------------------------------------------------------------------ */
+
+export interface Credential {
+  id: string
+  name: string
+  site: string
+  hasPassword: boolean
+  hasStorageState: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export type DataSourceType = 'file' | 'api' | 'sqlite' | 'mysql'
+
+/** file 类型配置：本地 CSV / JSON / Excel 文件 */
+export interface DataSourceFileConfig {
+  /** 文件绝对路径（csv / json / xlsx / xls 按扩展名识别） */
+  path: string
+  /** csv 分隔符；auto = 按首行探测 */
+  delimiter?: ',' | ';' | '\t' | 'auto'
+  /** csv 首行是否为表头 */
+  header?: boolean
+  /** xlsx 工作表名；空 = 第一个表 */
+  sheet?: string
+}
+
+/** api 类型配置：HTTP 拉取（请求流的轻量模板） */
+export interface DataSourceApiConfig {
+  url: string
+  method?: 'GET' | 'POST'
+  headers?: Array<{ key: string; value: string }>
+  /** JSONPath：从响应 JSON 提取数据集，如 $.data.items；空 = 整个响应体 */
+  dataPath?: string
+  timeoutMs?: number
+}
+
+/** sqlite 类型配置：只读打开外部库文件 */
+export interface DataSourceSqliteConfig {
+  file: string
+  query: string
+}
+
+/** mysql 类型配置：密码单独走 safeStorage 密文，不落 config */
+export interface DataSourceMysqlConfig {
+  host: string
+  port: number
+  user: string
+  password: string
+  database: string
+  query: string
+}
+
+export interface DataSource {
+  id: string
+  name: string
+  type: DataSourceType
+  config: Record<string, unknown>
+  /** mysql 是否已设置密码（密码本身不回传渲染层） */
+  hasPassword: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+/* ------------------------------------------------------------------ */
+/* 设置                                                                */
+/* ------------------------------------------------------------------ */
+
+export interface AppSettings {
+  locale: Locale
+  theme: ThemeMode
+  workspaceDir: string
+  downloadDir: string
+  browserDir: string
+  maxConcurrentRuns: number
+  maxPagesPerProject: number
+  memoryLimitMb: number
+  memoryPolicy: 'warn' | 'stop'
+  headless: boolean
+  defaultTimeoutMs: number
+  logRetentionDays: number
+  logRetentionCount: number
+}
+
+export interface AppInfo {
+  appVersion: string
+  electronVersion: string
+  chromeVersion: string
+  nodeVersion: string
+  platform: string
+  arch: string
+  workspaceDir: string
+  dbPath: string
+  encryptionAvailable: boolean
+  playwrightVersion: string
+  chromiumRevision: string | null
+  chromiumInstalled: boolean
+  /** 实际生效的内核来源与展示信息（与运行时同一套解析结果） */
+  browserSource: BrowserSource
+  browserLabel: string
+  browserPath: string | null
+}
+
+export interface WorkspaceStats {
+  projectCount: number
+  workflowCount: number
+  runCountToday: number
+  successRateToday: number
+  runningCount: number
+  queuedCount: number
+  /** 按运行归因的内存占用（Dashboard 卡片用） */
+  totalMemoryMb: number
+  /** 整个应用进程树的内存水位，与「全局内存上限」比较用的就是这个数 */
+  appMemoryMb: number
+}
+
+/* ------------------------------------------------------------------ */
+/* 通用返回                                                            */
+/* ------------------------------------------------------------------ */
+
+export type IpcResult<T> = { ok: true; data: T } | { ok: false; error: string; code?: string }

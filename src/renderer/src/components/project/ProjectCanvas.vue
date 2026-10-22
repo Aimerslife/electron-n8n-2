@@ -1,0 +1,412 @@
+<script setup lang="ts">
+/**
+ * 编排画布（Vue Flow）：把工作流拖进来、连线、拆卸，并按运行状态实时着色。
+ *
+ * 三条设计约定：
+ *  1. 画布**不自己改数据**：节点位置、连线增删一律回写 Pinia（`useProjectStore`），
+ *     Vue Flow 只负责渲染与手势。这样「画布看到的」与「落库的」永远是同一份。
+ *  2. 连线合法性用 `@shared/port` 判定 —— 与主进程校验、发布前校验同一套规则。
+ *  3. 端口类型不匹配时**给出原因**（拖到不兼容端口时画布底部即时提示），而不是默默拒绝。
+ */
+import { computed, markRaw, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import {
+  MarkerType,
+  VueFlow,
+  useVueFlow,
+  type Connection,
+  type Edge,
+  type Node
+} from '@vue-flow/core'
+import type { NodeStatus } from '@shared/types'
+import { checkConnection } from '@shared/port'
+import { useProjectStore, type ProjectNodeState } from '@/stores/project'
+import UiIcon from '@/ui/UiIcon.vue'
+import ProjectNodeCard from './ProjectNodeCard.vue'
+import ProjectEdge from './ProjectEdge.vue'
+import UiEmpty from '@/ui/UiEmpty.vue'
+import UiIconButton from '@/ui/UiIconButton.vue'
+
+const props = defineProps<{
+  states: Record<string, ProjectNodeState>
+  statuses: Record<string, NodeStatus>
+  errors: Record<string, string | null>
+  selectedKey: string | null
+}>()
+
+const emit = defineEmits<{ select: [key: string]; remove: [key: string] }>()
+
+const store = useProjectStore()
+const nodeTypes = { prj: markRaw(ProjectNodeCard) }
+const edgeTypes = { prj: markRaw(ProjectEdge) }
+const { screenToFlowCoordinate, zoomIn, zoomOut, fitView } = useVueFlow()
+
+// 用 `ref([]) as Ref<T>` 而不是 `ref<T[]>([])`：Vue 的 UnwrapRef 会在 Vue Flow 的
+// 复杂泛型上触发 "Type instantiation is excessively deep"。
+const flowNodes = ref([]) as Ref<Node[]>
+const flowEdges = ref([]) as Ref<Edge[]>
+
+/* ---------------- 同步图谱 ---------------- */
+
+function edgeStroke(source: string, target: string): string {
+  const targetStatus = props.statuses[target]
+  const sourceStatus = props.statuses[source]
+  // 指向失败节点的边标红：让「数据流停在哪」一眼可见
+  if (targetStatus === 'failed') return 'var(--state-danger)'
+  if (targetStatus === 'skipped') return 'var(--border-default)'
+  if (sourceStatus === 'running') return 'var(--state-running)'
+  if (sourceStatus === 'success') return 'var(--state-success)'
+  return 'var(--text-tertiary)'
+}
+
+function syncFlow(): void {
+  flowNodes.value = store.canvas.nodes.map((node, index) => ({
+    id: node.nodeKey,
+    type: 'prj',
+    position: { x: node.position.x, y: node.position.y },
+    data: {
+      state: props.states[node.nodeKey] ?? fallbackState(node.nodeKey, node.workflowId),
+      index,
+      status: props.statuses[node.nodeKey] ?? 'pending',
+      error: props.errors[node.nodeKey] ?? null,
+      active: node.nodeKey === props.selectedKey
+    }
+  }))
+
+  flowEdges.value = store.canvas.edges.map((edge) => ({
+    id: edge.id,
+    type: 'prj',
+    source: edge.source,
+    sourceHandle: edge.sourceHandle ?? undefined,
+    target: edge.target,
+    targetHandle: edge.targetHandle ?? undefined,
+    animated: props.statuses[edge.source] === 'running',
+    markerEnd: MarkerType.ArrowClosed,
+    style: { strokeWidth: 1.5, stroke: edgeStroke(edge.source, edge.target) }
+  }))
+}
+
+/** 工作流详情还没加载完时的占位，避免节点卡整块空掉 */
+function fallbackState(nodeKey: string, workflowId: string): ProjectNodeState {
+  return {
+    nodeKey,
+    workflowId,
+    versionId: null,
+    workflow: null,
+    name: '加载中…',
+    type: null,
+    ports: { inputs: [{ key: 'input', label: '输入', dataType: 'any' }], outputs: [] },
+    pinnedVersion: null,
+    draftBehind: false
+  }
+}
+
+/** 只打状态补丁，避免运行中每帧重建节点导致拖拽被打断 */
+function patchStatuses(): void {
+  for (const node of flowNodes.value) {
+    const status = props.statuses[node.id] ?? 'pending'
+    if (node.data.status !== status) node.data.status = status
+    const error = props.errors[node.id] ?? null
+    if (node.data.error !== error) node.data.error = error
+  }
+  for (const edge of flowEdges.value) {
+    edge.style = {
+      strokeWidth: 1.5,
+      stroke: edgeStroke(edge.source, edge.target)
+    }
+    edge.animated = props.statuses[edge.source] === 'running'
+  }
+}
+
+function patchSelection(): void {
+  for (const node of flowNodes.value) {
+    const active = node.id === props.selectedKey
+    if (node.data.active !== active) node.data.active = active
+  }
+}
+
+/**
+ * 结构指纹：节点位置 / 引用 / 端口 / 连线任一变化都要重建。
+ * 端口必须进指纹 —— 否则在编辑器里给请求流加了输出映射，画布上的端口不会刷新。
+ */
+const structureKey = computed(() =>
+  [
+    store.canvas.nodes
+      .map((node) => {
+        const state = props.states[node.nodeKey]
+        const ports = (state?.ports.outputs ?? []).map((port) => port.key).join('+')
+        // 端口与工作流名都要进指纹：改了输出映射或改了工作流名，画布上的节点卡必须跟着变
+        return `${node.nodeKey}:${node.position.x},${node.position.y}:${node.workflowId}:${
+          state?.versionId ?? ''
+        }:${state?.name ?? ''}:${ports}`
+      })
+      .join('|'),
+    store.canvas.edges
+      .map((edge) => `${edge.id}:${edge.source}.${edge.sourceHandle ?? ''}>${edge.target}.${edge.targetHandle ?? ''}`)
+      .join('|')
+  ].join('#')
+)
+
+watch(structureKey, syncFlow, { immediate: true })
+watch(() => [props.statuses, props.errors], patchStatuses, { deep: true })
+watch(() => props.selectedKey, patchSelection)
+
+defineExpose({ sync: syncFlow })
+
+/* ---------------- 连线 ---------------- */
+
+/** 悬停到不兼容端口时的拒绝原因（拖拽过程中实时给出，而不是静默失败） */
+const rejection = ref<string | null>(null)
+
+function isValidConnection(connection: Connection): boolean {
+  /**
+   * 这里**刻意不做「重复连线」判断**（传空边集进去）。
+   *
+   * 原因：Vue Flow 还会用这个回调校验「已经存在的边」——若把重复判定放进来，
+   * 每次同步既有连线都会被判成非法的重复边而被整批丢弃（实测症状：连线成功后
+   * 画布上所有连线瞬间消失，且不再恢复）。重复判定留在 onConnect 里做，语义不变。
+   */
+  const check = checkConnection(connection, [], store.outPort, store.inPort)
+  const reason = check.ok ? null : check.reason
+  if (rejection.value !== reason) rejection.value = reason
+  return check.ok
+}
+
+function onConnect(connection: Connection): void {
+  const check = checkConnection(connection, store.canvas.edges, store.outPort, store.inPort)
+  if (!check.ok) {
+    rejection.value = check.reason
+    return
+  }
+  rejection.value = null
+  store.connect(connection)
+}
+
+function clearRejection(): void {
+  rejection.value = null
+}
+
+function onNodeDragStop(payload: { node: Node }): void {
+  store.moveNode(payload.node.id, {
+    x: Math.round(payload.node.position.x),
+    y: Math.round(payload.node.position.y)
+  })
+}
+
+/* ---------------- 键盘删除 ---------------- */
+
+/**
+ * 最近一次指针按下是否落在画布内。
+ *
+ * 不把 keydown 绑在画布容器上：Vue Flow 的节点/连线都不是可聚焦元素，点完它们焦点会回到
+ * body，容器上的监听收不到按键。改成 window 监听 + 「最近一次点的是画布」这一前置条件，
+ * 既能在点完节点后立刻生效，又不会在右侧检查器里敲字时误删。
+ */
+const canvasActive = ref(false)
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  return (
+    !!el &&
+    (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
+  )
+}
+
+function trackCanvasPointer(event: PointerEvent): void {
+  const el = event.target as HTMLElement | null
+  canvasActive.value = !!el && !isTypingTarget(el) && !!el.closest('.vue-flow')
+}
+
+/** Del / Backspace 删除当前选中的节点块（连带它的连线，由 store.removeNode 处理） */
+function onWindowKeyDown(event: KeyboardEvent): void {
+  if (!canvasActive.value) return
+  if (isTypingTarget(event.target)) return
+  if (event.key !== 'Delete' && event.key !== 'Backspace') return
+  const key = props.selectedKey
+  if (!key || !store.canvas.nodes.some((node) => node.nodeKey === key)) return
+  event.preventDefault()
+  emit('remove', key)
+}
+
+onMounted(() => window.addEventListener('keydown', onWindowKeyDown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeyDown))
+
+/* ---------------- 拖入工作流 ---------------- */
+
+function onDragOver(event: DragEvent): void {
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+}
+
+function onDrop(event: DragEvent): void {
+  event.preventDefault()
+  const workflowId = event.dataTransfer?.getData('application/flowpilot-workflow')
+  if (!workflowId) return
+  const point = screenToFlowCoordinate({ x: event.clientX, y: event.clientY })
+  const nodeKey = store.addNode(workflowId, { x: Math.round(point.x), y: Math.round(point.y) })
+  if (nodeKey) emit('select', nodeKey)
+}
+
+/* ---------------- 自动排列（按拓扑分层，从左到右） ---------------- */
+
+function autoLayout(): void {
+  const nodes = store.canvas.nodes
+  if (!nodes.length) return
+  const edges = store.canvas.edges
+
+  const layer = new Map<string, number>()
+  const indegree = new Map<string, number>()
+  nodes.forEach((node) => {
+    layer.set(node.nodeKey, 0)
+    indegree.set(node.nodeKey, 0)
+  })
+  edges.forEach((edge) => {
+    if (indegree.has(edge.target)) indegree.set(edge.target, (indegree.get(edge.target) ?? 0) + 1)
+  })
+
+  const queue = nodes.filter((node) => (indegree.get(node.nodeKey) ?? 0) === 0).map((n) => n.nodeKey)
+  while (queue.length) {
+    const key = queue.shift()!
+    for (const edge of edges.filter((item) => item.source === key)) {
+      if (!indegree.has(edge.target)) continue
+      layer.set(edge.target, Math.max(layer.get(edge.target) ?? 0, (layer.get(key) ?? 0) + 1))
+      const left = (indegree.get(edge.target) ?? 0) - 1
+      indegree.set(edge.target, left)
+      if (left === 0) queue.push(edge.target)
+    }
+  }
+
+  const rowOf = new Map<number, number>()
+  nodes.forEach((node) => {
+    const depth = layer.get(node.nodeKey) ?? 0
+    const row = rowOf.get(depth) ?? 0
+    rowOf.set(depth, row + 1)
+    store.moveNode(node.nodeKey, { x: 48 + depth * 296, y: 40 + row * 208 })
+  })
+
+  window.setTimeout(() => fitView({ padding: 0.2 }), 80)
+}
+</script>
+
+<template>
+  <section
+    class="canvas-wrap"
+    @pointerdown.capture="trackCanvasPointer"
+    @dragover="onDragOver"
+    @drop="onDrop"
+  >
+    <header class="bar hairline-b">
+      <span class="section-label">编排画布</span>
+      <span class="mono count">
+        {{ store.canvas.nodes.length }} 节点 · {{ store.canvas.edges.length }} 连线
+      </span>
+      <span class="spacer" />
+      <span v-if="rejection" class="reject">
+        <UiIcon name="exclamation-triangle" />
+        {{ rejection }}
+      </span>
+      <span v-else-if="!store.canvas.nodes.length" class="hint">从左侧拖入工作流开始编排</span>
+      <UiIconButton icon="list" size="sm" title="按拓扑自动排列" @click="autoLayout" />
+      <UiIconButton icon="search-minus" size="sm" title="缩小" @click="zoomOut()" />
+      <UiIconButton icon="search-plus" size="sm" title="放大" @click="zoomIn()" />
+      <UiIconButton icon="expand" size="sm" title="适配视图" @click="fitView({ padding: 0.2 })" />
+    </header>
+
+    <div class="canvas dot-grid">
+      <VueFlow
+        v-if="store.canvas.nodes.length"
+        :nodes="flowNodes"
+        :edges="flowEdges"
+        :node-types="nodeTypes"
+        :edge-types="edgeTypes"
+        :min-zoom="0.25"
+        :max-zoom="1.8"
+        :default-viewport="{ x: 32, y: 24, zoom: 0.9 }"
+        :nodes-draggable="true"
+        :nodes-connectable="true"
+        :elements-selectable="false"
+        :delete-key-code="null"
+        :is-valid-connection="isValidConnection"
+        fit-view-on-init
+        @connect="onConnect"
+        @connect-start="clearRejection"
+        @node-click="(payload) => emit('select', payload.node.id)"
+        @node-drag-stop="onNodeDragStop"
+      />
+
+      <UiEmpty
+        v-else
+        compact
+        icon="th-large"
+        title="画布还是空的"
+        description="从左侧「工作流库」把请求流、加工流、页面工作流拖进来，再从输出端口拉线到下一个节点的输入端口。"
+      />
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.canvas-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-sunken);
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  height: 34px;
+  padding: 0 10px;
+  background: var(--surface-panel);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.count {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.hint {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+/* 连线被拒的实时原因：警告对色，贴在工具条右侧不遮挡画布 */
+.reject {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 460px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--state-warning-tint);
+  color: var(--state-warning-text);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background-color: var(--surface-sunken);
+}
+
+/**
+ * Vue Flow 默认把「边标签层」按 DOM 顺序排在节点层之下，于是当一条连线从节点卡下方穿过时，
+ * 线中点的「拆卸」按钮会被节点挡住、点不到（实测踩过）。
+ * 抬到节点之上即可：按钮是控件，任何情况下都必须可点；容器本身仍是 pointer-events: none。
+ */
+.canvas :deep(.vue-flow__edge-labels) {
+  z-index: 1;
+}
+</style>

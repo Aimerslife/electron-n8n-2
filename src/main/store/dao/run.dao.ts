@@ -1,0 +1,441 @@
+import type {
+  NodeStatus,
+  RunNodeEvent,
+  RunRecord,
+  RunSample,
+  RunStatus,
+  TriggerType
+} from '@shared/types'
+import { getDb } from '../db'
+import { newId, nowIso } from '../../utils/id'
+
+interface RunRow {
+  id: string
+  project_id: string | null
+  workflow_id: string | null
+  trigger: string
+  status: string
+  started_at: string
+  ended_at: string | null
+  duration_ms: number | null
+  peak_memory_mb: number | null
+  is_test: number
+  context_json: string | null
+  error_json: string | null
+  workflow_name?: string | null
+  project_name?: string | null
+}
+
+interface NodeEventRow {
+  id: number
+  run_id: string
+  node_key: string
+  node_name: string
+  event: string
+  status: string
+  message: string | null
+  payload_json: string | null
+  ts: string
+  duration_ms: number | null
+}
+
+function safeParse<T>(raw: string | null, fallback: T): T {
+  if (!raw) return fallback
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    return fallback
+  }
+}
+
+function mapRun(row: RunRow): RunRecord {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    workflowId: row.workflow_id,
+    workflowName: row.workflow_name ?? null,
+    projectName: row.project_name ?? null,
+    trigger: row.trigger as TriggerType,
+    status: row.status as RunStatus,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+    durationMs: row.duration_ms,
+    peakMemoryMb: row.peak_memory_mb,
+    isTest: row.is_test === 1,
+    context: safeParse<Record<string, unknown> | null>(row.context_json, null),
+    error: safeParse<RunRecord['error']>(row.error_json, null)
+  }
+}
+
+function mapEvent(row: NodeEventRow): RunNodeEvent {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    nodeKey: row.node_key,
+    nodeName: row.node_name,
+    event: row.event as RunNodeEvent['event'],
+    status: (row.status as NodeStatus) ?? 'pending',
+    message: row.message,
+    payload: safeParse<unknown>(row.payload_json, null),
+    ts: row.ts,
+    durationMs: row.duration_ms
+  }
+}
+
+const RUN_SELECT = `
+  SELECT r.*,
+         w.name AS workflow_name,
+         p.name AS project_name
+    FROM run_record r
+    LEFT JOIN workflow w ON w.id = r.workflow_id
+    LEFT JOIN project  p ON p.id = r.project_id
+`
+
+export interface CreateRunInput {
+  projectId: string | null
+  workflowId: string | null
+  trigger: TriggerType
+  isTest: boolean
+  status?: RunStatus
+}
+
+export const runDao = {
+  create(input: CreateRunInput): RunRecord {
+    const id = newId('run')
+    getDb()
+      .prepare(
+        `INSERT INTO run_record
+           (id, project_id, workflow_id, trigger, status, started_at, ended_at, duration_ms,
+            peak_memory_mb, is_test, context_json, error_json)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, NULL)`
+      )
+      .run(
+        id,
+        input.projectId,
+        input.workflowId,
+        input.trigger,
+        input.status ?? 'running',
+        nowIso(),
+        input.isTest ? 1 : 0
+      )
+    const created = this.get(id)
+    if (!created) throw new Error('运行记录创建失败')
+    return created
+  },
+
+  get(id: string): RunRecord | null {
+    const row = getDb()
+      .prepare<[string], RunRow>(`${RUN_SELECT} WHERE r.id = ?`)
+      .get(id)
+    return row ? mapRun(row) : null
+  },
+
+  finish(
+    id: string,
+    patch: {
+      status: RunStatus
+      durationMs: number
+      peakMemoryMb?: number
+      context?: Record<string, unknown> | null
+      error?: RunRecord['error'] | null
+    }
+  ): void {
+    getDb()
+      .prepare(
+        `UPDATE run_record
+            SET status = ?, ended_at = ?, duration_ms = ?, peak_memory_mb = ?,
+                context_json = ?, error_json = ?
+          WHERE id = ?`
+      )
+      .run(
+        patch.status,
+        nowIso(),
+        Math.round(patch.durationMs),
+        patch.peakMemoryMb ?? null,
+        patch.context ? JSON.stringify(patch.context) : null,
+        patch.error ? JSON.stringify(patch.error) : null,
+        id
+      )
+  },
+
+  updateStatus(id: string, status: RunStatus): void {
+    getDb().prepare('UPDATE run_record SET status = ? WHERE id = ?').run(status, id)
+  },
+
+  pendingOnStartup(): RunRecord[] {
+    return getDb()
+      .prepare<[], RunRow>(
+        `${RUN_SELECT} WHERE r.status IN ('running', 'queued', 'paused') ORDER BY r.started_at DESC`
+      )
+      .all()
+      .map(mapRun)
+  },
+
+  /** 节点事件批量写入（200ms 合批，避免长流程把 SQLite 打满） */
+  insertEvents(
+    events: Array<{
+      runId: string
+      nodeKey: string
+      nodeName: string
+      event: string
+      status: NodeStatus | RunStatus
+      message: string | null
+      payload: unknown
+      ts: string
+      durationMs: number | null
+    }>
+  ): void {
+    if (!events.length) return
+    const db = getDb()
+    const stmt = db.prepare(
+      `INSERT INTO run_node_event
+         (run_id, node_key, node_name, event, status, message, payload_json, ts, duration_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    db.transaction(() => {
+      for (const e of events) {
+        stmt.run(
+          e.runId,
+          e.nodeKey,
+          e.nodeName,
+          e.event,
+          e.status,
+          e.message,
+          e.payload === undefined ? null : JSON.stringify(e.payload),
+          e.ts,
+          e.durationMs
+        )
+      }
+    })()
+  },
+
+  /** 写入一个资源采样点（M2 内存曲线）；同一毫秒重复写入会被主键吞掉 */
+  insertSample(sample: {
+    runId: string
+    ts: string
+    cpu: number
+    memoryMb: number
+    browserCount: number
+  }): void {
+    getDb()
+      .prepare(
+        `INSERT OR REPLACE INTO run_sample (run_id, ts, cpu, memory_mb, browser_count)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(sample.runId, sample.ts, sample.cpu, sample.memoryMb, sample.browserCount)
+  },
+
+  /** 采样的读取上限：一张图 400 个点足够画曲线，历史超长运行不必全量取回 */
+  samples(runId: string, limit = 400): RunSample[] {
+    return getDb()
+      .prepare<[string, number], { ts: string; cpu: number; memory_mb: number; browser_count: number }>(
+        `SELECT ts, cpu, memory_mb, browser_count FROM run_sample
+          WHERE run_id = ? ORDER BY ts ASC LIMIT ?`
+      )
+      .all(runId, limit)
+      .map((row) => ({
+        ts: row.ts,
+        cpu: row.cpu,
+        memoryMb: row.memory_mb,
+        browserCount: row.browser_count
+      }))
+  },
+
+  events(runId: string): RunNodeEvent[] {
+    return getDb()
+      .prepare<[string], NodeEventRow>(
+        'SELECT * FROM run_node_event WHERE run_id = ? ORDER BY id ASC'
+      )
+      .all(runId)
+      .map(mapEvent)
+  },
+
+  lastRunsByWorkflow(): Map<string, string> {
+    const rows = getDb()
+      .prepare<[], { workflow_id: string; id: string }>(
+        `SELECT workflow_id, id FROM run_record
+          WHERE workflow_id IS NOT NULL AND is_test = 0
+          ORDER BY started_at DESC`
+      )
+      .all()
+    const map = new Map<string, string>()
+    for (const row of rows) if (!map.has(row.workflow_id)) map.set(row.workflow_id, row.id)
+    return map
+  },
+
+  query(filters: {
+    status?: RunStatus | 'all'
+    trigger?: TriggerType | 'all'
+    workflowId?: string | null
+    projectId?: string | null
+    keyword?: string
+    from?: string | null
+    to?: string | null
+    onlyFailures?: boolean
+    isTest?: boolean | null
+    limit: number
+    offset: number
+  }): { items: RunRecord[]; total: number } {
+    const conditions: string[] = []
+    const params: unknown[] = []
+
+    if (filters.status && filters.status !== 'all') {
+      conditions.push('r.status = ?')
+      params.push(filters.status)
+    }
+    if (filters.trigger && filters.trigger !== 'all') {
+      conditions.push('r.trigger = ?')
+      params.push(filters.trigger)
+    }
+    if (filters.workflowId) {
+      conditions.push('r.workflow_id = ?')
+      params.push(filters.workflowId)
+    }
+    if (filters.projectId) {
+      conditions.push('r.project_id = ?')
+      params.push(filters.projectId)
+    }
+    if (filters.from) {
+      conditions.push('r.started_at >= ?')
+      params.push(filters.from)
+    }
+    if (filters.to) {
+      conditions.push('r.started_at <= ?')
+      params.push(filters.to)
+    }
+    if (filters.onlyFailures) {
+      conditions.push("r.status IN ('failed', 'stopped')")
+    }
+    if (filters.isTest === true) conditions.push('r.is_test = 1')
+    if (filters.isTest === false) conditions.push('r.is_test = 0')
+    if (filters.keyword) {
+      conditions.push('(w.name LIKE ? OR p.name LIKE ?)')
+      params.push(`%${filters.keyword}%`, `%${filters.keyword}%`)
+    }
+
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
+    const db = getDb()
+    const total = (
+      db
+        .prepare<unknown[], { count: number }>(
+          `SELECT COUNT(*) AS count FROM run_record r
+             LEFT JOIN workflow w ON w.id = r.workflow_id
+             LEFT JOIN project  p ON p.id = r.project_id
+             ${where}`
+        )
+        .get(...params) ?? { count: 0 }
+    ).count
+
+    const items = db
+      .prepare<unknown[], RunRow>(
+        `${RUN_SELECT} ${where} ORDER BY r.started_at DESC LIMIT ? OFFSET ?`
+      )
+      .all(...params, filters.limit, filters.offset)
+      .map(mapRun)
+
+    return { items, total }
+  },
+
+  remove(ids: string[]): void {
+    if (!ids.length) return
+    const db = getDb()
+    const placeholders = ids.map(() => '?').join(',')
+    db.transaction(() => {
+      db.prepare(`DELETE FROM run_sample WHERE run_id IN (${placeholders})`).run(...ids)
+      db.prepare(`DELETE FROM run_node_event WHERE run_id IN (${placeholders})`).run(...ids)
+      db.prepare(`DELETE FROM run_record WHERE id IN (${placeholders})`).run(...ids)
+    })()
+  },
+
+  clear(): number {
+    const db = getDb()
+    const { count } = db
+      .prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM run_record')
+      .get() ?? { count: 0 }
+    db.transaction(() => {
+      db.prepare('DELETE FROM run_sample').run()
+      db.prepare('DELETE FROM run_node_event').run()
+      db.prepare('DELETE FROM run_record').run()
+    })()
+    return count
+  },
+
+  /** 日志保留策略：按天数 + 条数双阈值清理 */
+  prune(retentionDays: number, retentionCount: number): number {
+    const db = getDb()
+    const before = db
+      .prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM run_record')
+      .get()?.count ?? 0
+
+    db.transaction(() => {
+      if (retentionDays > 0) {
+        const cutoff = new Date(Date.now() - retentionDays * 86_400_000).toISOString()
+        db.prepare(
+          `DELETE FROM run_node_event WHERE run_id IN (
+             SELECT id FROM run_record WHERE started_at < ?
+           )`
+        ).run(cutoff)
+        db.prepare('DELETE FROM run_record WHERE started_at < ?').run(cutoff)
+      }
+      if (retentionCount > 0) {
+        db.prepare(
+          `DELETE FROM run_node_event WHERE run_id IN (
+             SELECT id FROM run_record ORDER BY started_at DESC LIMIT -1 OFFSET ?
+           )`
+        ).run(retentionCount)
+        db.prepare(
+          `DELETE FROM run_record WHERE id IN (
+             SELECT id FROM run_record ORDER BY started_at DESC LIMIT -1 OFFSET ?
+           )`
+        ).run(retentionCount)
+      }
+      // 采样点没有外键约束（与事件表保持一致），按「记录已不存在」兜底清理
+      db.prepare('DELETE FROM run_sample WHERE run_id NOT IN (SELECT id FROM run_record)').run()
+    })()
+
+    const after = db
+      .prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM run_record')
+      .get()?.count ?? 0
+    const removed = before - after
+    if (removed > 0) {
+      /**
+       * 空间回收：`incremental_vacuum` 只在 auto_vacuum 开启时有效，
+       * 老库（升级前创建的）默认是 NONE，直接调用等于空操作 —— 文件只增不减。
+       * 因此按实际模式分支：增量模式走 incremental_vacuum，否则做一次完整 VACUUM。
+       * 这里只会在启动与手动清理时触发，代价可接受。
+       */
+      const mode = db.pragma('auto_vacuum', { simple: true }) as number
+      if (mode === 2) db.pragma('incremental_vacuum')
+      else db.exec('VACUUM')
+    }
+    return removed
+  },
+
+  stats(): {
+    runCountToday: number
+    successRateToday: number
+    runningCount: number
+  } {
+    const db = getDb()
+    const since = new Date()
+    since.setHours(0, 0, 0, 0)
+    const row = db
+      .prepare<[string], { total: number; success: number }>(
+        `SELECT COUNT(*) AS total,
+                SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS success
+           FROM run_record WHERE started_at >= ? AND is_test = 0`
+      )
+      .get(since.toISOString()) ?? { total: 0, success: 0 }
+    const running = db
+      .prepare<[], { count: number }>(
+        "SELECT COUNT(*) AS count FROM run_record WHERE status = 'running'"
+      )
+      .get()?.count ?? 0
+
+    return {
+      runCountToday: row.total ?? 0,
+      successRateToday: row.total ? (row.success ?? 0) / row.total : 0,
+      runningCount: running
+    }
+  }
+}

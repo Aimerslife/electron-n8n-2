@@ -1,0 +1,217 @@
+/**
+ * 渲染层的类型化 IPC 客户端。
+ * 请求/响应类型全部来自 shared/api.ts 的 ApiMap —— IPC 契约 100% 类型覆盖。
+ */
+import { CH, EVENT_CH } from '@shared/channels'
+import type { ApiMap, EventMap } from '@shared/api'
+import type { IpcResult } from '@shared/types'
+
+/**
+ * Vue 的 ref / reactive / computed 都是 Proxy，直接当 IPC 参数会在结构化克隆阶段
+ * 抛出 "An object could not be cloned."（报错只带通道名，看不出是哪个字段）。
+ * 在 IPC 边界统一解包成纯数据，调用方可以放心把 store 里的对象直接传进来。
+ */
+function toPlain(value: unknown, seen = new WeakMap<object, unknown>()): unknown {
+  if (value === null || typeof value !== 'object') {
+    // 函数 / symbol 无法克隆：节点配置里误混进来的回调一律丢弃，不要拖垮整次调用
+    return typeof value === 'function' || typeof value === 'symbol' ? undefined : value
+  }
+  // 这些类型本身是纯数据，且能原样通过结构化克隆
+  if (value instanceof Date || value instanceof RegExp || value instanceof ArrayBuffer) return value
+  if (ArrayBuffer.isView(value)) return value
+
+  const cached = seen.get(value)
+  if (cached !== undefined) return cached
+
+  if (Array.isArray(value)) {
+    const list: unknown[] = []
+    seen.set(value, list)
+    for (const item of value) list.push(toPlain(item, seen))
+    return list
+  }
+
+  if (value instanceof Map) {
+    const map = new Map<unknown, unknown>()
+    seen.set(value, map)
+    for (const [key, item] of value) map.set(toPlain(key, seen), toPlain(item, seen))
+    return map
+  }
+
+  if (value instanceof Set) {
+    const set = new Set<unknown>()
+    seen.set(value, set)
+    for (const item of value) set.add(toPlain(item, seen))
+    return set
+  }
+
+  const plain: Record<string, unknown> = {}
+  seen.set(value, plain)
+  for (const key of Object.keys(value)) {
+    plain[key] = toPlain((value as Record<string, unknown>)[key], seen)
+  }
+  return plain
+}
+
+async function invoke<K extends keyof ApiMap>(
+  channel: K,
+  ...args: ApiMap[K]['req'] extends void ? [] : [payload: ApiMap[K]['req']]
+): Promise<ApiMap[K]['res']> {
+  let raw: IpcResult<unknown> | undefined
+  try {
+    const payload = args.length ? toPlain(args[0]) : undefined
+    raw = (await window.__ipc.invoke(channel as string, payload)) as IpcResult<unknown> | undefined
+  } catch (error) {
+    // ipcRenderer.invoke 在「返回值无法结构化克隆」等情况下会抛出 DOMException，
+    // 直接抛出会在 Vue 里被显示成 "[object DOMException]"（毫无信息量）。
+    // 这里统一转成带通道名的可读错误，排障成本从「猜」变成「看」。
+    const err = error as Error
+    throw new Error(
+      `IPC ${String(channel)} 调用失败：${err?.name ?? 'Error'} · ${err?.message ?? String(error)}`
+    )
+  }
+  if (!raw) throw new Error(`IPC 无响应：${String(channel)}`)
+  if (!raw.ok) throw new Error(raw.error)
+  return raw.data as ApiMap[K]['res']
+}
+
+export function onEvent<K extends keyof EventMap>(
+  channel: K,
+  handler: (payload: EventMap[K]) => void
+): () => void {
+  return window.__ipc.on(channel as string, (payload) => handler(payload as EventMap[K]))
+}
+
+export const api = {
+  app: {
+    info: () => invoke(CH.app.info),
+    stats: () => invoke(CH.app.stats),
+    openExternal: (url: string) => invoke(CH.app.openExternal, { url }),
+    pickDirectory: (payload?: { title?: string; defaultPath?: string }) =>
+      invoke(CH.app.pickDirectory, payload ?? {}),
+    pickFile: (
+      payload?: import('@shared/api').ApiMap['app:pickFile']['req']
+    ) => invoke(CH.app.pickFile, payload ?? {}),
+    revealPath: (path: string) => invoke(CH.app.revealPath, { path }),
+    quit: () => invoke(CH.app.quit)
+  },
+  window: {
+    minimize: () => invoke(CH.window.minimize),
+    toggleMaximize: () => invoke(CH.window.toggleMaximize),
+    close: () => invoke(CH.window.close),
+    state: () => invoke(CH.window.state)
+  },
+  clipboard: {
+    writeText: (text: string) => invoke(CH.clipboard.writeText, { text }),
+    readText: () => invoke(CH.clipboard.readText)
+  },
+  credential: {
+    list: () => invoke(CH.credential.list),
+    create: (payload: import('@shared/api').CredentialCreatePayload) =>
+      invoke(CH.credential.create, payload),
+    update: (payload: import('@shared/api').CredentialUpdatePayload) =>
+      invoke(CH.credential.update, payload),
+    remove: (id: string) => invoke(CH.credential.remove, { id }),
+    clearState: (id: string) => invoke(CH.credential.clearState, { id })
+  },
+  setting: {
+    get: () => invoke(CH.setting.get),
+    update: (payload: Partial<import('@shared/types').AppSettings>) =>
+      invoke(CH.setting.update, payload),
+    reset: () => invoke(CH.setting.reset),
+    exportFile: () => invoke(CH.setting.export),
+    importFile: () => invoke(CH.setting.import)
+  },
+  workflow: {
+    list: (payload?: { includeArchived?: boolean; type?: import('@shared/types').WorkflowType | 'all' }) =>
+      invoke(CH.workflow.list, payload ?? {}),
+    get: (id: string) => invoke(CH.workflow.get, { id }),
+    create: (payload: import('@shared/api').CreateWorkflowPayload) =>
+      invoke(CH.workflow.create, payload),
+    update: (payload: import('@shared/api').UpdateWorkflowPayload) =>
+      invoke(CH.workflow.update, payload),
+    saveGraph: (id: string, graph: import('@shared/types').WorkflowGraph) =>
+      invoke(CH.workflow.saveGraph, { id, graph }),
+    duplicate: (id: string) => invoke(CH.workflow.duplicate, { id }),
+    archive: (id: string, archived: boolean) => invoke(CH.workflow.archive, { id, archived }),
+    remove: (id: string) => invoke(CH.workflow.remove, { id }),
+    publish: (id: string) => invoke(CH.workflow.publish, { id }),
+    versions: (id: string) => invoke(CH.workflow.versions, { id }),
+    exportScript: (id: string) => invoke(CH.workflow.exportScript, { id })
+  },
+  project: {
+    list: () => invoke(CH.project.list),
+    get: (id: string) => invoke(CH.project.get, { id }),
+    create: (name: string, description?: string) => invoke(CH.project.create, { name, description }),
+    update: (payload: Partial<import('@shared/types').Project> & { id: string }) =>
+      invoke(CH.project.update, payload),
+    remove: (id: string) => invoke(CH.project.remove, { id }),
+    saveCanvas: (id: string, canvas: import('@shared/types').ProjectCanvas) =>
+      invoke(CH.project.saveCanvas, { id, canvas }),
+    validate: (id: string) => invoke(CH.project.validate, { id }),
+    publish: (id: string) => invoke(CH.project.publish, { id })
+  },
+  run: {
+    start: (payload: import('@shared/api').StartRunPayload) => invoke(CH.run.start, payload),
+    stop: (runId: string) => invoke(CH.run.stop, { runId }),
+    pause: (runId: string) => invoke(CH.run.pause, { runId }),
+    resume: (runId: string) => invoke(CH.run.resume, { runId }),
+    instances: () => invoke(CH.run.instances),
+    previewScript: (id: string) => invoke(CH.run.previewScript, { id })
+  },
+  schedule: {
+    preview: (expr: string, tz?: string | null, count?: number) =>
+      invoke(CH.schedule.preview, { expr, tz: tz ?? null, count: count ?? 3 })
+  },
+  log: {
+    list: (query?: import('@shared/api').LogQuery) => invoke(CH.log.list, query ?? {}),
+    detail: (runId: string) => invoke(CH.log.detail, { runId }),
+    remove: (runIds: string[]) => invoke(CH.log.remove, { runIds }),
+    clear: () => invoke(CH.log.clear),
+    prune: () => invoke(CH.log.prune),
+    /** 失败截图预览（返回 data URL；主进程侧限制可读范围） */
+    screenshot: (path: string) => invoke(CH.log.screenshot, { path }),
+    export: (payload: import('@shared/api').ApiMap['log:export']['req']) =>
+      invoke(CH.log.export, payload),
+    samples: (runId: string) => invoke(CH.log.samples, { runId })
+  },
+  datasource: {
+    list: () => invoke(CH.datasource.list),
+    create: (
+      payload: import('@shared/api').ApiMap['datasource:create']['req']
+    ) => invoke(CH.datasource.create, payload),
+    update: (
+      payload: import('@shared/api').ApiMap['datasource:update']['req']
+    ) => invoke(CH.datasource.update, payload),
+    remove: (id: string) => invoke(CH.datasource.remove, { id }),
+    test: (payload: import('@shared/api').ApiMap['datasource:test']['req']) =>
+      invoke(CH.datasource.test, payload),
+    preview: (id: string, limit?: number) => invoke(CH.datasource.preview, { id, limit })
+  },
+  browser: {
+    open: (payload: ApiMap['browser:open']['req']) => invoke(CH.browser.open, payload),
+    close: (sessionId: string) => invoke(CH.browser.close, { sessionId }),
+    navigate: (sessionId: string, url: string) => invoke(CH.browser.navigate, { sessionId, url }),
+    goBack: (sessionId: string) => invoke(CH.browser.goBack, { sessionId }),
+    reload: (sessionId: string) => invoke(CH.browser.reload, { sessionId }),
+    resize: (sessionId: string, width: number, height: number) =>
+      invoke(CH.browser.resize, { sessionId, width, height }),
+    setPicking: (sessionId: string, enabled: boolean) =>
+      invoke(CH.browser.setPicking, { sessionId, enabled }),
+    inputMouse: (payload: ApiMap['browser:inputMouse']['req']) =>
+      invoke(CH.browser.inputMouse, payload),
+    inputKeyboard: (payload: ApiMap['browser:inputKeyboard']['req']) =>
+      invoke(CH.browser.inputKeyboard, payload),
+    setViewport: (sessionId: string, viewport: { width: number; height: number }) =>
+      invoke(CH.browser.setViewport, { sessionId, viewport }),
+    htmlTree: (sessionId: string, maxBytes?: number) =>
+      invoke(CH.browser.htmlTree, { sessionId, maxBytes }),
+    highlight: (sessionId: string, selector: string | null, mode?: 'hover' | 'pick', scroll?: boolean) =>
+      invoke(CH.browser.highlight, { sessionId, selector, mode, scroll }),
+    selectorFor: (sessionId: string, selector: string) =>
+      invoke(CH.browser.selectorFor, { sessionId, selector }),
+    elementAt: (sessionId: string, x: number, y: number) =>
+      invoke(CH.browser.elementAt, { sessionId, x, y })
+  }
+}
+
+export const ev = EVENT_CH

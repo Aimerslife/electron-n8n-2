@@ -1,0 +1,548 @@
+/**
+ * M7 数据连接器服务：本地文件（CSV/JSON/Excel）/ API / SQLite / MySQL。
+ *
+ * 安全策略（对应开发文档 7.2）：
+ *  - mysql 密码只存 safeStorage 密文（data_source.secret 列），绝不明文落盘；
+ *    系统钥匙串不可用时拒绝保存带密码的数据源，而不是静默降级明文。
+ *  - SQL 类数据源只允许 SELECT / WITH 开头的只读语句；SQLite 附加 readonly 打开双保险。
+ *  - 文件路径不限制目录（用户本机单机应用，工作空间可任意切换），但只读打开。
+ */
+import { existsSync, readFileSync } from 'node:fs'
+import { extname } from 'node:path'
+import { safeStorage } from 'electron'
+import { JSONPath } from 'jsonpath-plus'
+import { request as undiciRequest } from 'undici'
+// xlsx 是 CJS 包：ESM 主进程里只能走默认导入，命名导入在运行时拿不到
+import XLSX from 'xlsx'
+import type Database from 'better-sqlite3'
+import type { DataSource, DataSourceType } from '@shared/types'
+import type { DataSourcePreviewResult, DataSourceTestResult } from '@shared/api'
+import { dataSourceDao, type DataSourceRow } from '../store/dao/datasource.dao'
+import { newId, nowIso } from '../utils/id'
+
+/* ------------------------------------------------------------------ */
+/* 密码密文                                                            */
+/* ------------------------------------------------------------------ */
+
+function encryptSecret(plain: string): string {
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('系统钥匙串不可用，无法安全保存密码（可改用无密码账号或文件类数据源）')
+  }
+  return safeStorage.encryptString(plain).toString('base64')
+}
+
+function decryptSecret(cipher: string | null): string {
+  if (!cipher) return ''
+  try {
+    return safeStorage.decryptString(Buffer.from(cipher, 'base64'))
+  } catch {
+    throw new Error('密码解密失败：可能是系统钥匙串变更，请重新录入密码')
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 行记录工具                                                          */
+/* ------------------------------------------------------------------ */
+
+type Row = Record<string, unknown>
+
+/** 从任意读取结果推导预览列：并集键，保持首现顺序 */
+function deriveColumns(rows: Row[]): string[] {
+  const columns: string[] = []
+  const seen = new Set<string>()
+  for (const row of rows) {
+    for (const key of Object.keys(row)) {
+      if (!seen.has(key)) {
+        seen.add(key)
+        columns.push(key)
+      }
+    }
+  }
+  return columns
+}
+
+function limitRows<T>(rows: T[], maxRows: number): { value: T[]; truncated: boolean } {
+  if (maxRows <= 0 || rows.length <= maxRows) return { value: rows, truncated: false }
+  return { value: rows.slice(0, maxRows), truncated: true }
+}
+
+/** SELECT/WITH 之外一律拒绝（SQLite 另有 readonly 双保险，MySQL 靠这道门） */
+function assertReadOnlyQuery(sql: string): void {
+  const stripped = sql
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .trim()
+  if (!/^(select|with)\b/i.test(stripped)) {
+    throw new Error('数据源只允许 SELECT / WITH 查询（防止误写）')
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* CSV 解析（引号 / 转义 / CRLF / 字段内换行 / 分隔符探测）              */
+/* ------------------------------------------------------------------ */
+
+function detectDelimiter(text: string): string {
+  const firstLine = text.split(/\r?\n/, 1)[0] ?? ''
+  const candidates = [',', ';', '\t']
+  let best = ','
+  let bestCount = -1
+  for (const sep of candidates) {
+    // 引号内的分隔符不算：粗略按「去掉引号段」统计
+    const cleaned = firstLine.replace(/"[^"]*"/g, '')
+    const count = cleaned.split(sep).length - 1
+    if (count > bestCount) {
+      best = sep
+      bestCount = count
+    }
+  }
+  return bestCount <= 0 ? ',' : best
+}
+
+export function parseCsv(
+  text: string,
+  options: { delimiter?: string; header?: boolean } = {}
+): { columns: string[]; rows: Row[] } {
+  const delimiter = options.delimiter && options.delimiter !== 'auto' ? options.delimiter : detectDelimiter(text)
+  const useHeader = options.header !== false
+
+  const records: string[][] = []
+  let field = ''
+  let record: string[] = []
+  let inQuotes = false
+  let started = false
+
+  const pushField = (): void => {
+    record.push(field)
+    field = ''
+  }
+  const pushRecord = (): void => {
+    pushField()
+    // 跳过完全空行（CRLF 尾部）
+    if (!(record.length === 1 && record[0] === '')) records.push(record)
+    record = []
+  }
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"'
+          i += 1
+        } else {
+          inQuotes = false
+        }
+      } else {
+        field += ch
+      }
+      continue
+    }
+    if (ch === '"') {
+      inQuotes = true
+      started = true
+      continue
+    }
+    if (ch === delimiter) {
+      pushField()
+      started = true
+      continue
+    }
+    if (ch === '\n') {
+      if (started || field) pushRecord()
+      started = false
+      continue
+    }
+    if (ch === '\r') continue
+    field += ch
+    started = true
+  }
+  if (field || record.length || started) pushRecord()
+
+  if (!records.length) return { columns: [], rows: [] }
+
+  if (useHeader) {
+    const columns = records.shift()!.map((name, index) => name.trim() || `列${index + 1}`)
+    const rows = records.map((cells) => {
+      const row: Row = {}
+      columns.forEach((column, index) => {
+        row[column] = cells[index] ?? ''
+      })
+      return row
+    })
+    return { columns, rows }
+  }
+
+  const width = Math.max(...records.map((cells) => cells.length))
+  const columns = Array.from({ length: width }, (_, index) => `列${index + 1}`)
+  const rows = records.map((cells) => {
+    const row: Row = {}
+    columns.forEach((column, index) => {
+      row[column] = cells[index] ?? ''
+    })
+    return row
+  })
+  return { columns, rows }
+}
+
+/* ------------------------------------------------------------------ */
+/* 各类型读取                                                          */
+/* ------------------------------------------------------------------ */
+
+export interface ReadPayloadOptions {
+  type: DataSourceType
+  config: Record<string, unknown>
+  /** mysql 密码（明文，来自 secret 解密或表单直传） */
+  password?: string
+  maxRows?: number
+}
+
+export interface ReadPayloadResult {
+  value: unknown
+  total: number
+}
+
+function str(config: Record<string, unknown>, key: string): string {
+  const value = config[key]
+  return typeof value === 'string' ? value : ''
+}
+
+function num(config: Record<string, unknown>, key: string, fallback: number): number {
+  const value = Number(config[key])
+  return Number.isFinite(value) && value > 0 ? value : fallback
+}
+
+async function readFilePayload(config: Record<string, unknown>, maxRows: number): Promise<ReadPayloadResult> {
+  const path = str(config, 'path')
+  if (!path) throw new Error('未配置文件路径')
+  if (!existsSync(path)) throw new Error(`文件不存在：${path}`)
+
+  const ext = extname(path).toLowerCase()
+  if (ext === '.json') {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
+    if (Array.isArray(parsed)) {
+      const limited = limitRows(parsed, maxRows)
+      return { value: limited.value, total: parsed.length }
+    }
+    return { value: parsed, total: 1 }
+  }
+
+  if (ext === '.csv' || ext === '.txt' || ext === '.tsv') {
+    const text = readFileSync(path, 'utf8')
+    const delimiter = str(config, 'delimiter') || 'auto'
+    const header = config.header !== false
+    const parsed = parseCsv(text, { delimiter: delimiter === 'auto' ? undefined : delimiter, header })
+    const limited = limitRows(parsed.rows, maxRows)
+    return { value: limited.value, total: parsed.rows.length }
+  }
+
+  if (ext === '.xlsx' || ext === '.xls') {
+    const workbook = XLSX.readFile(path)
+    const sheetName = str(config, 'sheet') || workbook.SheetNames[0]
+    if (!sheetName || !workbook.Sheets[sheetName]) {
+      throw new Error(`工作表不存在：${sheetName || '(空)'}，可用：${workbook.SheetNames.join('、')}`)
+    }
+    const rows = XLSX.utils.sheet_to_json<Row>(workbook.Sheets[sheetName], {
+      defval: null,
+      raw: false
+    })
+    const limited = limitRows(rows, maxRows)
+    return { value: limited.value, total: rows.length }
+  }
+
+  throw new Error(`不支持的文件类型：${ext || '(无扩展名)'}，支持 csv / json / xlsx / xls`)
+}
+
+async function readApiPayload(config: Record<string, unknown>, maxRows: number): Promise<ReadPayloadResult> {
+  const url = str(config, 'url')
+  if (!/^https?:\/\//i.test(url)) throw new Error('URL 必须以 http:// 或 https:// 开头')
+
+  const method = (str(config, 'method') || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET'
+  const timeoutMs = num(config, 'timeoutMs', 30000)
+  const headers: Record<string, string> = {}
+  for (const item of (config.headers as Array<{ key?: unknown; value?: unknown }> | undefined) ?? []) {
+    const key = typeof item?.key === 'string' ? item.key.trim() : ''
+    if (key) headers[key] = typeof item?.value === 'string' ? item.value : ''
+  }
+
+  const response = await undiciRequest(url, { method, headers, headersTimeout: timeoutMs, bodyTimeout: timeoutMs })
+  const text = await response.body.text()
+  if (response.statusCode >= 400) {
+    throw new Error(`HTTP ${response.statusCode}：${text.slice(0, 200)}`)
+  }
+
+  let json: unknown
+  try {
+    json = JSON.parse(text)
+  } catch {
+    throw new Error('响应不是合法 JSON（文本响应请用「下载文件 + 文件数据源」组合）')
+  }
+
+  const dataPath = str(config, 'dataPath').trim()
+  const extracted = dataPath
+    ? (JSONPath({ path: dataPath, json: json as object, wrap: true }) as unknown[])
+    : json
+
+  if (Array.isArray(extracted)) {
+    const limited = limitRows(extracted, maxRows)
+    return { value: limited.value, total: extracted.length }
+  }
+  return { value: extracted, total: 1 }
+}
+
+async function readSqlitePayload(config: Record<string, unknown>, maxRows: number): Promise<ReadPayloadResult> {
+  const file = str(config, 'file')
+  const query = str(config, 'query')
+  if (!file) throw new Error('未配置数据库文件路径')
+  if (!query.trim()) throw new Error('未配置查询语句')
+  if (!existsSync(file)) throw new Error(`数据库文件不存在：${file}`)
+  assertReadOnlyQuery(query)
+
+  // 延迟 import：让打包器把 better-sqlite3 视为主数据库同款外部依赖
+  const { default: Database } = await import('better-sqlite3')
+  let db: Database.Database | null = null
+  try {
+    db = new Database(file, { readonly: true, fileMustExist: true })
+    const rows = db.prepare(query).all() as Row[]
+    const limited = limitRows(rows, maxRows)
+    return { value: limited.value, total: rows.length }
+  } finally {
+    db?.close()
+  }
+}
+
+async function readMysqlPayload(
+  config: Record<string, unknown>,
+  password: string,
+  maxRows: number
+): Promise<ReadPayloadResult> {
+  const host = str(config, 'host') || '127.0.0.1'
+  const port = num(config, 'port', 3306)
+  const user = str(config, 'user')
+  const database = str(config, 'database')
+  const query = str(config, 'query')
+  if (!user) throw new Error('未配置用户名')
+  if (!database) throw new Error('未配置数据库名')
+  if (!query.trim()) throw new Error('未配置查询语句')
+  assertReadOnlyQuery(query)
+
+  let mysql: typeof import('mysql2/promise')
+  try {
+    mysql = await import('mysql2/promise')
+  } catch {
+    throw new Error('MySQL 驱动未安装（mysql2），请重新安装应用依赖')
+  }
+
+  const connection = await mysql.createConnection({
+    host,
+    port,
+    user,
+    password,
+    database,
+    connectTimeout: 8000
+  })
+  try {
+    const [result] = await connection.query(query)
+    const rows = (Array.isArray(result) ? result : [result]) as Row[]
+    const limited = limitRows(rows, maxRows)
+    return { value: limited.value, total: rows.length }
+  } finally {
+    await connection.end()
+  }
+}
+
+export async function readPayload(options: ReadPayloadOptions): Promise<ReadPayloadResult> {
+  const maxRows = Math.max(0, options.maxRows ?? 0)
+  switch (options.type) {
+    case 'file':
+      return readFilePayload(options.config, maxRows)
+    case 'api':
+      return readApiPayload(options.config, maxRows)
+    case 'sqlite':
+      return readSqlitePayload(options.config, maxRows)
+    case 'mysql':
+      return readMysqlPayload(options.config, options.password ?? '', maxRows)
+    default:
+      throw new Error(`未知数据源类型：${options.type as string}`)
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* CRUD / 测试 / 预览                                                  */
+/* ------------------------------------------------------------------ */
+
+function toDataSource(row: DataSourceRow): DataSource {
+  let config: Record<string, unknown>
+  try {
+    config = JSON.parse(row.configJson) as Record<string, unknown>
+  } catch {
+    config = {}
+  }
+  // mysql config 里不回传密码字段（hasPassword 表达有无）
+  if (row.type === 'mysql' && typeof config.password === 'string') delete config.password
+  return {
+    id: row.id,
+    name: row.name,
+    type: row.type as DataSourceType,
+    config,
+    hasPassword: Boolean(row.secret),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt
+  }
+}
+
+export function listDataSources(): DataSource[] {
+  return dataSourceDao.list().map(toDataSource)
+}
+
+export function getDataSource(id: string): DataSource | null {
+  const row = dataSourceDao.get(id)
+  return row ? toDataSource(row) : null
+}
+
+/** 供引擎执行器调用：读数据 + 解密密码 */
+export async function readDataSourceById(id: string, maxRows = 0): Promise<unknown> {
+  const row = dataSourceDao.get(id)
+  if (!row) throw new Error(`数据源不存在：${id}`)
+  const config = JSON.parse(row.configJson) as Record<string, unknown>
+  const password = row.type === 'mysql' ? decryptSecret(row.secret) : ''
+  const result = await readPayload({ type: row.type as DataSourceType, config, password, maxRows })
+  return result.value
+}
+
+export function createDataSource(input: {
+  name: string
+  type: DataSourceType
+  config: Record<string, unknown>
+  password?: string
+}): DataSource {
+  const now = nowIso()
+  const config = { ...input.config }
+  let secret: string | null = null
+  if (input.type === 'mysql' && input.password) {
+    secret = encryptSecret(input.password)
+  }
+  const row: DataSourceRow = {
+    id: newId(),
+    name: input.name.trim(),
+    type: input.type,
+    configJson: JSON.stringify(config),
+    secret,
+    createdAt: now,
+    updatedAt: now
+  }
+  dataSourceDao.create(row)
+  return toDataSource(row)
+}
+
+export function updateDataSource(input: {
+  id: string
+  name?: string
+  config?: Record<string, unknown>
+  /** undefined = 不改；null = 清除 */
+  password?: string | null
+}): DataSource {
+  const existing = dataSourceDao.get(input.id)
+  if (!existing) throw new Error(`数据源不存在：${input.id}`)
+
+  const patch: { name?: string; configJson?: string; secret?: string | null; updatedAt: string } = {
+    updatedAt: nowIso()
+  }
+  if (input.name !== undefined) patch.name = input.name.trim()
+  if (input.config !== undefined) {
+    const config = { ...input.config }
+    patch.configJson = JSON.stringify(config)
+  }
+  if (existing.type === 'mysql') {
+    if (input.password === null) patch.secret = null
+    else if (typeof input.password === 'string' && input.password) patch.secret = encryptSecret(input.password)
+  }
+  dataSourceDao.update(input.id, patch)
+  return toDataSource(dataSourceDao.get(input.id)!)
+}
+
+export function removeDataSource(id: string): void {
+  const existing = dataSourceDao.get(id)
+  if (!existing) throw new Error(`数据源不存在：${id}`)
+  dataSourceDao.remove(id)
+}
+
+export async function testDataSource(input: {
+  id?: string
+  type?: DataSourceType
+  config?: Record<string, unknown>
+  password?: string | null
+}): Promise<DataSourceTestResult> {
+  const startedAt = Date.now()
+  let type: DataSourceType
+  let config: Record<string, unknown>
+  let password = input.password ?? ''
+
+  if (input.id) {
+    const row = dataSourceDao.get(input.id)
+    if (!row) throw new Error(`数据源不存在：${input.id}`)
+    type = row.type as DataSourceType
+    config = JSON.parse(row.configJson) as Record<string, unknown>
+    if (input.password === undefined) password = row.type === 'mysql' ? decryptSecret(row.secret) : ''
+  } else {
+    if (!input.type) throw new Error('测试草稿数据源必须提供 type')
+    type = input.type
+    config = input.config ?? {}
+  }
+
+  try {
+    const result = await readPayload({ type, config, password, maxRows: 5 })
+    const rows = Array.isArray(result.value) ? result.value.length : 1
+    return {
+      ok: true,
+      message: `连接成功，数据量 ${result.total} 条（抽样 ${rows} 条）`,
+      latencyMs: Date.now() - startedAt,
+      rowCount: result.total
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : String(error),
+      latencyMs: Date.now() - startedAt
+    }
+  }
+}
+
+export async function previewDataSource(id: string, limit = 50): Promise<DataSourcePreviewResult> {
+  const row = dataSourceDao.get(id)
+  if (!row) throw new Error(`数据源不存在：${id}`)
+  const config = JSON.parse(row.configJson) as Record<string, unknown>
+  const password = row.type === 'mysql' ? decryptSecret(row.secret) : ''
+  const result = await readPayload({ type: row.type as DataSourceType, config, password, maxRows: limit })
+
+  let rows: Row[]
+  let truncated = false
+  if (Array.isArray(result.value)) {
+    rows = result.value as Row[]
+    truncated = rows.length >= limit && result.total > rows.length
+    if (rows.length && typeof rows[0] !== 'object') {
+      rows = rows.map((item, index) => ({ [`值${index + 1}`]: item as unknown }))
+    }
+  } else if (result.value && typeof result.value === 'object') {
+    rows = [result.value as Row]
+  } else {
+    rows = [{ 值: result.value }]
+  }
+
+  return {
+    columns: deriveColumns(rows),
+    rows: rows.map((row) => stringifyRow(row)),
+    total: result.total,
+    truncated
+  }
+}
+
+/** 预览单元格转字符串，避免 DataTable 渲染 [object Object] */
+function stringifyRow(row: Row): Row {
+  const out: Row = {}
+  for (const [key, value] of Object.entries(row)) {
+    if (value === null || value === undefined) out[key] = ''
+    else if (typeof value === 'object') out[key] = JSON.stringify(value)
+    else out[key] = value
+  }
+  return out
+}

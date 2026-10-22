@@ -1,0 +1,68 @@
+# 打包配置（验收标准第 7 条：Windows / macOS 安装包）
+#
+# 设计要点：
+#  1. `files` 精确到 out/main、out/preload、out/renderer 三个目录 —— **不用 out/** 通配。
+#     构建目录里会出现 Chromium 用户数据（out/vp2）与冒烟截图这类运行期残留，
+#     通配会把它们一起打进安装包（体积和隐私都不合适）。
+#  2. asar 开启，但 better-sqlite3 必须解包：.node 原生模块无法从 asar 内直接加载。
+#  3. 图标：把 1024×1024 的 build/icon.png（或 build/icon.ico）放进去即会被自动识别，
+#     electron-builder 会自行转换出 .ico / .icns；不配置就不会因为文件缺失而中断打包。
+appId: com.flowpilot.app
+productName: FlowPilot
+copyright: Copyright © 2026 FlowPilot
+
+directories:
+  output: dist
+  buildResources: build
+
+files:
+  - out/main/**
+  - out/preload/**
+  - out/renderer/**
+  - package.json
+  # 生产依赖由 electron-builder 依 package.json 的 dependencies 递归收集
+  - node_modules/**
+  - '!node_modules/**/{test,tests,__tests__,__mocks__,example,examples,docs,doc,coverage}/**'
+  - '!node_modules/**/*.{md,markdown,map,ts,tsx,flow}'
+  - '!node_modules/**/{.bin,.cache,.github}/**'
+
+asar: true
+asarUnpack:
+  - '**/node_modules/better-sqlite3/**'
+  - '**/*.node'
+
+# 原生模块按 Electron ABI 重建（postinstall 已跑过一次，这里保证打包时也一致）
+npmRebuild: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: FlowPilot-${version}-setup.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: FlowPilot
+  # 卸载时保留用户数据（工作空间与运行记录不该因为卸载安装包被清掉）
+  deleteAppDataOnUninstall: false
+  installerLanguages:
+    - zh_CN
+    - en_US
+
+mac:
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  artifactName: FlowPilot-${version}-${arch}.${ext}
+  # 未签名 / 未公证：macOS 需右键打开，或执行 xattr -dr com.apple.quarantine
+  identity: null
+
+publish: null

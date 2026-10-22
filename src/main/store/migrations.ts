@@ -1,0 +1,180 @@
+import type { Database } from 'better-sqlite3'
+
+/**
+ * 版本化迁移：以 SQLite 内置 `user_version` 作为迁移游标，
+ * 每个迁移在独立事务内执行 —— 中途失败可回滚，不会留下半套表结构。
+ */
+export interface Migration {
+  version: number
+  name: string
+  up: (db: Database) => void
+}
+
+export const migrations: Migration[] = [
+  {
+    version: 1,
+    name: 'init-core-schema',
+    up(db) {
+      db.exec(`
+        -- 项目：可调度、可发布的运行单元
+        CREATE TABLE IF NOT EXISTS project (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT,
+          canvas_json TEXT,                 -- DAG 画布（工作流引用 + 连线 + 坐标）
+          trigger_type TEXT DEFAULT 'manual',
+          cron_expr TEXT, timezone TEXT,
+          resource_json TEXT,               -- { maxMemoryMB, maxBrowsers, maxPages }
+          status TEXT DEFAULT 'draft',      -- draft | tested | published
+          created_at TEXT, updated_at TEXT
+        );
+
+        -- 工作流：草稿与发布快照分离，type 区分三类编辑器
+        CREATE TABLE IF NOT EXISTS workflow (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL,
+          type TEXT NOT NULL,               -- page | http | script
+          description TEXT, tags_json TEXT,
+          draft_json TEXT NOT NULL,         -- 草稿节点图 { nodes, edges }
+          target_url TEXT,
+          login_mode TEXT DEFAULT 'guest',  -- guest | authed
+          credential_id TEXT,
+          archived INTEGER DEFAULT 0,
+          created_at TEXT, updated_at TEXT
+        );
+
+        -- 发布快照：项目引用快照而非草稿，避免源工作流被编辑后行为漂移
+        CREATE TABLE IF NOT EXISTS workflow_version (
+          id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL,
+          version INTEGER NOT NULL, snapshot_json TEXT NOT NULL,
+          published_at TEXT,
+          UNIQUE(workflow_id, version)
+        );
+
+        -- 画布内的工作流实例引用
+        CREATE TABLE IF NOT EXISTS project_workflow_ref (
+          project_id TEXT, workflow_id TEXT, version_id TEXT,
+          node_key TEXT,
+          PRIMARY KEY(project_id, node_key)
+        );
+
+        -- 凭证：safeStorage 密文，绝不明文落盘
+        CREATE TABLE IF NOT EXISTS credential (
+          id TEXT PRIMARY KEY, name TEXT, site TEXT,
+          encrypted_payload TEXT,
+          storage_state_path TEXT,          -- 登录态快照（加密文件）
+          created_at TEXT, updated_at TEXT
+        );
+
+        -- 运行记录
+        CREATE TABLE IF NOT EXISTS run_record (
+          id TEXT PRIMARY KEY, project_id TEXT, workflow_id TEXT,
+          trigger TEXT,                     -- manual | cron | upstream
+          status TEXT,                      -- queued|running|paused|success|failed|stopped
+          started_at TEXT, ended_at TEXT, duration_ms INTEGER,
+          peak_memory_mb REAL,
+          is_test INTEGER DEFAULT 0,
+          context_json TEXT,                -- 节点输入/输出快照
+          error_json TEXT
+        );
+
+        -- 节点级事件流（增长最快，配合保留策略清理）
+        CREATE TABLE IF NOT EXISTS run_node_event (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          run_id TEXT, node_key TEXT, node_name TEXT,
+          event TEXT,                       -- start|success|failed|skipped|log
+          status TEXT,
+          message TEXT, payload_json TEXT, ts TEXT, duration_ms INTEGER
+        );
+
+        -- 数据源（M7）
+        CREATE TABLE IF NOT EXISTS data_source (
+          id TEXT PRIMARY KEY, name TEXT, type TEXT,
+          config_json TEXT, created_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_run_record_status  ON run_record(status, started_at);
+        CREATE INDEX IF NOT EXISTS idx_run_record_project ON run_record(project_id, started_at);
+        CREATE INDEX IF NOT EXISTS idx_run_record_wf      ON run_record(workflow_id, started_at);
+        CREATE INDEX IF NOT EXISTS idx_run_node_event_run ON run_node_event(run_id, ts);
+        CREATE INDEX IF NOT EXISTS idx_workflow_updated   ON workflow(archived, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_version_workflow   ON workflow_version(workflow_id, version DESC);
+      `)
+    }
+  },
+  {
+    version: 2,
+    name: 'project-last-test-run',
+    up(db) {
+      // 增量列：项目画布重开后，输出面板据此回填最近一次测试运行的各环节数据。
+      // 用 ALTER TABLE 而非重建表 —— 迁移必须是可叠加的，不能动既有数据。
+      db.exec(`ALTER TABLE project ADD COLUMN last_test_run_id TEXT`)
+    }
+  },
+  {
+    version: 3,
+    name: 'project-schedule-state',
+    up(db) {
+      // 调度状态：下次运行时间（到点由调度器触发）与最近一次按计划触发的时间。
+      // 放在 project 表而不是内存里 —— 错过调度检查需要跨启动对比「上次计划执行时间」。
+      db.exec(`
+        ALTER TABLE project ADD COLUMN next_run_at TEXT;
+        ALTER TABLE project ADD COLUMN last_run_at TEXT;
+        CREATE INDEX IF NOT EXISTS idx_project_next_run ON project(next_run_at);
+      `)
+    }
+  },
+  {
+    version: 4,
+    name: 'datasource-secret-and-updated',
+    up(db) {
+      // M7 数据连接器落地：
+      //  - secret 存 mysql 密码的 safeStorage 密文（与 credential.encrypted_payload 同策略）；
+      //  - updated_at 供管理页排序。
+      db.exec(`
+        ALTER TABLE data_source ADD COLUMN secret TEXT;
+        ALTER TABLE data_source ADD COLUMN updated_at TEXT;
+      `)
+    }
+  },
+  {
+    version: 5,
+    name: 'workflow-environment',
+    up(db) {
+      // M5 P1：dev / staging / prod 环境变量。整体以 JSON 落一列：
+      // 变量表的结构由 shared/env.ts 的 normalizeEnvironment 负责兜底，
+      // 未来要加第四个环境不需要再做一次表结构迁移。
+      db.exec(`ALTER TABLE workflow ADD COLUMN env_json TEXT`)
+    }
+  },
+  {
+    version: 6,
+    name: 'run-metric-samples',
+    up(db) {
+      // M2「运行详情内存曲线」：运行期间每 1.5s 采样一次，随运行记录一起清理。
+      // 主键 (run_id, ts) 天然去重，重复采样不会写出两条同一时刻的数据。
+      db.exec(`
+        CREATE TABLE run_sample (
+          run_id        TEXT NOT NULL,
+          ts            TEXT NOT NULL,
+          cpu           REAL NOT NULL DEFAULT 0,
+          memory_mb     INTEGER NOT NULL DEFAULT 0,
+          browser_count INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (run_id, ts)
+        );
+        CREATE INDEX idx_run_sample_run ON run_sample (run_id, ts);
+      `)
+    }
+  }
+]
+
+export function runMigrations(db: Database): void {
+  const current = db.pragma('user_version', { simple: true }) as number
+  const pending = migrations.filter((m) => m.version > current)
+  if (pending.length === 0) return
+
+  for (const migration of pending) {
+    const apply = db.transaction(() => {
+      migration.up(db)
+      db.pragma(`user_version = ${migration.version}`)
+    })
+    apply()
+  }
+}
