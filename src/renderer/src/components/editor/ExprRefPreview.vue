@@ -8,7 +8,7 @@
  * 仅编排上下文（?project=&node= 进入）且有引用时渲染；取值语义与引擎 runner 对齐。
  * 多个引用逐行显示；找不到的字段标黄提示，避免带着错误引用去发请求。
  */
-import UiIcon from '@/ui/UiIcon.vue'
+import UiIconButton from '@/ui/UiIconButton.vue'
 import { typeLabelOf } from '@/lib/expr-drop'
 import { findWorkflowContext, fullText, loadInputPort, pickPath, previewText } from '@/lib/upstream-refs'
 
@@ -179,145 +179,48 @@ async function copy(item: Resolved): Promise<void> {
 </script>
 
 <template>
-  <div v-if="refPaths.length && (ctx || portState === 'no-project')" class="expr-preview">
+  <div v-if="refPaths.length && (ctx || portState === 'no-project')" class="mt-[4px] flex flex-col gap-[2px]">
     <div v-if="label" class="source-label">{{ label }}</div>
     <template v-if="portState === 'ok'">
-      <div v-for="item in resolvedList" :key="item.path" class="item">
-        <div class="row" :class="{ missing: !item.found }">
-          <span v-if="bare" class="expr mono">{{ item.path }}</span>
-          <span v-else class="expr mono">&#123;&#123;{{ item.path }}&#125;&#125;</span>
-          <span v-if="item.found" class="type">{{ item.typeLabel }}</span>
-          <span class="arrow">→</span>
-          <span class="val mono" :title="item.found ? item.full : undefined">{{ item.text }}</span>
-          <button
+      <div v-for="item in resolvedList" :key="item.path" class="flex min-w-0 flex-col gap-[2px]">
+        <div class="flex min-w-0 items-center gap-[6px] text-[10.5px] leading-[1.5] text-3">
+          <span v-if="bare" class="mono max-w-[45%] flex-none overflow-hidden text-ellipsis whitespace-nowrap text-2">{{ item.path }}</span>
+          <span v-else class="mono max-w-[45%] flex-none overflow-hidden text-ellipsis whitespace-nowrap text-2">&#123;&#123;{{ item.path }}&#125;&#125;</span>
+          <span v-if="item.found" class="flex-none rounded-[3px] bg-subtle px-[4px] text-[9.5px] leading-[1.5] text-3">{{ item.typeLabel }}</span>
+          <span class="flex-none text-3">→</span>
+          <span
+            class="min-w-0 flex-1 cursor-text overflow-hidden text-ellipsis whitespace-nowrap"
+            :class="!item.found && 'text-[var(--state-warning)]'"
+            :title="item.found ? item.full : undefined"
+          >{{ item.text }}</span>
+          <UiIconButton
             v-if="item.found"
-            class="copy"
-            type="button"
+            :icon="copiedPath === item.path ? 'check' : 'copy'"
+            size="xs"
+            variant="ghost"
+            :icon-size="10"
             :title="`复制 ${item.path} 的实际值`"
             @click="copy(item)"
-          >
-            <UiIcon :name="copiedPath === item.path ? 'check' : 'copy'" />
-          </button>
+          />
         </div>
-        <p v-if="item.warn" class="warn">{{ item.warn }}</p>
+        <p v-if="item.warn" class="m-0 text-[10px] leading-[1.5] text-[var(--state-warning)]">{{ item.warn }}</p>
       </div>
     </template>
 
-    <p v-else-if="portState === 'no-upstream'" class="note">
+    <p v-else-if="portState === 'no-upstream'" class="m-0 text-[10.5px] leading-[1.5] text-3">
       该节点没有上游连线，引用将解析为空。
     </p>
 
-    <p v-else-if="portState === 'no-run'" class="note">
+    <p v-else-if="portState === 'no-run'" class="m-0 text-[10.5px] leading-[1.5] text-3">
       尚无运行数据：在项目画布上测试运行一次后，这里会显示引用的实际值。
     </p>
 
-    <p v-else-if="portState === 'no-project'" class="note">
+    <p v-else-if="portState === 'no-project'" class="m-0 text-[10.5px] leading-[1.5] text-3">
       该工作流未被任何编排项目引用，input 暂无上游数据可预览。
     </p>
 
-    <p v-else-if="portState === 'error'" class="note">
+    <p v-else-if="portState === 'error'" class="m-0 text-[10.5px] leading-[1.5] text-3">
       预览加载失败，请重试（详情见控制台）。
     </p>
   </div>
 </template>
-
-<style scoped>
-.expr-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 4px;
-}
-
-.item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 10.5px;
-  line-height: 1.5;
-  color: var(--text-tertiary);
-}
-
-/* 回退命中提示：值走的是完整输出兜底而不是 input 端口本身 */
-.warn {
-  margin: 0;
-  font-size: 10px;
-  line-height: 1.5;
-  color: var(--state-warning);
-}
-
-.expr {
-  flex: none;
-  max-width: 45%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-secondary);
-}
-
-.arrow {
-  flex: none;
-  color: var(--text-tertiary);
-}
-
-/* 变量类型标签：object / array / string / number / boolean / 空 */
-.type {
-  flex: none;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: var(--surface-chip);
-  color: var(--text-tertiary);
-  font-size: 9.5px;
-  line-height: 1.5;
-}
-
-.val {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: text;
-}
-
-/* 引用路径在上游数据里不存在：标出来，别带着错误引用发请求 */
-.row.missing .val {
-  color: var(--state-warning);
-}
-
-.copy {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: 10px;
-  cursor: pointer;
-}
-
-.copy:hover {
-  background: var(--surface-chip);
-  color: var(--text-primary);
-}
-
-.note {
-  margin: 0;
-  font-size: 10.5px;
-  line-height: 1.5;
-  color: var(--text-tertiary);
-}
-</style>

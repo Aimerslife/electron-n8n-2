@@ -13,11 +13,11 @@ import type { Project } from '@shared/types'
 export type InputPortState =
   | {
       status: 'ok'
-      /** 引擎装配语义下目标节点的 input 端口值（连线选中的那个上游端口） */
+      /** 引擎装配语义下目标节点 input 端口的值：画布连线传递的上游完整输出 */
       input: unknown
-      /** 上游节点的完整输出（按端口展开，已剥离 __steps 等旁挂） */
+      /** 上游节点的完整输出（按端口展开，已剥离 __steps 等旁挂），与 input 相同 */
       fullOutput: Record<string, unknown>
-      /** 实际被选中的上游端口名（未选中时取第一个端口） */
+      /** 历史字段：画布连线不再按端口收窄，恒为 undefined（保留以免动调用方结构） */
       inputPortKey: string | undefined
     }
   | { status: 'no-upstream' }
@@ -60,20 +60,18 @@ export async function loadInputPort(projectId: string, nodeKey: string): Promise
     (detail?.record.context as { nodeOutputs?: Record<string, unknown> } | null)?.nodeOutputs ?? {}
   if (!edges.some((edge) => edge.source in outputs)) return { status: 'no-run' }
 
-  // 与 runner 相同的装配：显式 sourceHandle 取该字段，否则传递上游完整输出；多条边后者覆盖前者
+  // 与引擎装配（composeProjectGraph → runner）相同的语义：画布连线传递上游**完整输出**，
+  // input 即完整输出对象。存储边上的 sourceHandle 只是画布单锚点的挂载标签，
+  // 不再表达「收窄到该端口」。
   let input: unknown
-  let inputPortKey: string | undefined
   let fullOutput: Record<string, unknown> = {}
   for (const edge of edges) {
     const output = stripSidecar(outputs[edge.source])
     if (output === undefined) continue
-    const record = (output ?? {}) as Record<string, unknown>
-    fullOutput = record
-    const key = edge.sourceHandle && edge.sourceHandle in record ? edge.sourceHandle : undefined
-    input = key === undefined ? record : record[key]
-    inputPortKey = key
+    fullOutput = (output ?? {}) as Record<string, unknown>
+    input = fullOutput
   }
-  return { status: 'ok', input, fullOutput, inputPortKey }
+  return { status: 'ok', input, fullOutput, inputPortKey: undefined }
 }
 
 /** 编排执行器会在输出里塞 __steps 等旁挂数据，引用取值不应看到它们 */

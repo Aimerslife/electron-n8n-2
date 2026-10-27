@@ -21,6 +21,7 @@ import type {
   ScheduleNotice,
   SchedulePreview,
   TriggerType,
+  UpdateCheckResult,
   Workflow,
   WorkflowGraph,
   WorkflowSummary,
@@ -63,6 +64,10 @@ export interface CreateWorkflowPayload {
   name: string
   type: WorkflowType
   description?: string | null
+  /** M3 标签：创建时可直接带上；后续在「工作流详情」里编辑 */
+  tags?: string[]
+  /** M3 所属目录：null / 空串 = 未分类 */
+  folder?: string | null
   targetUrl?: string | null
   credentialId?: string | null
   loginMode?: 'guest' | 'authed'
@@ -73,6 +78,8 @@ export interface UpdateWorkflowPayload {
   name?: string
   description?: string | null
   tags?: string[]
+  /** M3 所属目录：null = 未分类 */
+  folder?: string | null
   draft?: WorkflowGraph
   targetUrl?: string | null
   credentialId?: string | null
@@ -172,6 +179,7 @@ export interface ApiMap {
   // --- app ---
   'app:info': { req: void; res: AppInfo }
   'app:stats': { req: void; res: WorkspaceStats }
+  'app:checkUpdate': { req: void; res: UpdateCheckResult }
   'app:openExternal': { req: { url: string }; res: void }
   'app:pickDirectory': { req: { title?: string; defaultPath?: string } | void; res: string | null }
   'app:pickFile': {

@@ -9,7 +9,16 @@ export const zWorkflowType = z.enum(['page', 'http', 'script'])
 export const zLoginMode = z.enum(['guest', 'authed'])
 export const zRunStatus = z.enum(['queued', 'running', 'paused', 'success', 'failed', 'stopped'])
 export const zTrigger = z.enum(['manual', 'cron', 'upstream'])
-export const zTheme = z.enum(['light', 'dark', 'system', 'ocean', 'forest', 'violet', 'sunset'])
+export const zTheme = z.enum([
+  'light',
+  'dark',
+  'system',
+  'ocean',
+  'forest',
+  'violet',
+  'sunset',
+  'chipGray'
+])
 
 export const zPortDef = z.object({
   key: z.string(),
@@ -43,10 +52,15 @@ export const zWorkflowGraph = z.object({
   edges: z.array(zWorkflowEdge)
 })
 
-/** 项目编排画布：节点是对工作流的引用（可锁定到某个发布快照） */
+/**
+ * 项目编排画布节点：引用一个工作流（可锁定发布快照），或嵌套另一个项目（M6 P1）。
+ * `kind` 允许缺省：历史画布只有 workflowId，读取侧会归一化，写入侧由渲染层显式带上。
+ */
 export const zProjectCanvasNode = z.object({
   nodeKey: z.string().min(1).max(120),
-  workflowId: z.string().min(1),
+  kind: z.enum(['workflow', 'project']).optional(),
+  workflowId: z.string().min(1).nullish(),
+  projectId: z.string().min(1).nullish(),
   versionId: z.string().nullish(),
   position: z.object({ x: z.number(), y: z.number() })
 })
@@ -73,6 +87,15 @@ export const zProjectUpdate = z.object({
       maxPages: z.number().int().min(0)
     })
     .optional(),
+  /** 项目级失败重试（节点未单独配置时生效）；上限 10 次防止误填把运行拖死 */
+  retryPolicy: z
+    .object({
+      count: z.number().int().min(0).max(10),
+      intervalMs: z.number().int().min(0).max(600_000)
+    })
+    .optional(),
+  /** 调度触发最小间隔（毫秒）：0 = 不额外限制 */
+  minIntervalMs: z.number().int().min(0).max(86_400_000).optional(),
   status: z.enum(['draft', 'tested', 'published']).optional()
 })
 
@@ -85,6 +108,10 @@ export const zCreateWorkflow = z.object({
   name: z.string().min(1, '名称不能为空').max(120),
   type: zWorkflowType,
   description: z.string().nullish(),
+  /** 标签：去重与长度在上层统一处理，这里只约束数量与单条长度 */
+  tags: z.array(z.string().max(32)).max(20).optional(),
+  /** 所属目录（M3）：空串由服务层归一成 null（未分类） */
+  folder: z.string().max(60).nullish(),
   targetUrl: z.string().nullish(),
   credentialId: z.string().nullish(),
   loginMode: zLoginMode.optional()
@@ -116,6 +143,8 @@ export const zUpdateWorkflow = z.object({
   name: z.string().min(1).max(120).optional(),
   description: z.string().nullish(),
   tags: z.array(z.string()).optional(),
+  /** 所属目录：null = 未分类 */
+  folder: z.string().max(60).nullish(),
   draft: zWorkflowGraph.optional(),
   targetUrl: z.string().nullish(),
   credentialId: z.string().nullish(),
@@ -261,7 +290,8 @@ export const zSettingPatch = z
     headless: z.boolean(),
     defaultTimeoutMs: z.number().int().min(1000).max(600_000),
     logRetentionDays: z.number().int().min(0),
-    logRetentionCount: z.number().int().min(0)
+    logRetentionCount: z.number().int().min(0),
+    updateFeedUrl: z.string().max(500)
   })
   .partial()
 

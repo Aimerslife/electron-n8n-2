@@ -3,6 +3,8 @@
  * 轻提示。Aura 里 toast 是「浮层」，所以走白底 + hairline + var(--shadow-float)
  * （阴影的两种合法用途之一：把浮层抬到平面之上），而不是反色块。
  * 彩色只出现在 16px 的状态图标上 —— 状态色是允许的例外。
+ *
+ * 图标配色写静态表：`:class="t-${tone}"` 这种拼接 UnoCSS 扫不到。
  */
 import { useUiStore } from '@/stores/ui'
 import UiIcon from '@/ui/UiIcon.vue'
@@ -19,91 +21,37 @@ const TONE_ICON: Record<string, IconName> = {
   warning: 'exclamation-triangle',
   danger: 'times-circle'
 }
+
+const TONE_COLOR: Record<string, string> = {
+  neutral: 'text-2',
+  inverse: 'text-2',
+  muted: 'text-2',
+  running: 'text-[var(--state-running)]',
+  success: 'text-[var(--state-success)]',
+  warning: 'text-[var(--state-warning)]',
+  danger: 'text-[var(--state-danger)]'
+}
 </script>
 
 <template>
-  <div class="toast-host">
+  <div
+    class="pointer-events-none fixed right-[16px] bottom-[calc(var(--h-statusbar)+16px)] z-[var(--z-toast)] flex flex-col gap-[8px]"
+  >
     <TransitionGroup name="slide-up">
       <div
         v-for="toast in ui.toasts"
         :key="toast.id"
-        class="toast"
+        class="pointer-events-auto flex max-w-[380px] cursor-pointer items-start gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface px-[14px] py-[12px] text-[12px] text-body shadow-[var(--shadow-float)]"
         @click="ui.dismiss(toast.id)"
       >
-        <span class="tone-icon" :class="`t-${toast.tone}`">
+        <span class="flex-none text-[var(--icon-md)] leading-[1.4]" :class="TONE_COLOR[toast.tone] ?? 'text-2'">
           <UiIcon :name="TONE_ICON[toast.tone] ?? TONE_ICON.neutral" />
         </span>
-        <div class="content">
-          <div class="message">{{ toast.message }}</div>
-          <div v-if="toast.detail" class="detail">{{ toast.detail }}</div>
+        <div class="min-w-0">
+          <div class="font-500 text-1">{{ toast.message }}</div>
+          <div v-if="toast.detail" class="mt-[4px] break-all font-[var(--font-mono)] text-[11px] text-2">{{ toast.detail }}</div>
         </div>
       </div>
     </TransitionGroup>
   </div>
 </template>
-
-<style scoped>
-.toast-host {
-  position: fixed;
-  right: 16px;
-  bottom: calc(var(--h-statusbar) + 16px);
-  z-index: var(--z-toast);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  pointer-events: none;
-}
-
-.toast {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  max-width: 380px;
-  padding: 12px 14px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-  box-shadow: var(--shadow-float);
-  color: var(--text-body);
-  font-size: 12px;
-  cursor: pointer;
-  pointer-events: auto;
-}
-
-.tone-icon {
-  flex: none;
-  font-size: var(--icon-md);
-  line-height: 1.4;
-  color: var(--text-secondary);
-}
-
-.t-running {
-  color: var(--state-running);
-}
-.t-success {
-  color: var(--state-success);
-}
-.t-warning {
-  color: var(--state-warning);
-}
-.t-danger {
-  color: var(--state-danger);
-}
-
-.content {
-  min-width: 0;
-}
-
-.message {
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.detail {
-  margin-top: 4px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-secondary);
-  word-break: break-all;
-}
-</style>

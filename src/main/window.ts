@@ -145,6 +145,9 @@ export function createMainWindow(): BrowserWindow {
 export function focusExistingWindow(): void {
   const [win] = BrowserWindow.getAllWindows()
   if (!win) return
+  // 必须补 show()：窗口若被最小化到托盘/以隐藏参数启动，仅 focus() 不会让它出现，
+  // 用户看到的现象就是「双击没反应、启动不了」，而进程一直占着单实例锁。
+  if (!win.isVisible()) win.show()
   if (win.isMinimized()) win.restore()
   win.focus()
 }

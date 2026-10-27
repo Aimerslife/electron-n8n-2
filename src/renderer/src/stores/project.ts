@@ -15,14 +15,17 @@ import type {
   WorkflowType,
   WorkflowVersion
 } from '@shared/types'
-import { deriveWorkflowPorts, findPort, type WorkflowPorts } from '@shared/port'
+import { PROJECT_PORTS, deriveWorkflowPorts, findPort, type WorkflowPorts } from '@shared/port'
 import { api } from '@/lib/api'
 import { deepClone } from '@/lib/clone'
 
-/** 画布节点的解析结果：工作流 + 端口 + 快照状态 */
+/** 画布节点的解析结果：工作流 / 子项目 + 端口 + 快照状态 */
 export interface ProjectNodeState {
   nodeKey: string
-  workflowId: string
+  kind: 'workflow' | 'project'
+  workflowId: string | null
+  /** kind = project 时指向被嵌套的项目 */
+  projectId: string | null
   versionId: string | null
   workflow: Workflow | null
   name: string
@@ -41,6 +44,8 @@ function newKey(prefix: string): string {
 export const useProjectStore = defineStore('project', () => {
   const project = ref<Project | null>(null)
   const workflows = ref<WorkflowSummary[]>([])
+  /** 可嵌套的子项目（全部项目，排除当前项目在 addProjectNode 里判断） */
+  const projects = ref<Project[]>([])
   const nodeStates = ref<Record<string, ProjectNodeState>>({})
   const validation = ref<ProjectValidation>({ ok: true, issues: [] })
   const loading = ref(false)
@@ -55,7 +60,11 @@ export const useProjectStore = defineStore('project', () => {
   const errorCount = computed(() => issues.value.filter((issue) => issue.level === 'error').length)
   const warningCount = computed(() => issues.value.filter((issue) => issue.level === 'warning').length)
   const canPublish = computed(
-    () => errorCount.value === 0 && status.value === 'tested' && canvas.value.nodes.length > 0
+    () =>
+      errorCount.value === 0 &&
+      // 已发布项目允许「重新发布」：引用的工作流发了新版本时需要重新锁定快照
+      (status.value === 'tested' || status.value === 'published') &&
+      canvas.value.nodes.length > 0
   )
 
   /** 端口查询：供画布连线校验使用（nodeKey + handleId → 端口定义） */
@@ -70,10 +79,16 @@ export const useProjectStore = defineStore('project', () => {
     return nodeStates.value[nodeKey]
   }
 
-  /** 重新解析画布上引用到的工作流（端口 / 快照状态） */
+  /** 重新解析画布上引用到的工作流 / 子项目（端口 / 快照状态） */
   async function resolveNodes(): Promise<void> {
     const list = canvas.value.nodes
-    const ids = [...new Set(list.map((node) => node.workflowId))]
+    const ids = [
+      ...new Set(
+        list
+          .filter((node) => node.kind !== 'project' && node.workflowId)
+          .map((node) => node.workflowId as string)
+      )
+    ]
     const detail = new Map<string, { workflow: Workflow | null; versions: WorkflowVersion[] }>()
 
     await Promise.all(
@@ -88,12 +103,31 @@ export const useProjectStore = defineStore('project', () => {
 
     const next: Record<string, ProjectNodeState> = {}
     for (const node of list) {
-      const found = detail.get(node.workflowId)
+      if (node.kind === 'project') {
+        const nested = projects.value.find((item) => item.id === node.projectId) ?? null
+        next[node.nodeKey] = {
+          nodeKey: node.nodeKey,
+          kind: 'project',
+          workflowId: null,
+          projectId: node.projectId,
+          versionId: null,
+          workflow: null,
+          name: nested?.name ?? '已删除的项目',
+          type: null,
+          ports: PROJECT_PORTS,
+          pinnedVersion: null,
+          draftBehind: false
+        }
+        continue
+      }
+      const found = detail.get(node.workflowId ?? '')
       const workflow = found?.workflow ?? null
       const version = found?.versions.find((item) => item.id === node.versionId) ?? null
       next[node.nodeKey] = {
         nodeKey: node.nodeKey,
+        kind: 'workflow',
         workflowId: node.workflowId,
+        projectId: null,
         versionId: node.versionId,
         workflow,
         name: workflow?.name ?? '已删除的工作流',
@@ -128,12 +162,14 @@ export const useProjectStore = defineStore('project', () => {
   async function load(id: string): Promise<Project | null> {
     loading.value = true
     try {
-      const [detail, list] = await Promise.all([
+      const [detail, list, projectList] = await Promise.all([
         api.project.get(id),
-        api.workflow.list({ includeArchived: false })
+        api.workflow.list({ includeArchived: false }),
+        api.project.list()
       ])
       project.value = detail
       workflows.value = list
+      projects.value = projectList
       lastSavedAt.value = detail?.updatedAt ?? null
       dirty.value = false
       await resolveNodes()
@@ -178,7 +214,32 @@ export const useProjectStore = defineStore('project', () => {
     const summary = workflows.value.find((item) => item.id === workflowId)
     if (!summary) return null
     const nodeKey = newKey('pk')
-    project.value.canvas.nodes.push({ nodeKey, workflowId, versionId: null, position })
+    project.value.canvas.nodes.push({
+      nodeKey,
+      kind: 'workflow',
+      workflowId,
+      projectId: null,
+      versionId: null,
+      position
+    })
+    void resolveNodes().then(() => scheduleSave())
+    return nodeKey
+  }
+
+  /** 加入子项目节点（M6 P1）：禁止嵌套自己，其余成环由主进程校验兜底 */
+  function addProjectNode(projectId: string, position: { x: number; y: number }): string | null {
+    if (!project.value) return null
+    if (projectId === project.value.id) return null
+    if (!projects.value.some((item) => item.id === projectId)) return null
+    const nodeKey = newKey('pk')
+    project.value.canvas.nodes.push({
+      nodeKey,
+      kind: 'project',
+      workflowId: null,
+      projectId,
+      versionId: null,
+      position
+    })
     void resolveNodes().then(() => scheduleSave())
     return nodeKey
   }
@@ -250,6 +311,7 @@ export const useProjectStore = defineStore('project', () => {
   return {
     project,
     workflows,
+    projects,
     nodeStates,
     validation,
     loading,
@@ -274,6 +336,7 @@ export const useProjectStore = defineStore('project', () => {
     save,
     scheduleSave,
     addNode,
+    addProjectNode,
     removeNode,
     connect,
     disconnect,

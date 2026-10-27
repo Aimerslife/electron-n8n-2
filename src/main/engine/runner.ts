@@ -5,6 +5,7 @@
  * 暂停语义：节点边界挂起（浏览器操作不可中断到半步，需在 UI 侧说明）
  */
 import type {
+  NodeRetryPolicy,
   NodeStatus,
   RunError,
   RunEvent,
@@ -37,6 +38,11 @@ export interface RunGraphOptions {
   /** 资源配额：浏览器实例 / 页面数上限（项目配额 + 全局设置） */
   maxBrowsers?: number
   maxPages?: number
+  /**
+   * 项目级默认重试（M6）：节点自身没有 retry 时套用。
+   * 内层工作流由 flow.workflow 执行器转发，保证「项目里配的重试」对内层节点同样生效。
+   */
+  defaultRetry?: NodeRetryPolicy
   /** 当前生效的环境变量（`{{env.KEY}}`） */
   env?: Record<string, string>
   concurrency?: number
@@ -310,6 +316,7 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       headless: options.headless,
       maxBrowsers: options.maxBrowsers,
       maxPages: options.maxPages,
+      defaultRetry: options.defaultRetry,
       env: options.env ?? {}
     }
 
@@ -380,6 +387,8 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
           headless: options.headless,
           maxBrowsers: options.maxBrowsers,
           maxPages: options.maxPages,
+          // 循环体子图沿用同一套默认重试，否则「项目级重试」在循环里会静默失效
+          defaultRetry: options.defaultRetry,
           env: options.env,
           concurrency: 1,
           initialInput: item,
@@ -429,8 +438,10 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
     }
 
     const timeoutMs = node.timeoutMs ?? node.config.timeoutMs
-    const attempts = Math.max(1, (node.retry?.count ?? 0) + 1)
-    const intervalMs = node.retry?.intervalMs ?? 0
+    // 节点自身的 retry 永远优先；未配置时才落到项目级默认策略（M6）
+    const retry = node.retry ?? options.defaultRetry
+    const attempts = Math.max(1, (retry?.count ?? 0) + 1)
+    const intervalMs = retry?.intervalMs ?? 0
 
     let lastError: Error | null = null
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -814,12 +825,21 @@ function raceWithTimeout<T>(execution: Promise<T>, timeoutMs: number): Promise<T
   })
 }
 
-/** 事件里只带输出摘要，避免大对象塞爆 IPC 与数据库 */
+/**
+ * 事件里只带输出摘要，避免大对象塞爆 IPC 与数据库。
+ *
+ * 上限放到 64KB：以前的 2KB 连一张十几行的表都装不下，正常输出也会被砍成
+ * `{_truncated, preview}`，前端再 stringify 一次就成了满屏 `\"` 转义。
+ * 真超限时 preview 保留前 4000 字符的**原始 JSON 文本**，前端按文本渲染即可。
+ */
+const SUMMARY_LIMIT = 64 * 1024
+const SUMMARY_PREVIEW_CHARS = 4000
+
 function summarize(output: NodeOutput): unknown {
   try {
     const json = JSON.stringify(output)
-    if (json.length <= 2000) return output
-    return { _truncated: true, preview: json.slice(0, 2000) }
+    if (json.length <= SUMMARY_LIMIT) return output
+    return { _truncated: true, bytes: json.length, preview: json.slice(0, SUMMARY_PREVIEW_CHARS) }
   } catch {
     return { _unserializable: true }
   }

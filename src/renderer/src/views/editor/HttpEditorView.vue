@@ -80,6 +80,8 @@ interface ResponseView {
   raw: string
   headers: Record<string, string | string[]>
   cookies: Array<Record<string, string>>
+  /** 图片响应：主进程给的 base64（非图片响应为 null） */
+  image?: { mime: string; base64: string } | null
   error?: string
 }
 
@@ -147,7 +149,10 @@ function serialize(): Record<string, unknown> {
     failOnError: config.failOnError,
     outputMappings: config.outputMappings.map((mapping) => ({ ...mapping })),
     preRequestScript: config.preRequestScript,
-    postResponseScript: config.postResponseScript
+    postResponseScript: config.postResponseScript,
+    cacheEnabled: config.cacheEnabled,
+    cacheTtlSec: config.cacheTtlSec,
+    cacheKey: config.cacheKey
   }
 }
 
@@ -329,6 +334,7 @@ async function send(): Promise<void> {
     const raw = typeof out.raw === 'string' ? out.raw : ''
     const body = out.body
 
+    const image = (out.image ?? null) as { mime: string; base64: string } | null
     response.value = {
       status: Number(out.status ?? 0),
       durationMs: detail.record.durationMs ?? 0,
@@ -336,9 +342,10 @@ async function send(): Promise<void> {
       body,
       raw,
       headers: (out.headers ?? {}) as Record<string, string | string[]>,
-      cookies: (out.cookies ?? []) as Array<Record<string, string>>
+      cookies: (out.cookies ?? []) as Array<Record<string, string>>,
+      image
     }
-    responseTab.value = isBranch(body) ? 'pretty' : 'raw'
+    responseTab.value = image ? 'image' : isBranch(body) ? 'pretty' : 'raw'
   } catch (error) {
     ui.toast(t('editor.http.sendFailed'), 'danger', error instanceof Error ? error.message : String(error))
   } finally {
@@ -392,11 +399,16 @@ const requestTabs = computed<SegmentItem[]>(() => {
 })
 
 /** 响应页签：语言切换要跟着变，必须用 computed（原来在模块级只求值一次） */
-const responseTabs = computed<SegmentItem[]>(() => [
-  { value: 'pretty', label: 'Pretty' },
-  { value: 'raw', label: t('editor.http.responseTabs.raw') },
-  { value: 'headers', label: t('editor.http.responseTabs.headers') }
-])
+const responseTabs = computed<SegmentItem[]>(() => {
+  const tabs: SegmentItem[] = [
+    { value: 'pretty', label: 'Pretty' },
+    { value: 'raw', label: t('editor.http.responseTabs.raw') },
+    { value: 'headers', label: t('editor.http.responseTabs.headers') }
+  ]
+  // 只有图片响应才出现「图片」页签，普通 JSON / 文本不受影响
+  if (response.value?.image) tabs.unshift({ value: 'image', label: t('editor.http.responseTabs.image') })
+  return tabs
+})
 
 const bodyLabel = computed(() =>
   config.bodyType === 'binary' ? t('editor.http.bodyLabelFile') : t('editor.http.bodyLabel')
@@ -567,6 +579,14 @@ const timeoutText = computed({
   }
 })
 
+/** 缓存有效期（秒）：至少 1 秒，避免 0 被解释成「立刻过期」 */
+const cacheTtlText = computed({
+  get: () => String(config.cacheTtlSec),
+  set: (value: string) => {
+    config.cacheTtlSec = Math.max(1, Number(value.replace(/[^\d]/g, '')) || 1)
+  }
+})
+
 function openLog(): void {
   if (lastRunId.value) void router.push({ path: '/logs', query: { runId: lastRunId.value } })
 }
@@ -614,7 +634,7 @@ const { t } = useI18n()
 </script>
 
 <template>
-  <div class="page">
+  <div class="flex flex-1 min-h-0 flex-col">
     <ContextBar
       :title="title"
       :breadcrumb="[
@@ -637,9 +657,9 @@ const { t } = useI18n()
         />
       </template>
 
-      <div class="bar-meta">
+      <div class="flex items-center gap-[10px]">
         <UiChip size="sm" icon="arrow-right-arrow-left">{{ t('editor.http.kind') }}</UiChip>
-        <span class="save-state" :class="{ busy: saving }">
+        <span class="text-[11px]" :class="saving ? 'text-[var(--state-running-text)]' : 'text-2'">
           {{
             saving
               ? t('editor.http.saving')
@@ -665,15 +685,16 @@ const { t } = useI18n()
       </template>
     </ContextBar>
 
-    <div class="content">
+    <div class="grid flex-1 min-h-0 gap-[var(--gutter-panel)] px-[var(--pad-page)] pb-[var(--pad-page)] pt-[16px] grid-cols-[minmax(360px,420px)_minmax(0,1fr)]">
       <!-- 请求定义 -->
       <UiPanel :title="t('editor.http.tabs.query')" flush>
         <template #actions>
-          <span v-if="dirty" class="dot-unsaved" title="有未保存的修改" />
+          <span v-if="dirty" class="h-[8px] w-[8px] rounded-full bg-[var(--state-warning)]"
+            :title="t('editor.http.unsavedDot')" />
         </template>
 
-        <div class="req-body">
-          <div class="url-row">
+        <div class="flex h-full min-h-0 flex-col gap-[12px] px-[14px] py-[12px]">
+          <div class="grid grid-cols-[108px_minmax(0,1fr)_auto] items-center gap-[8px]">
             <UiSelect
               class="method"
               size="sm"
@@ -697,37 +718,37 @@ const { t } = useI18n()
               :loading="sending"
               @click="send"
             >
-              发送
+              {{ t('editor.http.send') }}
             </UiButton>
           </div>
 
           <UiSegmented v-model="requestTab" :items="requestTabs" block />
 
-          <div class="tab-body scroll-area">
+          <div class="flex-1 min-h-0 scroll-area">
             <KeyValueEditor
               v-if="requestTab === 'query'"
               v-model="config.query"
-              key-placeholder="参数名"
-              value-placeholder="参数值"
-              empty-hint="没有 Query 参数"
+              :key-placeholder="t('editor.http.queryKeyPlaceholder')"
+              :value-placeholder="t('editor.http.queryValuePlaceholder')"
+              :empty-hint="t('editor.http.queryEmpty')"
             />
 
 
             <KeyValueEditor
               v-else-if="requestTab === 'headers'"
               v-model="config.headers"
-              key-placeholder="Header 名"
-              value-placeholder="Header 值"
-              empty-hint="没有自定义请求头（默认已带 Accept 与 Content-Type）"
+              :key-placeholder="t('editor.http.headerKeyPlaceholder')"
+              :value-placeholder="t('editor.http.headerValuePlaceholder')"
+              :empty-hint="t('editor.http.headerEmpty')"
             />
 
 
             <template v-else-if="requestTab === 'body'">
-              <div class="body-pane">
-                <UiField label="Body 类型">
+              <div class="flex h-full min-h-0 flex-col gap-[12px]">
+                <UiField :label="t('editor.http.bodyType')">
                   <UiSegmented v-model="config.bodyType" :items="bodyTypeItems" block />
                 </UiField>
-                <UiField class="body-field" :label="bodyLabel" :hint="bodyHint">
+                <UiField class="flex-1 min-h-[160px] [&_.ui-field-body]:flex-1 [&_.ui-field-body]:min-h-0" :label="bodyLabel" :hint="bodyHint">
                   <UiInput
                     v-if="config.bodyType === 'binary'"
                     size="sm"
@@ -748,13 +769,15 @@ const { t } = useI18n()
                     block
                     placeholder='{ "key": "value" }'
                   />
-                  <p v-if="config.bodyType === 'none'" class="hint-plain">该请求不带请求体。</p>
+                  <p v-if="config.bodyType === 'none'" class="m-0 text-[11px] text-3">
+                    {{ t('editor.http.bodyHints.none') }}
+                  </p>
                 </UiField>
               </div>
             </template>
 
             <template v-else-if="requestTab === 'env'">
-              <div class="env-pane">
+              <div class="flex flex-col gap-[14px]">
                 <UiField :label="t('editor.http.currentEnv')" :hint="t('editor.http.currentEnvHint')">
                   <UiSelect
                     block
@@ -766,13 +789,13 @@ const { t } = useI18n()
                 <UiField :label="t('editor.http.envVars')" :hint="t('editor.http.envVarsHint')">
                   <KeyValueEditor
                     v-model="envRows"
-                    key-placeholder="变量名，如 API_BASE"
-                    value-placeholder="值，如 https://dev.example.com"
-                    empty-hint="当前环境还没有变量"
+                    :key-placeholder="t('editor.http.envKeyPlaceholder')"
+                    :value-placeholder="t('editor.http.envValuePlaceholder')"
+                    :empty-hint="t('editor.http.envEmpty')"
                   />
                 </UiField>
-                <p class="env-tip">
-                  {{ t('editor.http.envTipBefore') }}<code v-pre>{{env.API_BASE}}/items</code>{{ t('editor.http.envTipAfter') }}
+                <p class="m-0 text-[11px] leading-[1.6] text-3">
+                  {{ t('editor.http.envTipBefore') }}<code class="rounded-[4px] bg-subtle px-[5px] py-[1px] font-[var(--font-mono)] text-[11px] text-2" v-pre>{{env.API_BASE}}/items</code>{{ t('editor.http.envTipAfter') }}
                 </p>
               </div>
             </template>
@@ -797,20 +820,47 @@ const { t } = useI18n()
                   @update:model-value="config.proxy = $event"
                 />
               </UiField>
-              <div class="switch-row">
-                <div class="switch-text">
-                  <span class="switch-label">{{ t('editor.http.followRedirect') }}</span>
-                  <span class="switch-hint">{{ t('editor.http.followRedirectHint') }}</span>
+              <div class="flex items-center justify-between gap-[16px] border-b py-[10px] [border-bottom-color:var(--border-subtle)]">
+                <div class="flex min-w-0 flex-col gap-[2px]">
+                  <span class="text-[11px] font-500 text-body">{{ t('editor.http.followRedirect') }}</span>
+                  <span class="text-[11px] text-3">{{ t('editor.http.followRedirectHint') }}</span>
                 </div>
                 <UiToggle v-model="config.followRedirect" />
               </div>
-              <div class="switch-row">
-                <div class="switch-text">
-                  <span class="switch-label">{{ t('editor.http.failOnError') }}</span>
-                  <span class="switch-hint">{{ t('editor.http.failOnErrorHint') }}</span>
+              <div class="flex items-center justify-between gap-[16px] border-b py-[10px] [border-bottom-color:var(--border-subtle)]">
+                <div class="flex min-w-0 flex-col gap-[2px]">
+                  <span class="text-[11px] font-500 text-body">{{ t('editor.http.failOnError') }}</span>
+                  <span class="text-[11px] text-3">{{ t('editor.http.failOnErrorHint') }}</span>
                 </div>
                 <UiToggle v-model="config.failOnError" />
               </div>
+
+              <!-- 响应缓存：未过期时直接沿用上次输出，不再发请求 -->
+              <div class="flex items-center justify-between gap-[16px] border-b py-[10px] [border-bottom-color:var(--border-subtle)]">
+                <div class="flex min-w-0 flex-col gap-[2px]">
+                  <span class="text-[11px] font-500 text-body">{{ t('editor.http.cacheEnabled') }}</span>
+                  <span class="text-[11px] text-3">{{ t('editor.http.cacheEnabledHint') }}</span>
+                </div>
+                <UiToggle v-model="config.cacheEnabled" />
+              </div>
+              <template v-if="config.cacheEnabled">
+                <UiField :label="t('editor.http.cacheTtl')" :hint="t('editor.http.cacheTtlHint')">
+                  <UiInput
+                    :model-value="cacheTtlText"
+                    style="width: 160px"
+                    @update:model-value="cacheTtlText = $event"
+                  />
+                </UiField>
+                <UiField :label="t('editor.http.cacheKey')" :hint="t('editor.http.cacheKeyHint')">
+                  <UiInput
+                    :model-value="config.cacheKey"
+                    mono
+                    block
+                    :placeholder="t('editor.http.cacheKeyPlaceholder')"
+                    @update:model-value="config.cacheKey = $event"
+                  />
+                </UiField>
+              </template>
 
               <UiField :label="t('editor.http.preScript')" :hint="t('editor.http.preScriptHint')">
                 <UiInput
@@ -819,7 +869,7 @@ const { t } = useI18n()
                   :rows="5"
                   mono
                   block
-                  placeholder="// 例：input.request.headers['X-Timestamp'] = Date.now()"
+                  :placeholder="t('editor.http.preScriptPlaceholder')"
                 />
               </UiField>
 
@@ -830,14 +880,14 @@ const { t } = useI18n()
                   :rows="5"
                   mono
                   block
-                  placeholder="// 例：return { data: input.response.body.data }"
+                  :placeholder="t('editor.http.postScriptPlaceholder')"
                 />
               </UiField>
             </template>
           </div>
 
-          <div v-if="variableExprText" class="variables-panel">
-            <div class="variables-title">{{ t('editor.http.variablesTitle') }}</div>
+          <div v-if="variableExprText" class="flex flex-col gap-[6px] rounded-[var(--r-inner)] bg-recessed px-[10px] py-[9px] [border:1px_solid_var(--border-subtle)]">
+            <div class="text-[11px] font-600 text-2">{{ t('editor.http.variablesTitle') }}</div>
             <ExprRefPreview
               :value="variableExprText"
               :label="t('editor.http.allFields')"
@@ -849,27 +899,27 @@ const { t } = useI18n()
         </div>
       </UiPanel>
 
-      <div class="right">
+      <div class="grid min-h-0 gap-[var(--gutter-panel)] grid-rows-[minmax(0,1fr)_minmax(170px,240px)]">
         <!-- 响应 -->
         <UiPanel :title="t('editor.http.responseTitle')" flush>
           <template #actions>
             <template v-if="response">
               <UiBadge :tone="statusTone">{{ statusLabel }}</UiBadge>
-              <span class="meta">{{ formatDuration(response.durationMs) }}</span>
-              <span class="meta">{{ sizeText }}</span>
-              <button v-if="lastRunId" class="link-btn" type="button" @click="openLog">
+              <span class="text-[11px] tabular text-2">{{ formatDuration(response.durationMs) }}</span>
+              <span class="text-[11px] tabular text-2">{{ sizeText }}</span>
+              <UiButton v-if="lastRunId" variant="ghost" size="x-sm" @click="openLog">
                 {{ t('editor.http.viewLog') }}
-              </button>
+              </UiButton>
             </template>
           </template>
 
-          <div class="res-body">
+          <div class="flex h-full min-h-0 flex-col gap-[12px] px-[14px] py-[12px]">
             <UiSegmented v-if="response && !response.error" v-model="responseTab" :items="responseTabs" block />
 
-            <div class="res-content scroll-area">
+            <div class="flex-1 min-h-0 scroll-area">
               <template v-if="sending">
-                <div class="centered">
-                  <UiIcon name="spinner" class="spin" />
+                <div class="flex h-full items-center justify-center gap-[8px] text-[12px] text-2">
+                  <UiIcon name="spinner" class="animate-spin" />
                   <span>{{ t('editor.http.sending') }}</span>
                 </div>
               </template>
@@ -892,25 +942,33 @@ const { t } = useI18n()
               </template>
 
               <template v-else>
+                <div v-if="responseTab === 'image' && response.image" class="flex flex-col items-start gap-[8px]">
+                  <img
+                    class="max-h-[420px] max-w-full border border-hairline rounded-[var(--r-card)]"
+                    :src="`data:${response.image.mime};base64,${response.image.base64}`"
+                    :alt="response.image.mime"
+                  />
+                  <span class="font-[var(--font-mono)] text-[11px] text-3">{{ response.image.mime }}</span>
+                </div>
                 <JsonTree
-                  v-if="responseTab === 'pretty' && isBranch(response.body)"
+                  v-else-if="responseTab === 'pretty' && isBranch(response.body)"
                   :data="response.body"
                   :expand-depth="2"
                   draggable-rows
                 />
-                <pre v-else-if="responseTab === 'raw' || !isBranch(response.body)" class="raw">{{
+                <pre v-else-if="responseTab === 'raw' || !isBranch(response.body)" class="m-0 whitespace-pre-wrap break-all font-[var(--font-mono)] text-[11px] leading-[1.65] text-body">{{
                   response.raw
                 }}</pre>
-                <div v-else class="headers-view">
-                  <div v-for="entry in headerEntries" :key="entry.key" class="header-row">
-                    <span class="header-key">{{ entry.key }}</span>
-                    <span class="header-value">{{ entry.value }}</span>
+                <div v-else class="flex flex-col gap-[2px]">
+                  <div v-for="entry in headerEntries" :key="entry.key" class="grid grid-cols-[minmax(120px,220px)_minmax(0,1fr)] gap-[12px] border-b py-[5px] text-[11px] [border-bottom-color:var(--border-subtle)]">
+                    <span class="break-all text-2">{{ entry.key }}</span>
+                    <span class="break-all font-[var(--font-mono)] text-body">{{ entry.value }}</span>
                   </div>
-                  <div v-if="response.cookies.length" class="cookies">
-                    <p class="cookies-title">{{ t('editor.http.cookieCount', { count: response.cookies.length }) }}</p>
-                    <div v-for="(cookie, index) in response.cookies" :key="index" class="header-row">
-                      <span class="header-key">{{ cookie.name }}</span>
-                      <span class="header-value">{{ cookie.value }}</span>
+                  <div v-if="response.cookies.length" class="mt-[14px]">
+                    <p class="mb-[6px] text-[12px] font-600 text-1">{{ t('editor.http.cookieCount', { count: response.cookies.length }) }}</p>
+                    <div v-for="(cookie, index) in response.cookies" :key="index" class="grid grid-cols-[minmax(120px,220px)_minmax(0,1fr)] gap-[12px] border-b py-[5px] text-[11px] [border-bottom-color:var(--border-subtle)]">
+                      <span class="break-all text-2">{{ cookie.name }}</span>
+                      <span class="break-all font-[var(--font-mono)] text-body">{{ cookie.value }}</span>
                     </div>
                   </div>
                 </div>
@@ -922,7 +980,7 @@ const { t } = useI18n()
         <!-- 输出定义 -->
         <UiPanel :title="t('editor.http.mappingTitle')" flush>
           <template #actions>
-            <span class="meta">{{ t('editor.http.mappingCount', { count: config.outputMappings.length }) }}</span>
+            <span class="text-[11px] tabular text-2">{{ t('editor.http.mappingCount', { count: config.outputMappings.length }) }}</span>
             <UiButton variant="secondary" size="sm" icon="plus" @click="addMapping">
               {{ t('editor.http.addMapping') }}
             </UiButton>
@@ -930,27 +988,30 @@ const { t } = useI18n()
 
           <div
             ref="mapBodyEl"
-            class="map-body scroll-area"
-            :class="{ dropping: mappingDropActive }"
+            class="flex h-full min-h-0 flex-col gap-[10px] px-[14px] py-[12px] scroll-area"
+            :class="mappingDropActive && 'rounded-[var(--r-field)] bg-recessed [box-shadow:inset_0_0_0_1px_var(--ring-border)]'"
             @dragover="onMapDragOver"
             @dragleave="onMapDragLeave"
             @drop="onMapDrop"
           >
-            <p class="map-hint">
-              {{ t('editor.http.mapHint') }}<code>$.data.total</code>{{ t('editor.http.mapSep') }}<code>$.data.items[0].name</code>{{ t('editor.http.mapSep') }}<code>$.data.items[*].id</code>
+            <p class="m-0 text-[11px] leading-[1.6] text-2">
+              {{ t('editor.http.mapHint') }}<code class="rounded-[var(--r-xs)] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-[11px] text-body">$.data.total</code>{{ t('editor.http.mapSep') }}<code class="rounded-[var(--r-xs)] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-[11px] text-body">$.data.items[0].name</code>{{ t('editor.http.mapSep') }}<code class="rounded-[var(--r-xs)] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-[11px] text-body">$.data.items[*].id</code>
             </p>
-            <p class="map-drop-hint">
+            <p
+              class="-mt-[4px] text-[11px] leading-[1.5]"
+              :class="mappingDropActive ? 'text-1' : 'text-3'"
+            >
               {{ mappingDropActive ? t('editor.http.mapDropActive') : t('editor.http.mapDropHint') }}
             </p>
-            <p v-if="previewStale" class="map-stale">
+            <p v-if="previewStale" class="-mt-[4px] text-[11px] leading-[1.5] text-[var(--state-warning)]">
               {{ t('editor.http.mapStale') }}
             </p>
 
-            <div v-if="config.outputMappings.length" class="map-rows">
+            <div v-if="config.outputMappings.length" class="flex flex-col gap-[6px]">
               <div
                 v-for="{ mapping, index, preview } in mappingPreviews"
                 :key="index"
-                class="map-row"
+                class="grid grid-cols-[minmax(0,130px)_minmax(0,1fr)_minmax(0,160px)_24px] items-center gap-[6px]"
                 :data-index="index"
               >
                 <UiInput
@@ -968,10 +1029,10 @@ const { t } = useI18n()
                   :model-value="mapping.path"
                   @update:model-value="mapping.path = $event"
                 />
-                <span class="map-value" :class="preview.state">
+                <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
                   <span
                     v-if="preview.state === 'hit'"
-                    class="map-value-text"
+                    class="text-[var(--state-success-text)]"
                     :title="preview.full"
                   >{{ preview.text }}</span>
                   <UiBadge v-else-if="preview.state === 'miss'" tone="warning" size="sm">
@@ -980,18 +1041,22 @@ const { t } = useI18n()
                   <UiBadge v-else-if="preview.state === 'invalid'" tone="danger" size="sm">
                     {{ t('editor.http.mappingInvalid') }}
                   </UiBadge>
-                  <span v-else-if="preview.state === 'none'" class="map-value-empty">
+                  <span v-else-if="preview.state === 'none'" class="text-3">
                     {{ t('editor.http.mappingPreviewPending') }}
                   </span>
-                  <span v-else class="map-value-empty">—</span>
+                  <span v-else class="text-3">—</span>
                 </span>
-                <button class="map-del" :title="t('editor.http.deleteMapping')" type="button" @click="removeMapping(index)">
-                  <UiIcon name="times" />
-                </button>
+                <UiIconButton
+                  icon="times"
+                  size="sm"
+                  variant="ghost"
+                  :title="t('editor.http.deleteMapping')"
+                  @click="removeMapping(index)"
+                />
               </div>
             </div>
 
-            <p v-else class="map-empty">{{ t('editor.http.mapEmpty') }}</p>
+            <p v-else class="m-0 text-[11px] text-3">{{ t('editor.http.mapEmpty') }}</p>
           </div>
         </UiPanel>
       </div>
@@ -1005,359 +1070,3 @@ const { t } = useI18n()
     />
   </div>
 </template>
-
-<style scoped>
-.page {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
-.bar-meta {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.save-state {
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.save-state.busy {
-  color: var(--state-running-text);
-}
-
-.dot-unsaved {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--r-circle);
-  background: var(--state-warning);
-}
-
-.content {
-  display: grid;
-  grid-template-columns: minmax(360px, 420px) minmax(0, 1fr);
-  gap: var(--gutter-panel);
-  flex: 1;
-  min-height: 0;
-  padding: 16px var(--pad-page) var(--pad-page);
-}
-
-.right {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) minmax(170px, 240px);
-  gap: var(--gutter-panel);
-  min-height: 0;
-}
-
-.req-body,
-.res-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  height: 100%;
-  min-height: 0;
-  padding: 12px 14px;
-}
-
-.url-row {
-  display: grid;
-  grid-template-columns: 108px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-}
-
-.env-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.env-tip {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.6;
-  color: var(--text-tertiary);
-}
-
-.env-tip code {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--surface-chip);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.variables-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 9px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-inner);
-  background: var(--surface-inset);
-}
-
-.variables-title {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.tab-body,
-.res-content {
-  flex: 1;
-  min-height: 0;
-}
-
-/* Body 页签：类型选择固定高，请求体编辑区吃掉剩余高度（跟随面板拉伸） */
-.body-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  height: 100%;
-  min-height: 0;
-}
-
-.body-pane .body-field {
-  flex: 1;
-  min-height: 160px;
-}
-
-/* 高度要穿过 UiField 的 .body 才能到达 UiInput（fill 形态） */
-.body-field :deep(.body) {
-  flex: 1;
-  min-height: 0;
-}
-
-.hint-plain {
-  margin: 0;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.switch-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.switch-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.switch-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-body);
-}
-
-.switch-hint {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.meta {
-  font-size: 11px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.link-btn {
-  border: none;
-  background: transparent;
-  padding: 0;
-  color: var(--text-primary);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.link-btn:hover {
-  text-decoration: underline;
-}
-
-.centered {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 100%;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.spin {
-  animation: spin 0.9s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.raw {
-  margin: 0;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.65;
-  color: var(--text-body);
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.headers-view {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.header-row {
-  display: grid;
-  grid-template-columns: minmax(120px, 220px) minmax(0, 1fr);
-  gap: 12px;
-  padding: 5px 0;
-  border-bottom: 1px solid var(--border-subtle);
-  font-size: 11px;
-}
-
-.header-key {
-  color: var(--text-secondary);
-  word-break: break-all;
-}
-
-.header-value {
-  font-family: var(--font-mono);
-  color: var(--text-body);
-  word-break: break-all;
-}
-
-.cookies {
-  margin-top: 14px;
-}
-
-.cookies-title {
-  margin: 0 0 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.map-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  height: 100%;
-  min-height: 0;
-  padding: 12px 14px;
-}
-
-.map-hint {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-}
-
-.map-hint code {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  padding: 1px 4px;
-  border-radius: var(--r-xs);
-  background: var(--surface-chip);
-  color: var(--text-body);
-}
-
-/* 拖拽说明：默认是操作提示，拖拽中变成落点提示（同一行文字，不新增高度） */
-.map-drop-hint {
-  margin: -4px 0 0;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--text-tertiary);
-}
-
-/* 拖拽悬停：整块面板都是落点（空白处新建、行上替换），因此高亮整块而不是单行 */
-.map-body.dropping {
-  border-radius: var(--r-field);
-  background: var(--surface-inset);
-  box-shadow: inset 0 0 0 1px var(--ring-border);
-}
-
-.map-body.dropping .map-drop-hint {
-  color: var(--text-primary);
-}
-
-.map-stale {
-  margin: -4px 0 0;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--state-warning);
-}
-
-.map-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.map-row {
-  display: grid;
-  grid-template-columns: minmax(0, 130px) minmax(0, 1fr) minmax(0, 160px) 24px;
-  align-items: center;
-  gap: 6px;
-}
-
-.map-value {
-  min-width: 0;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.map-value-text {
-  color: var(--state-success-text);
-}
-
-.map-value-empty {
-  color: var(--text-tertiary);
-}
-
-.map-del {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: none;
-  border-radius: var(--r-chip);
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: var(--icon-sm);
-  cursor: pointer;
-}
-
-.map-del:hover {
-  background: var(--surface-chip);
-  color: var(--text-primary);
-}
-
-.map-empty {
-  margin: 0;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-</style>

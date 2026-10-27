@@ -10,7 +10,11 @@ export const useRunStore = defineStore('run', () => {
   const timeline = ref<RunEvent[]>([])
   /** `${runId}:${nodeKey}` → NodeStatus，供流程图实时着色 */
   const nodeStatus = reactive<Record<string, NodeStatus>>({})
+  /** `${runId}:${nodeKey}` → node:success 的输出摘要，供「数据流向」视图查看每一步的产物 */
+  const nodeOutputs = reactive<Record<string, unknown>>({})
   const currentNodes = reactive<Record<string, string>>({})
+
+
 
   /**
    * 节点过程快照（测试运行）。
@@ -21,6 +25,31 @@ export const useRunStore = defineStore('run', () => {
   const shots = ref<RunNodeShot[]>([])
   function pushShot(shot: RunNodeShot): void {
     shots.value = [...shots.value.slice(-(MAX_SHOTS - 1)), shot]
+  }
+
+  /**
+   * 成功后「常驻」的运行卡片。
+   *
+   * 语义：点过运行、正常跑完（success）的实例会一直留在运行实例墙里，
+   * 只有三种情况会离开：人为停止、发生异常（failed/stopped），或该项目又跑了一次。
+   * 与「发布的实例」是互斥状态 —— 有卡片的项目不会同时出现在下方的已发布列表。
+   */
+  const finished = ref<RunInstance[]>([])
+
+  function cardKey(instance: RunInstance): string {
+    return instance.projectId ?? instance.runId
+  }
+
+  function upsertFinished(instance: RunInstance): void {
+    const key = cardKey(instance)
+    finished.value = [...finished.value.filter((item) => cardKey(item) !== key), instance]
+  }
+
+  function dropFinished(projectId: string | null, runId?: string): void {
+    finished.value = finished.value.filter((item) => {
+      if (runId && item.runId === runId) return false
+      return !projectId || item.projectId !== projectId
+    })
   }
 
   const runningCount = computed(() => instances.value.filter((i) => i.status === 'running').length)
@@ -41,6 +70,9 @@ export const useRunStore = defineStore('run', () => {
     Object.keys(nodeStatus)
       .filter((key) => key.startsWith(`${runId}:`))
       .forEach((key) => delete nodeStatus[key])
+    Object.keys(nodeOutputs)
+      .filter((key) => key.startsWith(`${runId}:`))
+      .forEach((key) => delete nodeOutputs[key])
     shots.value = shots.value.filter((shot) => shot.runId !== runId)
   }
 
@@ -102,6 +134,29 @@ export const useRunStore = defineStore('run', () => {
     if (event.type === 'node:start' && event.nodeKey) {
       currentNodes[event.runId] = event.nodeName ?? event.nodeKey
     }
+    if (event.type === 'node:success' && event.nodeKey) {
+      nodeOutputs[`${event.runId}:${event.nodeKey}`] = event.payload ?? null
+    }
+    /**
+     * 常驻逻辑：
+     *  - 新一轮开始：清掉该项目上一次的结束态卡片（实时卡片接手）；
+     *  - 成功结束：留一张终态卡片常驻；
+     *  - 停止 / 失败：不留卡片，项目回到「发布的实例」。
+     */
+    if (event.type === 'run:start') {
+      const live = instances.value.find((item) => item.runId === event.runId)
+      dropFinished(live?.projectId ?? event.projectId ?? null)
+    }
+    if (event.type === 'run:end') {
+      const snapshot = instances.value.find((item) => item.runId === event.runId)
+      if (snapshot) {
+        if (event.status === 'success') {
+          upsertFinished({ ...snapshot, status: 'success', elapsedMs: event.durationMs ?? snapshot.elapsedMs })
+        } else {
+          dropFinished(snapshot.projectId, snapshot.runId)
+        }
+      }
+    }
     timeline.value = [...timeline.value.slice(-299), event]
   }
 
@@ -126,6 +181,8 @@ export const useRunStore = defineStore('run', () => {
     instances,
     timeline,
     shots,
+    finished,
+    upsertFinished,
     nodeStatus,
     currentNodes,
     runningCount,
@@ -133,6 +190,7 @@ export const useRunStore = defineStore('run', () => {
     pausedCount,
     totalMemoryMb,
     browserCount,
+    nodeOutputs,
     statusOf,
     resetRunNodeStates,
     refresh,

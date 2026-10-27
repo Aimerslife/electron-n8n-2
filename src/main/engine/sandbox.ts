@@ -13,7 +13,17 @@ import vm from 'node:vm'
 export interface SandboxOptions {
   code: string
   input: unknown
+  /** 内置数据源读取结果：未配置数据源时为 null（脚本里通过 source 访问） */
+  source?: unknown
   timeoutMs: number
+  /**
+   * 内存上限（MB，0 = 不限制）。两层保护：
+   *  1. 进沙盒的数据（input + source 的 JSON 文本）超过上限直接拒绝 —— 这类超限是确定的；
+   *  2. 执行前后 heapUsed 增量超过上限判为失败 —— 只能「事后发现」，因为 Node 的 `vm`
+   *     无法给单个 context 设内存上限（真正的硬隔离要 worker_threads 的 resourceLimits
+   *     或 isolated-vm，见文档 R5）。
+   */
+  memoryLimitMb?: number
   onLog: (level: 'log' | 'warn' | 'error', message: string) => void
 }
 
@@ -45,6 +55,18 @@ function formatArg(value: unknown): string {
 export async function runInSandbox(options: SandboxOptions): Promise<SandboxResult> {
   const timeoutMs = options.timeoutMs > 0 ? options.timeoutMs : 10_000
   const inputJson = serialize(options.input)
+  const sourceJson = serialize(options.source)
+
+  const limitBytes = Math.max(0, Number(options.memoryLimitMb ?? 0)) * 1024 * 1024
+  if (limitBytes > 0 && inputJson.length + sourceJson.length > limitBytes) {
+    const actualMb = (inputJson.length + sourceJson.length) / 1024 / 1024
+    return {
+      ok: false,
+      value: null,
+      error: `输入数据 ${actualMb.toFixed(1)}MB 超过节点内存上限 ${options.memoryLimitMb}MB：请先在上游裁剪，或调大该节点的内存上限`
+    }
+  }
+  const heapBefore = limitBytes > 0 ? process.memoryUsage().heapUsed : 0
 
   const sandboxConsole = {
     log: (...args: unknown[]) => options.onLog('log', args.map(formatArg).join(' ')),
@@ -53,10 +75,11 @@ export async function runInSandbox(options: SandboxOptions): Promise<SandboxResu
     error: (...args: unknown[]) => options.onLog('error', args.map(formatArg).join(' '))
   }
 
-  const context = vm.createContext({ __INPUT__: inputJson, console: sandboxConsole })
+  const context = vm.createContext({ __INPUT__: inputJson, __SOURCE__: sourceJson, console: sandboxConsole })
 
   // 用 async 包装：允许用户在脚本里直接使用 await；最后 return 的值即节点输出
-  const wrapped = `(async () => {\n"use strict";\nconst input = JSON.parse(__INPUT__);\n${options.code}\n})()`
+  // source 是加工节点内置的数据源读取结果（未配置时为 null），与上游 input 分开命名
+  const wrapped = `(async () => {\n"use strict";\nconst input = JSON.parse(__INPUT__);\nconst source = JSON.parse(__SOURCE__);\n${options.code}\n})()`
 
   let pending: unknown
   try {
@@ -85,6 +108,16 @@ export async function runInSandbox(options: SandboxOptions): Promise<SandboxResu
       Promise.resolve(pending as Promise<unknown>),
       guard
     ])
+    if (limitBytes > 0) {
+      const usedMb = (process.memoryUsage().heapUsed - heapBefore) / 1024 / 1024
+      if (usedMb * 1024 * 1024 > limitBytes) {
+        return {
+          ok: false,
+          value: null,
+          error: `脚本运行占用内存约 ${usedMb.toFixed(1)}MB，超过节点上限 ${options.memoryLimitMb}MB：请减少一次性载入的数据量，或调大内存上限`
+        }
+      }
+    }
     return { ok: true, value: normalizeOut(resolved) }
   } catch (error) {
     return {

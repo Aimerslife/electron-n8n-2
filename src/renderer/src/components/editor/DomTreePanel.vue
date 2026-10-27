@@ -2,6 +2,9 @@
 /**
  * HTML 结构树（元素块状 + 可折叠）。
  * 解析在主进程抓回的 outerHTML 上完成；本组件只负责折叠状态、筛选与「点选元素 → 添加动作」。
+ *
+ * 选中态的层级（行底色 → 标签 → id → class → 文本）逐级减弱，用条件类表达；
+ * 缩进深度是运行时数据，继续走内联 padding-left。
  */
 import type { PickedElement } from '@shared/browser'
 import {
@@ -15,7 +18,6 @@ import UiIconButton from '@/ui/UiIconButton.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiStatusDot from '@/ui/UiStatusDot.vue'
 import UiButton from '@/ui/UiButton.vue'
-import UiIcon from '@/ui/UiIcon.vue'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()
@@ -85,8 +87,8 @@ defineExpose({ selectedPath: () => selected.value?.cssPath ?? null })
 </script>
 
 <template>
-  <div class="dom-tree">
-    <header class="head">
+  <div class="flex h-full min-h-0 flex-col">
+    <header class="flex flex-none items-center gap-[6px] p-[8px]">
       <UiInput
         v-model="filter"
         size="sm"
@@ -104,34 +106,45 @@ defineExpose({ selectedPath: () => selected.value?.cssPath ?? null })
       />
     </header>
 
-    <div class="meta hairline-b">
+    <div class="flex h-[24px] flex-none items-center gap-[10px] border-b border-hairline px-[10px] text-[11px] text-3">
       <span class="mono">{{ t('editor.dom.elementCount', { count: parsed.nodeCount }) }}</span>
-      <span v-if="truncated" class="state-warning">{{ t('editor.dom.truncated') }}</span>
+      <span v-if="truncated" class="text-[var(--state-warning)]">{{ t('editor.dom.truncated') }}</span>
       <span v-if="filter" class="mono">{{ t('editor.dom.hitCount', { count: rows.length }) }}</span>
     </div>
 
-    <div v-if="rows.length" class="list scroll-area">
+    <div v-if="rows.length" class="flex-1 min-h-0 pt-[4px] pb-[8px] scroll-area">
       <div
         v-for="node in rows"
         :key="node.key"
-        class="row"
-        :class="{ active: node.key === selectedKey }"
+        class="flex h-[25px] items-center gap-[5px] overflow-hidden whitespace-nowrap pr-[8px] font-[var(--font-mono)] text-[11px] cursor-pointer"
+        :class="node.key === selectedKey ? 'bg-[var(--surface-selected)] text-1' : 'text-2 hover:bg-subtle'"
         :style="{ paddingLeft: `${6 + node.depth * 12}px` }"
         @click="select(node)"
       >
-        <button
-          class="expander"
-          :class="{ invisible: !node.children.length }"
+        <UiIconButton
+          size="xs"
+          variant="ghost"
+          :icon="expanded.has(node.key) || filter ? 'chevron-down' : 'chevron-right'"
+          :icon-size="12"
+          class="opacity-[0.65]"
+          :class="!node.children.length && 'invisible'"
           @click.stop="toggle(node)"
-        >
-          <UiIcon :name="expanded.has(node.key) || filter ? 'chevron-down' : 'chevron-right'" />
-        </button>
+        />
 
-        <span class="tag">{{ node.tag }}</span>
-        <span v-if="node.id" class="id mono">#{{ node.id }}</span>
-        <span v-if="node.classes.length" class="classes mono">.{{ node.classes.slice(0, 2).join('.') }}</span>
-        <span v-if="shortText(node)" class="text">{{ shortText(node) }}</span>
-        <span v-if="node.childCount > node.children.length" class="mono dim">
+        <!-- 标签名 / id / class 都是「分类」而非「状态」：只用文字色阶区分，不做彩色编码 -->
+        <span class="flex-none" :class="node.key === selectedKey ? 'text-1' : 'text-body'">{{ node.tag }}</span>
+        <span v-if="node.id" class="mono flex-none" :class="node.key === selectedKey ? 'text-1' : 'text-2'">#{{ node.id }}</span>
+        <span
+          v-if="node.classes.length"
+          class="max-w-[180px] flex-none overflow-hidden text-ellipsis"
+          :class="node.key === selectedKey ? 'text-2' : 'text-3'"
+        >.{{ node.classes.slice(0, 2).join('.') }}</span>
+        <span
+          v-if="shortText(node)"
+          class="min-w-0 flex-1 overflow-hidden text-ellipsis font-[var(--font-sans)]"
+          :class="node.key === selectedKey ? 'text-body' : 'text-3'"
+        >{{ shortText(node) }}</span>
+        <span v-if="node.childCount > node.children.length" class="mono text-[11px] text-3">
           +{{ node.childCount - node.children.length }}
         </span>
       </div>
@@ -150,12 +163,12 @@ defineExpose({ selectedPath: () => selected.value?.cssPath ?? null })
     </UiEmpty>
 
     <!-- 元素动作条：点选元素块 → 直接添加动作 -->
-    <footer v-if="selected" class="action-bar hairline-t">
-      <div class="picked-line">
+    <footer v-if="selected" class="flex-none border-t border-hairline bg-surface p-[8px]">
+      <div class="mb-[6px] flex items-center gap-[6px] text-[11px] text-2">
         <UiStatusDot status="idle" :size="6" />
-        <span class="mono ellipsis" :title="selected.cssPath">{{ describe(selected) }}</span>
+        <span class="mono min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" :title="selected.cssPath">{{ describe(selected) }}</span>
       </div>
-      <div class="acts">
+      <div class="flex flex-wrap gap-[4px]">
         <UiButton size="sm" variant="primary" icon="bullseye" @click="act('click')">
           {{ t('editor.browser.actions.click') }}
         </UiButton>
@@ -172,171 +185,13 @@ defineExpose({ selectedPath: () => selected.value?.cssPath ?? null })
           {{ t('editor.browser.actions.wait') }}
         </UiButton>
       </div>
-      <RouterLink class="path mono ellipsis" :title="selected.cssPath" to="#">
+      <RouterLink
+        class="mt-[6px] block overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3"
+        :title="selected.cssPath"
+        to="#"
+      >
         {{ selected.cssPath }}
       </RouterLink>
     </footer>
   </div>
 </template>
-
-<style scoped>
-.dom-tree {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  height: 100%;
-}
-
-.head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  padding: 8px;
-}
-
-.meta {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-  height: 24px;
-  padding: 0 10px;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.list {
-  flex: 1;
-  min-height: 0;
-  padding: 4px 0 8px;
-}
-
-.row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  height: 25px;
-  padding-right: 8px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-}
-
-.row:hover {
-  background: var(--surface-chip);
-}
-
-/* 列表 / 树的行选中态：Aura 统一用 #f1f5f9 着色，文字转 Ink，不用反色块 */
-.row.active {
-  background: var(--surface-selected);
-  color: var(--text-primary);
-}
-
-.expander {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 15px;
-  height: 15px;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  opacity: 0.65;
-}
-
-.expander.invisible {
-  visibility: hidden;
-}
-
-/* 标签名 / id / class 都是「分类」而非「状态」：Aura 规定分类永不按颜色编码，
-   语义交给文字本身（配合等宽字形），因此这里只用文字色阶区分。 */
-.tag {
-  flex: none;
-  color: var(--text-body);
-}
-
-.row.active .tag {
-  color: var(--text-primary);
-}
-
-.id {
-  flex: none;
-  color: var(--text-secondary);
-}
-
-.row.active .id {
-  color: var(--text-primary);
-}
-
-.classes {
-  flex: none;
-  color: var(--text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 180px;
-}
-
-.row.active .classes {
-  color: var(--text-secondary);
-}
-
-.text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-family: var(--font-sans);
-  color: var(--text-tertiary);
-}
-
-.row.active .text {
-  color: var(--text-body);
-}
-
-.dim {
-  color: var(--text-tertiary);
-  font-size: 11px;
-}
-
-.action-bar {
-  flex: none;
-  padding: 8px;
-  background: var(--surface-panel);
-}
-
-.picked-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.acts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.path {
-  display: block;
-  margin-top: 6px;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.ellipsis {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-</style>

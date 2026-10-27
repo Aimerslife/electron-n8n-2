@@ -5,9 +5,13 @@
  *  - 聚焦：描边转 #94a3b8 **并且**叠一层 3px 柔和外环（不是反色内嵌环）
  *  - 占位符 #94a3b8；值文本走 --fs-control（12px）
  * 前缀 / 后缀图标与清除按钮都是「容器内的兄弟节点」，输入本体的边框交给容器统一表达。
+ *
+ * 高度用 computed 选一个类，而不是把 h-* 全堆在 :class 里：
+ * 多行/撑满/单行三种高度互相排斥，堆叠只能靠 CSS 顺序碰运气。
  */
 import { computed } from 'vue'
 import UiIcon from './UiIcon.vue'
+import UiIconButton from './UiIconButton.vue'
 import type { IconName } from './icons'
 
 const props = withDefaults(
@@ -46,15 +50,40 @@ const model = computed({
 function onKeydown(e: KeyboardEvent): void {
   if (e.key === 'Enter' && !props.multiline) emit('enter')
 }
+
+/** 三种高度互斥：撑满 > 多行（由 rows 决定）> 单行（sm / md） */
+const heightClass = computed(() => {
+  if (props.fill) return 'h-full min-h-0'
+  if (props.multiline) return 'h-auto min-h-[var(--h-input)]'
+  return props.size === 'sm' ? 'h-[var(--h-input-sm)]' : 'h-[var(--h-input)]'
+})
+
+const controlClass = computed(() => [
+  'flex-1 min-w-0 border-0 bg-transparent text-body outline-none placeholder:text-3',
+  props.multiline
+    ? 'py-[7px] leading-[1.55] resize-y text-[var(--fs-control-sm)]'
+    : 'h-full text-[var(--fs-control)]',
+  props.multiline && (props.fill ? 'h-full' : 'h-auto'),
+  props.mono && 'font-[var(--font-mono)] text-[var(--fs-control-sm)]'
+])
 </script>
 
 <template>
-  <div class="ui-input" :class="[`s-${size}`, { block, disabled, mono, multiline, fill }]">
-    <UiIcon v-if="prefixIcon" :name="prefixIcon" class="affix" />
+  <div
+    class="text-[12px] inline-flex items-center gap-[6px] min-w-0 border border-hairline rounded-[var(--r-field)] bg-surface px-[10px] transition-[border-color,box-shadow] duration-[var(--t-fast)] focus-within:border-[var(--ring-border)] focus-within:[box-shadow:0_0_0_3px_var(--ring-color)]"
+    :class="[
+      heightClass,
+      block && 'flex w-full',
+      disabled && 'opacity-50',
+      !disabled && 'hover:border-[var(--border-strong)]',
+      multiline && 'items-stretch'
+    ]"
+  >
+    <UiIcon v-if="prefixIcon" :name="prefixIcon" class="flex-none text-[var(--icon-sm)] text-3" />
     <textarea
       v-if="multiline"
       v-model="model"
-      class="control"
+      :class="controlClass"
       :rows="rows"
       :placeholder="placeholder"
       :disabled="disabled"
@@ -65,7 +94,7 @@ function onKeydown(e: KeyboardEvent): void {
     <input
       v-else
       v-model="model"
-      class="control"
+      :class="controlClass"
       :type="type"
       :placeholder="placeholder"
       :disabled="disabled"
@@ -75,127 +104,16 @@ function onKeydown(e: KeyboardEvent): void {
       @blur="emit('blur')"
       @focus="emit('focus')"
     />
-    <button
+    <UiIconButton
       v-if="clearable && model"
-      class="affix clear"
+      icon="times"
+      size="xs"
+      variant="ghost"
       title="清空"
-      type="button"
+      :icon-size="12"
+      class="flex-none"
       @click="model = ''"
-    >
-      <UiIcon name="times" />
-    </button>
-    <UiIcon v-if="suffixIcon" :name="suffixIcon" class="affix" />
+    />
+    <UiIcon v-if="suffixIcon" :name="suffixIcon" class="flex-none text-[var(--icon-sm)] text-3" />
   </div>
 </template>
-
-<style scoped>
-.ui-input {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 0 10px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-field);
-  background: var(--surface-panel);
-  transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
-}
-
-.ui-input.block {
-  display: flex;
-  width: 100%;
-}
-
-.ui-input:hover:not(.disabled) {
-  border-color: var(--border-strong);
-}
-
-/* 聚焦 = 描边转 #94a3b8 + 3px 柔和环 */
-.ui-input:focus-within {
-  border-color: var(--ring-border);
-  box-shadow: 0 0 0 3px var(--ring-color);
-}
-
-.ui-input.disabled {
-  opacity: 0.5;
-}
-
-.s-sm {
-  height: var(--h-input-sm);
-}
-.s-md {
-  height: var(--h-input);
-}
-
-/**
- * 多行输入框不能沿用单行高度：容器被钉死在 --h-input 时，4 行文本会被压进 40px，
- * 文本框自带的缩放手柄和边框就会叠在容器边框上，看起来像「框套框」。
- * 这里让高度由 rows / 用户拖拽决定，容器跟着长高。
- */
-.ui-input.multiline {
-  height: auto;
-  min-height: var(--h-input);
-  align-items: stretch;
-}
-
-/* 撑满父容器：HTTP 请求体这类「面板多高、编辑器多高」的多行框。
-   父级高度不确定时 height:100% 会退回 auto，仍按 rows 渲染，不会塌成一条线。 */
-.ui-input.fill {
-  height: 100%;
-  min-height: 0;
-}
-
-.ui-input.fill textarea.control {
-  height: 100%;
-}
-
-.mono .control {
-  font-family: var(--font-mono);
-  /* 整数像素：JetBrains Mono 的字干在小数号下会出现粗细不匀 */
-  font-size: var(--fs-control-sm);
-}
-
-.control {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  border: none;
-  background: transparent;
-  color: var(--text-body);
-  font-family: inherit;
-  font-size: var(--fs-control);
-  outline: none;
-}
-
-textarea.control {
-  /* 覆盖 .control 的 height: 100%：多行框的高度来自 rows，不再反向被容器压缩 */
-  height: auto;
-  padding: 7px 0;
-  border: none;
-  outline: none;
-  resize: vertical;
-  line-height: 1.55;
-  font-size: var(--fs-control-sm);
-}
-
-.control::placeholder {
-  color: var(--text-tertiary);
-}
-
-.affix {
-  flex: none;
-  color: var(--text-tertiary);
-  font-size: var(--icon-sm);
-}
-
-.clear {
-  border: none;
-  background: transparent;
-  padding: 0;
-  cursor: pointer;
-  display: inline-flex;
-}
-.clear:hover {
-  color: var(--text-primary);
-}
-</style>

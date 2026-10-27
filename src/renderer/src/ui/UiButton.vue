@@ -1,11 +1,14 @@
 <script setup lang="ts">
 /**
  * 主按钮。Aura 规范：
- *  - 圆角 8px（**不是胶囊** —— Aura 只有芯片/徽标/开关/进度条才是 999px）
+ *  - 圆角 10px（**不是胶囊** —— Aura 只有芯片/徽标/开关/进度条才是 999px）
  *  - 11px / 600，高度 22（x-sm）/ 28（sm）/ 32（md）/ 36（lg）
  *  - primary = Ink 实心（一个视图只允许一个）；secondary = 白底 hairline 描边（默认次级动作）
  *  - neutral = 中性灰实心（与主按钮并排的「常规确认」）；ghost = 无底；danger = 语义文字动作
  * 行为层直接复用 PrimeVue Button：aria / disabled / fluid / 键盘可达性都不必自己实现。
+ *
+ * 高度用 min-h 钉住：PrimeVue 靠 padding 撑高，字号一改高度就飘。
+ * 圆角需要 `!`：PrimeVue 运行时注入的 .p-button 同权重、且在 Uno 之后。
  */
 import Button from 'primevue/button'
 import UiIcon from './UiIcon.vue'
@@ -13,8 +16,12 @@ import type { IconName } from './icons'
 
 withDefaults(
   defineProps<{
-    variant?: 'primary' | 'secondary' | 'neutral' | 'ghost' | 'danger'
-    /** x-sm 用于行内 / 密集工具条：比 sm 再矮 6px、字号小 1px */
+    /**
+     * bare：完全交给调用方的工具类（`unstyled`），用于卡片 / 列表行 / 页签这类
+     * 「结构即按钮」的场景 —— 只借用 Button 的 button 语义、disabled 与键盘可达性。
+     */
+    variant?: 'primary' | 'secondary' | 'neutral' | 'ghost' | 'danger' | 'bare'
+    /** x-sm 用于行内 / 密集工具条：比 sm 再矮一档 */
     size?: 'x-sm' | 'sm' | 'md' | 'lg'
     icon?: IconName
     loading?: boolean
@@ -24,12 +31,25 @@ withDefaults(
   }>(),
   { variant: 'secondary', size: 'md', type: 'button' }
 )
+
+const SIZE_CLASS: Record<'x-sm' | 'sm' | 'md' | 'lg', string> = {
+  // 圆角只在这里出现一次：基础类不再写 rounded，避免两个 !rounded 互相抢
+  'x-sm': 'min-h-[var(--h-btn-xs)] px-[7px] gap-[4px] !rounded-[var(--r-field)] text-[11px]',
+  sm: 'min-h-[var(--h-btn-sm)] !rounded-[10px]',
+  md: 'min-h-[var(--h-btn)] !rounded-[10px]',
+  lg: 'min-h-[var(--h-btn-lg)] !rounded-[10px]'
+}
 </script>
 
 <template>
   <Button
-    class="ui-btn no-drag"
-    :class="{ 'ui-btn-xs': size === 'x-sm' }"
+    class="ui-btn no-drag transition-[background,color,border-color,transform] duration-[var(--t-fast)]"
+    :class="
+      variant === 'bare'
+        ? 'ui-btn-bare active:translate-y-0'
+        : [SIZE_CLASS[size], 'whitespace-nowrap active:translate-y-[1px]']
+    "
+    :unstyled="variant === 'bare'"
     :type="type"
     :disabled="disabled || loading"
     :fluid="block"
@@ -38,63 +58,10 @@ withDefaults(
     :severity="variant === 'neutral' ? 'secondary' : variant === 'danger' ? 'danger' : undefined"
     :size="size === 'x-sm' || size === 'sm' ? 'small' : size === 'lg' ? 'large' : undefined"
   >
-    <UiIcon v-if="loading" name="spinner" class="spin" />
+    <UiIcon v-if="loading" name="spinner" class="animate-spin" />
     <UiIcon v-else-if="icon" :name="icon" />
-    <span v-if="$slots.default" class="label"><slot /></span>
+    <!-- contents：让插槽里的多个节点直接成为按钮的 flex / grid 子项，
+         复合内容（图标 + 名称 + 路径）的间距与截断才不会失效 -->
+    <span v-if="$slots.default" class="contents"><slot /></span>
   </Button>
 </template>
-
-<style scoped>
-/* PrimeVue 已经给出底色 / 描边 / 圆角 / 字重，这里只补齐 Aura 的细节与动效 */
-.ui-btn :deep(.p-button-label) {
-  font-weight: 600;
-}
-
-.ui-btn {
-  border-radius: 10px;
-  /* 高度由令牌统一：以前完全靠 PrimeVue 的 padding 撑，字号一变高度就跟着飘 */
-  min-height: var(--h-btn);
-  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease),
-    border-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
-}
-
-/* PrimeVue 的尺寸类挂在同一个根元素上 */
-.ui-btn.p-button-sm {
-  min-height: var(--h-btn-sm);
-}
-
-.ui-btn.p-button-lg {
-  min-height: var(--h-btn-lg);
-}
-
-/* x-sm：比 sm 再矮一档，用于行内操作与密集工具条（字号已到 11px 下限，不再下调）。
-   选择器带上 .p-button（与 base.css 的 html[data-theme] .p-button 同权重以上），
-   否则全局的控件字号会把这里覆盖回去。 */
-.ui-btn.ui-btn-xs.p-button {
-  min-height: var(--h-btn-xs);
-  padding: 0 7px;
-  gap: 4px;
-  border-radius: var(--r-field);
-  font-size: var(--fs-control-sm);
-}
-
-/* 按下时下沉 1px —— Aura 规定的按压反馈，不用缩放 */
-.ui-btn:not(:disabled):active {
-  transform: translateY(1px);
-}
-
-.label {
-  display: inline-block;
-  white-space: nowrap;
-}
-
-.spin {
-  animation: ui-spin 0.9s linear infinite;
-}
-
-@keyframes ui-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-</style>

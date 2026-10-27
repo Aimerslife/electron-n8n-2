@@ -47,6 +47,20 @@ export interface WorkflowPorts {
  */
 export const WORKFLOW_INPUT_PORTS: PortDef[] = [{ key: 'input', label: '输入', dataType: 'any' }]
 
+/**
+ * 嵌套子项目作为画布节点时的输出端口。
+ *
+ * 为什么不按子项目内部推导：子项目的出口可能横跨多个工作流，逐层解析会让画布端口
+ * 随「子项目里再加一个工作流」而漂移；这里用一个 `any` 端口承接完整输出，
+ * 下游连线仍然拿到 flatten 后的全部字段（画布连线本就传完整输出）。
+ */
+export const PROJECT_OUTPUT_PORTS: PortDef[] = [{ key: 'result', label: '结果', dataType: 'any' }]
+
+export const PROJECT_PORTS: WorkflowPorts = {
+  inputs: WORKFLOW_INPUT_PORTS,
+  outputs: PROJECT_OUTPUT_PORTS
+}
+
 /** 出口节点 = 图内没有出边的节点（无出边即整条流程的产出点） */
 export function terminalNodes(graph: WorkflowGraph | null | undefined): WorkflowNode[] {
   const nodes = graph?.nodes ?? []

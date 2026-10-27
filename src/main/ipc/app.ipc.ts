@@ -1,6 +1,8 @@
-import { BrowserWindow, app, clipboard, dialog, shell } from 'electron'
+import { BrowserWindow, app, clipboard, dialog, net, shell } from 'electron'
 import { CH } from '@shared/channels'
 import type { WindowState } from '@shared/api'
+import type { UpdateCheckResult } from '@shared/types'
+import { compareVersions } from '@shared/version'
 import {
   zClipboardWrite,
   zPathPayload,
@@ -23,9 +25,58 @@ export function windowState(): WindowState {
   }
 }
 
+/**
+ * 检查更新：读配置里的更新源（JSON: { version, url?, notes? }）并与当前版本比较。
+ * 刻意不引入 electron-updater：本项目没有签名/发布渠道，自动下载安装会带来「装到一半失败」的
+ * 更差体验；这里只做「有没有新版本 + 去哪下载」，把决定权留给用户。
+ */
+async function checkUpdate(): Promise<UpdateCheckResult> {
+  const current = app.getVersion()
+  const feed = (getSettings().updateFeedUrl ?? '').trim()
+  const base: UpdateCheckResult = {
+    current,
+    latest: null,
+    hasUpdate: false,
+    url: null,
+    notes: null,
+    configured: Boolean(feed),
+    error: null,
+    checkedAt: new Date().toISOString()
+  }
+  if (!feed) return base
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 8000)
+  try {
+    const response = await net.fetch(feed, { signal: controller.signal })
+    if (!response.ok) throw new Error(`更新源返回 HTTP ${response.status}`)
+    const payload = (await response.json()) as { version?: unknown; url?: unknown; notes?: unknown }
+    const latest = typeof payload.version === 'string' ? payload.version.trim() : ''
+    if (!latest) throw new Error('更新源缺少 version 字段')
+    return {
+      ...base,
+      latest,
+      hasUpdate: compareVersions(latest, current) > 0,
+      url: typeof payload.url === 'string' && payload.url ? payload.url : null,
+      notes: typeof payload.notes === 'string' && payload.notes ? payload.notes : null
+    }
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.name === 'AbortError'
+          ? '请求更新源超时（8s）'
+          : error.message
+        : String(error)
+    return { ...base, error: message }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export function registerAppIpc(): void {
   handle(CH.app.info, () => getAppInfo())
   handle(CH.app.stats, () => getWorkspaceStats())
+  handle(CH.app.checkUpdate, () => checkUpdate())
   handle(CH.app.openExternal, async ({ url }) => {
     await shell.openExternal(url)
   }, zUrlPayload)

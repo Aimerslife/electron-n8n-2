@@ -246,6 +246,14 @@ function addWorkflow(workflowId: string): void {
   }
 }
 
+function addProject(projectId: string): void {
+  const index = store.canvas.nodes.length
+  const nodeKey = store.addProjectNode(projectId, { x: 80 + index * 32, y: 80 + index * 28 })
+  if (nodeKey) {
+    selectedKey.value = nodeKey
+  }
+}
+
 /** 画布内按 Del 删除节点块：与右侧检查器的「移除节点」同一套语义（连带删掉相关连线） */
 function removeNode(nodeKey: string): void {
   if (!nodeKey) return
@@ -406,48 +414,63 @@ provide(nodeRunKey, runFromNode)
     </UiButton>
   </UiEmpty>
 
-  <div v-else class="page">
+  <div v-else class="flex flex-1 min-h-0 flex-col">
     <ContextBar :title="store.project?.name ?? t('project.view.title')" compact back :breadcrumb="[
       { label: t('editor.common.breadcrumbWorkspace'), to: '/workspace' },
       { label: t('project.view.title') }
     ]" @back="router.push('/workspace')">
-      <div class="bar-meta">
+      <div class="flex items-center gap-[8px]">
         <UiChip size="md" icon="th-large">{{ t('project.view.title') }}</UiChip>
         <UiBadge size="md" :tone="store.status === 'published' ? 'inverse' : 'muted'">
           {{ statusLabel }}
         </UiBadge>
-        <button v-if="store.errorCount" class="issue-chip error" :title="issueSummary(store.issues)"
-          @click="outputOpen = false">
+        <UiButton
+          v-if="store.errorCount"
+          variant="bare"
+          class="inline-flex h-[25px] cursor-pointer items-center gap-[4px] whitespace-nowrap rounded-full bg-[var(--state-danger-tint)] px-[8px] text-[11px] font-600 text-[var(--state-danger-text)]"
+          :title="issueSummary(store.issues)"
+          @click="outputOpen = false"
+        >
           <UiIcon name="times-circle" />
           {{ t('project.view.errorCount', { count: store.errorCount }) }}
-        </button>
-        <span v-else-if="store.warningCount" class="issue-chip warn" :title="issueSummary(store.issues)">
+        </UiButton>
+        <span
+          v-else-if="store.warningCount"
+          class="inline-flex h-[25px] items-center gap-[4px] whitespace-nowrap rounded-full bg-[var(--state-warning-tint)] px-[8px] text-[11px] font-600 text-[var(--state-warning-text)]"
+          :title="issueSummary(store.issues)"
+        >
           <UiIcon name="exclamation-triangle" />
           {{ t('project.view.warningCount', { count: store.warningCount }) }}
         </span>
-        <span v-else class="issue-chip ok">
+        <span
+          v-else
+          class="inline-flex h-[25px] items-center gap-[4px] whitespace-nowrap rounded-full bg-subtle px-[8px] text-[11px] font-600 text-3"
+        >
           <UiIcon name="check-circle" />
           {{ t('project.view.validOk') }}
         </span>
-        <span v-if="store.project?.nextRunAt" class="schedule-chip"
-          :title="t('project.view.nextRunTitle', { time: formatTime(store.project.nextRunAt) })">
+        <span
+          v-if="store.project?.nextRunAt"
+          class="inline-flex h-[20px] items-center gap-[4px] whitespace-nowrap rounded-full bg-subtle px-[8px] text-[11px] tabular text-2"
+          :title="t('project.view.nextRunTitle', { time: formatTime(store.project.nextRunAt) })"
+        >
           <UiIcon name="calendar-clock" />
           {{ t('project.view.nextRunShort', { time: formatTime(store.project.nextRunAt).slice(5, 16) }) }}
         </span>
-        <span v-if="store.dirty" class="save-state">{{ t('editor.common.unsaved') }}</span>
-        <span v-else class="save-state mono">{{ t('editor.common.saved', { time: formatRelative(store.lastSavedAt) })
+        <span v-if="store.dirty" class="text-[11px] text-3">{{ t('editor.common.unsaved') }}</span>
+        <span v-else class="font-[var(--font-mono)] text-[11px] text-3">{{ t('editor.common.saved', { time: formatRelative(store.lastSavedAt) })
           }}</span>
       </div>
 
       <template #actions>
-        <UiIconButton :icon="outputOpen ? 'angle-double-down' : 'angle-double-up'" size="sm" :active="outputOpen"
+        <UiIconButton :icon="outputOpen ? 'angle-double-down' : 'angle-double-up'" size="sm"
           :title="t('project.view.outputPanel')" @click="outputOpen = !outputOpen" />
         <UiButton variant="secondary" size="sm" icon="box" :disabled="!store.canPublish" :loading="store.publishing"
           :title="store.canPublish
-              ? t('project.view.publishTitle')
+              ? (store.status === 'published' ? t('project.view.republishTitle') : t('project.view.publishTitle'))
               : t('project.view.publishDisabled')
             " @click="publish">
-          {{ t('editor.common.publish') }}
+          {{ store.status === 'published' ? t('project.view.republish') : t('editor.common.publish') }}
         </UiButton>
         <UiButton variant="secondary" size="sm" icon="play-circle" :disabled="store.status !== 'published' || running"
           :title="store.status === 'published'
@@ -462,16 +485,23 @@ provide(nodeRunKey, runFromNode)
       </template>
     </ContextBar>
 
-    <div class="body">
-      <ProjectPalette :workflows="store.workflows" @add="addWorkflow" @create="openCreate" />
+    <div class="flex flex-1 min-h-0">
+      <ProjectPalette
+        :workflows="store.workflows"
+        :projects="store.projects"
+        :current-project-id="store.project?.id"
+        @add="addWorkflow"
+        @add-project="addProject"
+        @create="openCreate"
+      />
 
-      <div class="center">
+      <div class="flex flex-1 min-w-0 min-h-0 flex-col">
         <ProjectCanvas :states="store.nodeStates" :statuses="statuses" :errors="errors" :selected-key="selectedKey"
           @select="select" @remove="removeNode" />
 
         <template v-if="outputOpen">
           <SplitHandle v-model="outputHeight" orientation="horizontal" :min="150" :max="560" reverse />
-          <div class="output" :style="{ height: `${outputHeight}px` }">
+          <div class="flex-none min-h-0 border-t border-hairline" :style="{ height: `${outputHeight}px` }">
             <ProjectOutputPanel :steps="steps" :run-id="activeRunId" :run-status="runStatus" :duration-ms="runDuration"
               :error="runError" @select="select" />
           </div>
@@ -487,15 +517,21 @@ provide(nodeRunKey, runFromNode)
     <!-- 新增工作流：选一种类型，创建后直接加入画布（不必绕道空间面板） -->
     <UiDialog :open="createOpen" :title="t('project.palette.create')" :description="t('project.view.createDesc')"
       @close="createOpen = false">
-      <div class="form">
+      <div class="flex flex-col gap-[16px]">
         <UiField :label="t('datasource.form.type')" required>
-          <div class="type-grid">
-            <button v-for="(meta, key) in TYPE_META" :key="key" class="type-option"
-              :class="{ active: createForm.type === key }" @click="createForm.type = key as WorkflowType">
-              <span :class="meta.icon" class="type-icon" />
-              <span class="type-label">{{ meta.label }}</span>
-              <span class="type-hint">{{ meta.hint }}</span>
-            </button>
+          <div class="grid grid-cols-3 gap-[8px]">
+            <UiButton
+              v-for="(meta, key) in TYPE_META"
+              :key="key"
+              variant="bare"
+              class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[10px] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)]"
+              :class="createForm.type === key && '!border-[var(--surface-inverse)] text-1 [box-shadow:0_0_0_1px_var(--surface-inverse)]'"
+              @click="createForm.type = key as WorkflowType"
+            >
+              <UiIcon :name="meta.icon" class="text-[var(--icon-lg)]" />
+              <span class="text-[11px] font-700">{{ meta.label }}</span>
+              <span class="text-[11px] leading-[1.4] opacity-[0.65]">{{ meta.hint }}</span>
+            </UiButton>
           </div>
         </UiField>
 
@@ -518,145 +554,3 @@ provide(nodeRunKey, runFromNode)
     </UiDialog>
   </div>
 </template>
-
-<style scoped>
-.page {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
-.bar-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.issue-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 25px;
-  padding: 0 8px;
-  border: none;
-  border-radius: var(--r-pill);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.issue-chip.error {
-  background: var(--state-danger-tint);
-  color: var(--state-danger-text);
-  cursor: pointer;
-}
-
-.issue-chip.warn {
-  background: var(--state-warning-tint);
-  color: var(--state-warning-text);
-}
-
-.issue-chip.ok {
-  background: var(--surface-chip);
-  color: var(--text-tertiary);
-}
-
-.save-state {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-/* 已排期提示：定时项目在工具条上一眼可见「下次什么时候跑」 */
-.schedule-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: var(--r-pill);
-  background: var(--surface-chip);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-
-.center {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-}
-
-.output {
-  flex: none;
-  min-height: 0;
-  border-top: 1px solid var(--border-default);
-}
-
-/* ---- 新增工作流表单（结构与空间面板的新建对话框保持一致） ---- */
-.form {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.type-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-}
-
-.type-option {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 10px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
-}
-
-.type-option:hover {
-  border-color: var(--text-tertiary);
-}
-
-/* 选项卡片的选中态：Aura 的卡片式单选用「白底 + Ink 描边环」，而不是染实心 */
-.type-option.active {
-  border-color: var(--surface-inverse);
-  background: var(--surface-panel);
-  color: var(--text-primary);
-  box-shadow: 0 0 0 1px var(--surface-inverse);
-}
-
-.type-icon {
-  /* 与 WorkspaceView 的类型卡片共用同一档图标尺寸 */
-  font-size: var(--icon-lg);
-  color: inherit;
-}
-
-.type-label {
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.type-hint {
-  font-size: 11px;
-  line-height: 1.4;
-  opacity: 0.65;
-}
-</style>

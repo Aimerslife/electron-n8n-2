@@ -58,13 +58,13 @@ watch(() => props.id, load)
 </script>
 
 <template>
-  <div v-if="loading" class="loading">
-    <UiIcon name="spinner" class="spin" />
+  <div v-if="loading" class="flex flex-1 items-center justify-center gap-[8px] text-[12px] text-3">
+    <UiIcon name="spinner" class="animate-spin" />
     <span>加载工作流…</span>
   </div>
 
-  <div v-else-if="workflow" ref="host" class="editor-host">
-    <div class="editor-slot">
+  <div v-else-if="workflow" ref="host" class="flex flex-1 min-h-0 min-w-0">
+    <div class="flex flex-1 min-w-0 min-h-0 flex-col">
       <ScriptEditorView v-if="workflow.type === 'script'" :workflow="workflow" />
 
       <PageEditorView v-else-if="workflow.type === 'page'" :workflow="workflow" />
@@ -74,70 +74,17 @@ watch(() => props.id, load)
 
     <template v-if="projectCtx">
       <SplitHandle v-model="upstreamWidth" :min="240" :max="460" reverse />
-      <UpstreamDataPanel
-        :style="{ width: `${upstreamWidth}px` }"
-        :project-id="projectCtx.projectId"
-        :node-key="projectCtx.nodeKey"
-      />
+      <UpstreamDataPanel :style="{ width: `${upstreamWidth}px` }" :project-id="projectCtx.projectId"
+        :node-key="projectCtx.nodeKey" />
     </template>
   </div>
 
   <!-- 找不到工作流时必须给出明确出口，否则用户只会看到一个空白页 -->
-  <div v-else class="not-found">
-    <UiEmpty
-      icon="question-circle"
-      title="找不到这个工作流"
-      description="它可能已被删除，或链接里的 ID 不正确。"
-    >
+  <div v-else class="flex flex-1 items-center justify-center bg-[var(--surface-sunken)]">
+    <UiEmpty icon="question-circle" title="找不到这个工作流" description="它可能已被删除，或链接里的 ID 不正确。">
       <UiButton variant="primary" icon="grid-2" @click="router.push('/workspace')">
         返回空间面板
       </UiButton>
     </UiEmpty>
   </div>
 </template>
-
-<style scoped>
-/* 编排上下文进入时：编辑器占主区，上游数据面板贴右缘，中间可拖宽度 */
-.editor-host {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-}
-
-.editor-slot {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
-
-.loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  flex: 1;
-  font-size: 12px;
-  color: var(--text-tertiary);
-}
-
-.spin {
-  animation: spin 0.9s linear infinite;
-}
-
-.not-found {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 1;
-  background: var(--surface-sunken);
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-</style>

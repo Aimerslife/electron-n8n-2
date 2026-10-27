@@ -69,7 +69,7 @@ async function submit(): Promise<void> {
     :description="workflow ? t('workspace.renameDialog.current', { name: workflow.name }) : undefined"
     @close="emit('update:open', false)"
   >
-    <div class="form">
+    <div class="flex flex-col gap-[12px]">
       <UiField :label="t('workspace.renameDialog.newName')" required>
         <UiInput
           v-model="name"
@@ -91,10 +91,3 @@ async function submit(): Promise<void> {
   </UiDialog>
 </template>
 
-<style scoped>
-.form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-</style>

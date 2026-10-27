@@ -67,6 +67,13 @@ export const router = createRouter({
       name: 'settings',
       component: lazy('SettingsView', () => import('@/views/SettingsView.vue'))
     },
+    {
+      // 测试页：全窗口展示（隐藏标题栏 / 侧栏 / 状态栏），由页面内「进入控制台」返回
+      path: '/lab',
+      name: 'lab',
+      component: lazy('LabView', () => import('@/views/LabView.vue')),
+      meta: { fullscreen: true }
+    },
     { path: '/:pathMatch(.*)*', redirect: '/' }
   ]
 })

@@ -378,44 +378,48 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
 </script>
 
 <template>
-  <div class="page">
+  <div class="flex h-full min-w-0 flex-col">
     <ContextBar :title="t('datasource.title')" :subtitle="t('datasource.subtitle')">
       <template #actions>
         <UiButton variant="primary" size="sm" icon="plus" @click="openCreate()">{{ t('datasource.create') }}</UiButton>
       </template>
     </ContextBar>
 
-    <div class="content scroll-area">
-      <section class="section">
-        <header class="section-head">
-          <h2 class="section-title">{{ t('datasource.connectors') }}</h2>
-          <span class="section-count">{{ items.length }}</span>
-          <span class="section-hint">{{ t('datasource.connectorsHint') }}</span>
+    <div class="flex-1 overflow-auto px-[24px] pb-[24px] pt-[4px] scroll-area">
+      <section class="max-w-[1080px]">
+        <header class="mb-[12px] mt-[8px] flex items-baseline gap-[8px]">
+          <h2 class="m-0 text-[16px] font-600 text-[var(--text-heading)]">{{ t('datasource.connectors') }}</h2>
+          <span class="text-[11px] text-3">{{ items.length }}</span>
+          <span class="text-[11px] text-3">{{ t('datasource.connectorsHint') }}</span>
         </header>
 
-        <div v-if="items.length" class="ds-grid">
-          <article v-for="item in items" :key="item.id" class="ds-card">
-            <div class="ds-top">
-              <span class="ds-icon"><UiIcon name="database" /></span>
-              <span class="ds-name" :title="item.name">{{ item.name }}</span>
+        <div v-if="items.length" class="grid gap-[12px] grid-cols-[repeat(auto-fill,minmax(320px,1fr))]">
+          <article
+            v-for="item in items"
+            :key="item.id"
+            class="flex flex-col gap-[8px] border border-hairline rounded-[var(--r-card)] bg-surface px-[16px] py-[14px]"
+          >
+            <div class="flex min-w-0 items-center gap-[8px]">
+              <span class="inline-flex h-[28px] w-[28px] flex-none items-center justify-center rounded-[var(--r-field)] bg-recessed text-2"><UiIcon name="database" /></span>
+              <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-600 text-[var(--text-heading)]" :title="item.name">{{ item.name }}</span>
               <UiBadge :tone="TYPE_META[item.type].tone" size="sm">{{ TYPE_META[item.type].label }}</UiBadge>
             </div>
-            <p class="ds-summary">{{ summarize(item) }}</p>
-            <p class="ds-meta mono">
+            <p class="m-0 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] leading-[1.5] text-2">{{ summarize(item) }}</p>
+            <p class="m-0 font-[var(--font-mono)] text-[11px] text-3">
               <span v-if="item.type === 'mysql' && item.hasPassword">{{ t('datasource.passwordSaved') }} · </span>
               {{ t('datasource.updatedAt', { time: item.updatedAt.slice(0, 16).replace('T', ' ') }) }}
             </p>
-            <div class="ds-actions">
+            <div class="mt-[2px] flex gap-[8px]">
               <UiButton variant="secondary" size="sm" @click="openPreview(item)">{{ t('datasource.actions.preview') }}</UiButton>
               <UiButton variant="secondary" size="sm" @click="openEdit(item)">{{ t('datasource.actions.edit') }}</UiButton>
-              <UiButton variant="ghost" size="sm" class="danger-text" @click="removeTarget = item">
+              <UiButton variant="ghost" size="sm" class="text-[var(--state-danger)]" @click="removeTarget = item">
                 {{ t('datasource.actions.delete') }}
               </UiButton>
             </div>
           </article>
         </div>
 
-        <div v-else-if="!loading" class="ds-empty-state">
+        <div v-else-if="!loading" class="py-[32px]">
           <UiEmpty
             icon="database"
             :title="t('datasource.empty.title')"
@@ -434,8 +438,8 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
       :width="560"
       @close="editorOpen = false"
     >
-      <div class="form">
-        <div class="form-row">
+      <div class="flex flex-col gap-[4px]">
+        <div class="grid grid-cols-2 gap-[12px]">
           <UiField :label="t('datasource.form.name')" required>
             <UiInput v-model="form.name" block :placeholder="t('datasource.form.namePlaceholder')" />
           </UiField>
@@ -453,12 +457,12 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
         <!-- file -->
         <template v-if="form.type === 'file'">
           <UiField :label="t('datasource.form.filePath')" required>
-            <div class="path-row">
-              <UiInput v-model="form.path" block placeholder="D:\data\orders.csv" class="path-input" />
+            <div class="flex items-center gap-[8px]">
+              <UiInput v-model="form.path" block placeholder="D:\data\orders.csv" class="flex-1" />
               <UiButton variant="secondary" size="sm" @click="browseFile('data')">{{ t('datasource.form.browse') }}</UiButton>
             </div>
           </UiField>
-          <div class="form-row">
+          <div class="grid grid-cols-2 gap-[12px]">
             <UiField :label="t('datasource.form.delimiter')" :hint="t('datasource.form.delimiterHint')">
               <UiSelect v-model="form.delimiter" block :options="DELIMITER_OPTIONS" />
             </UiField>
@@ -473,7 +477,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
 
         <!-- api -->
         <template v-else-if="form.type === 'api'">
-          <div class="form-row">
+          <div class="grid grid-cols-2 gap-[12px]">
             <UiField :label="t('datasource.form.method')">
               <UiSelect v-model="form.method" block :options="METHOD_OPTIONS" />
             </UiField>
@@ -492,8 +496,8 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
         <!-- sqlite -->
         <template v-else-if="form.type === 'sqlite'">
           <UiField :label="t('datasource.form.sqliteFile')" required>
-            <div class="path-row">
-              <UiInput v-model="form.sqliteFile" block placeholder="D:\data\app.db" class="path-input" />
+            <div class="flex items-center gap-[8px]">
+              <UiInput v-model="form.sqliteFile" block placeholder="D:\data\app.db" class="flex-1" />
               <UiButton variant="secondary" size="sm" @click="browseFile('sqlite')">{{ t('datasource.form.browse') }}</UiButton>
             </div>
           </UiField>
@@ -504,7 +508,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
 
         <!-- mysql -->
         <template v-else>
-          <div class="form-row">
+          <div class="grid grid-cols-2 gap-[12px]">
             <UiField :label="t('datasource.form.host')">
               <UiInput v-model="form.host" block placeholder="127.0.0.1" />
             </UiField>
@@ -512,7 +516,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
               <UiInput v-model="form.port" block type="number" />
             </UiField>
           </div>
-          <div class="form-row">
+          <div class="grid grid-cols-2 gap-[12px]">
             <UiField :label="t('datasource.form.user')" required>
               <UiInput v-model="form.user" block placeholder="root" />
             </UiField>
@@ -532,16 +536,22 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
         </template>
 
         <!-- 测试结果 -->
-        <p v-if="testResult" class="test-result" :class="testResult.ok ? 'ok' : 'fail'">
+        <p
+          v-if="testResult"
+          class="mt-[8px] rounded-[var(--r-field)] px-[10px] py-[8px] text-[11px] leading-[1.5]"
+          :class="testResult.ok
+            ? 'bg-[var(--state-success-tint)] text-[var(--state-success)]'
+            : 'bg-[var(--state-danger-tint)] text-[var(--state-danger)]'"
+        >
           {{ testResult.ok ? '✓' : '✕' }} {{ testResult.message }}
-          <span v-if="testResult.latencyMs" class="mono">{{ t('datasource.preview.latency', { ms: testResult.latencyMs }) }}</span>
+          <span v-if="testResult.latencyMs" class="font-[var(--font-mono)]">{{ t('datasource.preview.latency', { ms: testResult.latencyMs }) }}</span>
         </p>
       </div>
 
       <template #footer>
-        <div class="footer-row">
+        <div class="flex items-center gap-[8px]">
           <UiButton variant="secondary" :loading="testing" @click="testDraft()">{{ t('datasource.form.testConnection') }}</UiButton>
-          <span class="spacer" />
+          <span class="flex-1" />
           <UiButton variant="ghost" :disabled="saving" @click="editorOpen = false">{{ t('datasource.form.cancel') }}</UiButton>
           <UiButton variant="primary" :loading="saving" @click="save()">
             {{ form.id ? t('datasource.form.saveChanges') : t('datasource.form.create') }}
@@ -557,12 +567,12 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
       :width="860"
       @close="previewOpen = false"
     >
-      <div v-if="previewing" class="preview-hint">{{ t('datasource.preview.loading') }}</div>
+      <div v-if="previewing" class="m-0 px-0 py-[16px] text-center text-[12px] text-3">{{ t('datasource.preview.loading') }}</div>
       <template v-else-if="preview">
-        <p class="preview-meta">
+        <p class="m-0 mb-[8px] text-[11px] text-2">
           {{ t('datasource.preview.total', { total: preview.total }) }}<template v-if="preview.truncated">{{ t('datasource.preview.truncated', { count: preview.rows.length }) }}</template>
         </p>
-        <DataTable :value="preview.rows" size="small" class="preview-table" scrollable scroll-height="380px">
+        <DataTable :value="preview.rows" size="small" class="overflow-hidden border border-hairline rounded-[var(--r-field)]" scrollable scroll-height="380px">
           <Column
             v-for="column in previewColumns"
             :key="column"
@@ -571,11 +581,11 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
             style="min-width: 140px"
           >
             <template #body="{ data }">
-              <span class="cell">{{ cellText(data[column]) }}</span>
+              <span class="inline-block max-w-[320px] overflow-hidden text-ellipsis whitespace-nowrap">{{ cellText(data[column]) }}</span>
             </template>
           </Column>
         </DataTable>
-        <p v-if="!preview.rows.length" class="preview-hint">{{ t('datasource.preview.empty') }}</p>
+        <p v-if="!preview.rows.length" class="m-0 px-0 py-[16px] text-center text-[12px] text-3">{{ t('datasource.preview.empty') }}</p>
       </template>
     </UiDialog>
 
@@ -592,204 +602,3 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
     />
   </div>
 </template>
-
-<style scoped>
-/* 页面骨架与 WorkspaceView 同构：ContextBar + 滚动内容区 */
-.page {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-width: 0;
-}
-
-.content {
-  flex: 1;
-  padding: 4px 24px 24px;
-  overflow: auto;
-}
-
-.section {
-  max-width: 1080px;
-}
-
-.section-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin: 8px 0 12px;
-}
-
-.section-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text-heading);
-}
-
-.section-count {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.section-hint {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-/* 卡片网格 */
-.ds-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 12px;
-}
-
-.ds-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 14px 16px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-}
-
-.ds-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.ds-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--r-field);
-  background: var(--surface-inset);
-  color: var(--text-secondary);
-}
-
-.ds-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-heading);
-}
-
-.ds-summary {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ds-meta {
-  margin: 0;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.ds-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 2px;
-}
-
-.danger-text {
-  color: var(--state-danger);
-}
-
-.ds-empty-state {
-  padding: 32px 0;
-}
-
-/* 表单 */
-.form {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.form-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-.path-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.path-input {
-  flex: 1;
-}
-
-.test-result {
-  margin: 8px 0 0;
-  padding: 8px 10px;
-  border-radius: var(--r-field);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.test-result.ok {
-  background: var(--state-success-tint);
-  color: var(--state-success);
-}
-
-.test-result.fail {
-  background: var(--state-danger-tint);
-  color: var(--state-danger);
-}
-
-.footer-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.spacer {
-  flex: 1;
-}
-
-/* 预览 */
-.preview-meta {
-  margin: 0 0 8px;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.preview-hint {
-  margin: 0;
-  padding: 16px 0;
-  text-align: center;
-  font-size: 12px;
-  color: var(--text-tertiary);
-}
-
-.preview-table {
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-field);
-  overflow: hidden;
-}
-
-.cell {
-  display: inline-block;
-  max-width: 320px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-</style>

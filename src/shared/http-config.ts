@@ -45,6 +45,18 @@ export interface HttpRequestConfig {
   preRequestScript: string
   /** 响应后脚本（M5 P1）：return 的对象合并进节点输出，可用于重塑响应结构 */
   postResponseScript: string
+  /**
+   * 响应缓存：开启后，若存在未过期的缓存就直接沿用上次响应，不再发送请求。
+   * 典型用途：token、字典表这类「短时间内重复取同一份数据会被限流」的接口。
+   */
+  cacheEnabled: boolean
+  /** 缓存有效期（秒），最小 1 秒 */
+  cacheTtlSec: number
+  /**
+   * 自定义缓存键（留空 = 方法 + URL + 请求体 自动生成）。
+   * 需要强制刷新时改一个键即可，不必等过期。
+   */
+  cacheKey: string
 }
 
 export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const
@@ -70,7 +82,10 @@ export const DEFAULT_HTTP_CONFIG: HttpRequestConfig = {
   failOnError: true,
   outputMappings: [],
   preRequestScript: '',
-  postResponseScript: ''
+  postResponseScript: '',
+  cacheEnabled: false,
+  cacheTtlSec: 300,
+  cacheKey: ''
 }
 
 const BODY_TYPES: HttpBodyType[] = ['none', 'json', 'form', 'raw', 'binary']
@@ -132,7 +147,10 @@ export function readHttpConfig(config: Record<string, unknown>): HttpRequestConf
       config.failOnError === undefined ? DEFAULT_HTTP_CONFIG.failOnError : Boolean(config.failOnError),
     outputMappings: readMappings(config.outputMappings),
     preRequestScript: String(config.preRequestScript ?? ''),
-    postResponseScript: String(config.postResponseScript ?? '')
+    postResponseScript: String(config.postResponseScript ?? ''),
+    cacheEnabled: config.cacheEnabled === undefined ? false : Boolean(config.cacheEnabled),
+    cacheTtlSec: Math.max(1, Math.floor(Number(config.cacheTtlSec ?? DEFAULT_HTTP_CONFIG.cacheTtlSec) || 1)),
+    cacheKey: String(config.cacheKey ?? '')
   }
 }
 

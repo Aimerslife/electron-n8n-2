@@ -1,17 +1,24 @@
 <template>
-  <nav class="rail">
-    <div class="mark" title="FlowPilot">
+  <nav class="flex flex-none flex-col items-center w-[var(--w-rail)] bg-rail pt-[12px] pb-[16px]">
+    <!-- 产品标记：白色方块 + hairline；同时是测试页入口（原 microchip 图标项已移除） -->
+    <button
+      class="mb-[20px] flex h-[40px] w-[40px] cursor-pointer items-center justify-center border border-hairline rounded-[var(--r-card)] bg-surface p-0 text-[18px] text-1 transition-colors duration-[var(--t-fast)] hover:bg-subtle focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
+      title="FlowPilot"
+      aria-label="打开测试页"
+      type="button"
+      @click="openLab"
+    >
       <UiIcon name="ethereum" size="23" />
-    </div>
+    </button>
 
-    <div class="group">
-      <!-- 原生 <button>：.tile 已经把外观全部接管，PrimeVue Button 只会再叠一层
+    <div class="flex flex-col items-center gap-[8px]">
+      <!-- 原生 <button>：导航块的外观全部由工具类接管，PrimeVue Button 只会再叠一层
            带 padding 与 999px 圆角的 .p-button，反而把方形导航块变成圆形 -->
       <button
         v-for="item in items"
         :key="item.key"
-        class="tile"
-        :class="{ active: activeKey === item.key }"
+        class="flex h-[35px] w-[35px] cursor-pointer items-center justify-center border-0 rounded-[10px] bg-transparent text-[16px] text-body transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1 focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
+        :class="activeKey === item.key && '!bg-[var(--surface-inverse)] !text-[var(--text-inverse)] hover:!bg-[var(--surface-inverse)] hover:!text-[var(--text-inverse)]'"
         :title="item.label"
         :aria-label="item.label"
         type="button"
@@ -21,9 +28,9 @@
       </button>
     </div>
 
-    <div class="group bottom">
+    <div class="mt-auto flex flex-col items-center gap-[8px]">
       <button
-        class="tile"
+        class="flex h-[35px] w-[35px] cursor-pointer items-center justify-center border-0 rounded-[10px] bg-transparent text-[16px] text-body transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1 focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
         :title="isDark ? '切换到明亮主题' : '切换到暗色主题'"
         aria-label="切换主题"
         type="button"
@@ -32,7 +39,11 @@
         <UiIcon :name="isDark ? 'sun' : 'moon'" size="14" />
       </button>
 
-      <div class="avatar" :title="`FlowPilot v${version}`">
+      <!-- 版本头像（32px 圆形）：Aura 轨道底部的收尾元素 -->
+      <div
+        class="mt-[4px] flex h-[32px] w-[32px] cursor-default items-center justify-center rounded-full bg-recessed text-[11px] font-600 tabular text-2"
+        :title="`FlowPilot v${version}`"
+      >
         {{ version.split('.').slice(0, 2).join('.') }}
       </div>
     </div>
@@ -81,93 +92,9 @@ const version = computed(() => settings.appInfo?.appVersion ?? '0.0.0')
 function go(item: RailItem): void {
   void router.push(item.to)
 }
+
+/** 品牌方块 = 测试页（Lab）入口 */
+function openLab(): void {
+  void router.push('/lab')
+}
 </script>
-
-<style scoped>
-.rail {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  flex: none;
-  width: var(--w-rail);
-  padding: 12px 0 16px;
-  background: var(--surface-rail);
-}
-
-/* 产品标记：白色方块 + hairline（Aura 唯一使用描边方块放品牌的位置） */
-.mark {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  margin-bottom: 20px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-  color: var(--text-primary);
-  font-size: 18px;
-}
-
-.group {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  /* Aura：导航项之间 20px —— 但 40px 方块本身已有视觉体量，8px 已足够分组 */
-  gap: 8px;
-}
-
-.bottom {
-  margin-top: auto;
-  gap: 8px;
-}
-
-.tile {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 35px;
-  height: 35px;
-  border: none;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--text-body);
-  font-size: 16px;
-  cursor: pointer;
-  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
-}
-
-.tile:focus-visible {
-  outline: 1px solid var(--ring-border);
-  box-shadow: 0 0 0 3px var(--ring-color);
-}
-
-.tile:hover {
-  background: var(--surface-chip);
-  color: var(--text-primary);
-}
-
-/* 激活 = Ink 实心方块：没有指示条、没有下划线、没有彩色 */
-.tile.active,
-.tile.active:hover {
-  background: var(--surface-inverse);
-  color: var(--text-inverse);
-}
-
-/* 版本头像（32px 圆形）：Aura 轨道底部的收尾元素 */
-.avatar {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  margin-top: 4px;
-  border-radius: var(--r-pill);
-  background: var(--surface-inset);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  cursor: default;
-}
-</style>

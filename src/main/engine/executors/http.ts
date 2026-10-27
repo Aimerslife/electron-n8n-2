@@ -14,10 +14,11 @@
  *   其余键为 outputMappings 用 JSONPath 提取出的自定义输出
  */
 import { createReadStream, existsSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import type { Readable } from 'node:stream'
 import { Agent, ProxyAgent, interceptors, request, type Dispatcher } from 'undici'
 import { JSONPath } from 'jsonpath-plus'
-import type { NodeExecutor } from '../registry'
+import type { NodeExecutor, RunContext } from '../registry'
 import { runInSandbox } from '../sandbox'
 import { hasTemplate, resolveTemplate, unresolvedTemplates } from '../template'
 import {
@@ -27,6 +28,74 @@ import {
   readHttpConfigOf,
   type HttpRequestConfig
 } from '@shared/http-config'
+import { httpCacheDao } from '../../store/dao/http-cache.dao'
+
+/** 单条缓存输出的体积上限：再大就不进缓存，避免一条记录把库撑起来 */
+const CACHE_MAX_BYTES = 512 * 1024
+
+/** 图片响应内联上限：超过就只报尺寸，不把 base64 塞进运行记录 */
+const IMAGE_INLINE_LIMIT = 5 * 1024 * 1024
+
+/**
+ * 缓存键：自定义键优先，否则按「方法 + 最终 URL + 请求体」哈希。
+ * 用最终请求做键，签名 / 时间戳 / 动态 token 这类请求前脚本的产物才不会互相串缓存。
+ */
+function cacheKeyOf(custom: string, method: string, url: string, body: string): string {
+  const explicit = custom.trim()
+  if (explicit) return `custom:${explicit}`
+  const digest = createHash('sha1').update(`${method}\n${url}\n${body}`).digest('hex')
+  return `auto:${digest}`
+}
+
+/**
+ * 业务级失败识别：很多接口用「200 + { errorCode, errorMsg }」表达错误（限流、鉴权失败…）。
+ * 这种响应一旦进缓存，接下来整个 TTL 都会拿到同一个错误，比不缓存更糟 —— 跳过写入。
+ * 只认 errorCode / errorMsg 这对常见字段，`code` 这类通用字段不参与判断，避免误伤正常数据。
+ */
+function looksLikeBusinessFailure(body: unknown): boolean {
+  if (!body || typeof body !== 'object') return false
+  const record = body as Record<string, unknown>
+  const code = record.errorCode
+  const message = record.errorMsg
+  const codeText = code === undefined || code === null ? '' : String(code).trim()
+  const hasErrorCode = codeText !== '' && !['0', '200'].includes(codeText)
+  const hasErrorMessage = typeof message === 'string' && message.trim() !== ''
+  return hasErrorCode || hasErrorMessage
+}
+
+/**
+ * 变量没解析出来时，补一句「上游到底给了什么」。
+ *
+ * 典型场景：上游 HTTP 返回 200，但 body 是 `{ errorCode, errorMsg }`（限流 / 鉴权失败）。
+ * 只报「{{input.body.data}} 未解析」，用户会去怀疑模板和端口，实际上是上游业务报错。
+ * 这里优先展示上游的 errorCode / errorMsg，其次给一段数据预览。
+ */
+function upstreamHint(ctx: RunContext): string {
+  const fallback = ctx.inputFallbacks?.input
+  const source = fallback !== undefined ? fallback : ctx.inputs.input
+  if (source === undefined || source === null) return ''
+
+  const record = typeof source === 'object' ? (source as Record<string, unknown>) : null
+  const body =
+    record?.body && typeof record.body === 'object'
+      ? (record.body as Record<string, unknown>)
+      : record
+  const code = body?.errorCode ?? body?.code
+  const message = body?.errorMsg ?? body?.message
+  if (code !== undefined || message !== undefined) {
+    const detail = [typeof message === 'string' ? message.trim() : '', code !== undefined ? `[${String(code)}]` : '']
+      .filter(Boolean)
+      .join(' ')
+    if (detail) return `（上游返回：${detail}）`
+  }
+
+  try {
+    const preview = JSON.stringify(source).slice(0, 160)
+    return preview ? `（上游实际数据：${preview}）` : ''
+  } catch {
+    return ''
+  }
+}
 
 /** raw 只服务于界面展示，没必要把几 MB 的 HTML 写进 SQLite */
 const RAW_LIMIT = 256_000
@@ -190,7 +259,8 @@ export const httpExecutor: NodeExecutor = {
       ...unresolvedTemplates(proxy)
     ]
     if (unresolved.length) {
-      throw new Error(`请求变量未解析：${[...new Set(unresolved)].map((name) => `{{${name}}}`).join('、')}`)
+      const names = [...new Set(unresolved)].map((name) => `{{${name}}}`).join('、')
+      throw new Error(`请求变量未解析：${names}${upstreamHint(ctx)}`)
     }
 
     const built = buildBody({ ...config, body: resolvedBody })
@@ -249,6 +319,23 @@ export const httpExecutor: NodeExecutor = {
       }
     }
 
+    /**
+     * 响应缓存命中判定：放在请求前脚本之后，用「最终请求」做键。
+     * 命中即直接返回上次的节点输出，不再建连接、不再打接口。
+     */
+    const cacheTtlMs = Math.max(1, Math.floor(config.cacheTtlSec || 1)) * 1000
+    const cacheKey = config.cacheEnabled
+      ? cacheKeyOf(config.cacheKey, method, url, typeof built.body === 'string' ? built.body : '')
+      : ''
+    if (cacheKey) {
+      const hit = httpCacheDao.getValid(cacheKey)
+      if (hit) {
+        const left = Math.max(0, Math.round((hit.expiresAt - Date.now()) / 1000))
+        ctx.logger(`命中响应缓存（${left}s 后过期），本次跳过请求`, { status: hit.status })
+        return (hit.output ?? {}) as Record<string, unknown>
+      }
+    }
+
     const timeout = config.timeoutMs
     const agent = proxy
       ? new ProxyAgent({
@@ -276,6 +363,9 @@ export const httpExecutor: NodeExecutor = {
     let status: number
     let responseHeaders: Record<string, string | string[]>
     let text: string
+    /** 图片响应单独留一份 base64：文本解码会把二进制弄坏，编辑器需要原样渲染 */
+    let imageOutput: { mime: string; base64: string } | null = null
+    let responseBytes = 0
     try {
       const response = await request(url, {
         method,
@@ -288,7 +378,26 @@ export const httpExecutor: NodeExecutor = {
       })
       status = response.statusCode
       responseHeaders = response.headers as Record<string, string | string[]>
-      text = await response.body.text()
+      const declaredType = String(
+        (Array.isArray(responseHeaders['content-type'])
+          ? responseHeaders['content-type'][0]
+          : responseHeaders['content-type']) ?? ''
+      )
+      if (/^image\//i.test(declaredType)) {
+        const buffer = Buffer.from(await response.body.arrayBuffer())
+        responseBytes = buffer.byteLength
+        const mime = declaredType.split(';')[0].trim()
+        if (buffer.byteLength <= IMAGE_INLINE_LIMIT) {
+          imageOutput = { mime, base64: buffer.toString('base64') }
+          text = `[图片 ${mime} · ${Math.max(1, Math.round(buffer.byteLength / 1024))}KB]`
+        } else {
+          const mb = (buffer.byteLength / 1024 / 1024).toFixed(1)
+          text = `[图片 ${mime} · ${mb}MB：超过 ${IMAGE_INLINE_LIMIT / 1024 / 1024}MB 内联上限，未保存预览]`
+        }
+      } else {
+        text = await response.body.text()
+        responseBytes = Buffer.byteLength(text)
+      }
     } catch (error) {
       const message = ctx.signal.aborted
         ? '请求被中止'
@@ -311,7 +420,7 @@ export const httpExecutor: NodeExecutor = {
     const { mapped, errors } = extractMappings(config, body)
     for (const message of errors) ctx.logger(`输出映射告警：${message}`)
 
-    const sizeKb = Math.max(1, Math.round(Buffer.byteLength(text) / 1024))
+    const sizeKb = Math.max(1, Math.round(responseBytes / 1024))
     ctx.logger(
       `← ${status} ${method} ${url}（${durationMs}ms · ${sizeKb}KB${
         cookies.length ? ` · ${cookies.length} 个 Cookie` : ''
@@ -335,7 +444,9 @@ export const httpExecutor: NodeExecutor = {
       headers: responseHeaders,
       cookies,
       raw,
-      ...mapped
+      ...mapped,
+      // 图片响应额外带一份 base64，编辑器据此渲染预览（非图片响应没有这个键）
+      ...(imageOutput ? { image: imageOutput } : {})
     }
 
     /**
@@ -352,6 +463,34 @@ export const httpExecutor: NodeExecutor = {
       if (!post.ok) throw new Error(`响应后脚本执行失败：${post.error ?? '未知错误'}`)
       const patch = asRecord(post.value)
       if (patch) Object.assign(output, patch)
+    }
+
+    // 只缓存成功响应：4xx/5xx 以及「200 + errorCode」的业务错误都不进缓存，
+    // 否则重试会在整个 TTL 内一直拿到同一条错误响应。
+    const cacheable = cacheKey && status >= 200 && status < 300 && !looksLikeBusinessFailure(body)
+    if (cacheKey && status >= 200 && status < 300 && !cacheable) {
+      ctx.logger('响应看起来是业务错误（errorCode / errorMsg），本次不写入缓存', { level: 'warn' })
+    }
+    if (cacheable) {
+      try {
+        if (JSON.stringify(output).length <= CACHE_MAX_BYTES) {
+          httpCacheDao.prune()
+          httpCacheDao.set({
+            key: cacheKey,
+            method,
+            url,
+            status,
+            output,
+            createdAt: new Date().toISOString(),
+            expiresAt: Date.now() + cacheTtlMs
+          })
+          ctx.logger(`已缓存响应（${Math.round(cacheTtlMs / 1000)}s 内复用）`)
+        } else {
+          ctx.logger('响应超过缓存上限（512KB），本次不写入缓存', { level: 'warn' })
+        }
+      } catch {
+        // 输出无法 JSON 序列化时跳过缓存，不影响本次结果
+      }
     }
 
     return output

@@ -13,43 +13,46 @@ import UiBadge from '@/ui/UiBadge.vue'
 import UiMeter from '@/ui/UiMeter.vue'
 import UiMono from '@/ui/UiMono.vue'
 import UiSegmented from '@/ui/UiSegmented.vue'
+import UiIcon from '@/ui/UiIcon.vue'
 import type { IconName } from '@/ui/icons'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import { useLogStore } from '@/stores/log'
 import { api } from '@/lib/api'
 import { setThemeMode, themeMode } from '@/design/theme'
 import { formatMemory } from '@/lib/format'
-import type { WorkspaceStats } from '@shared/types'
+import type { UpdateCheckResult, WorkspaceStats } from '@shared/types'
 
+const { t } = useI18n()
 const settings = useSettingsStore()
 const ui = useUiStore()
 const log = useLogStore()
 
 type Category = 'appearance' | 'storage' | 'resource' | 'playwright' | 'logs' | 'about'
 
-const CATEGORIES: Array<{ key: Category; label: string; icon: IconName }> = [
-  { key: 'appearance', label: '外观', icon: 'palette' },
-  { key: 'storage', label: '存储位置', icon: 'objects-column' },
-  { key: 'resource', label: '资源限额', icon: 'gauge' },
+const CATEGORIES = computed<Array<{ key: Category; label: string; icon: IconName }>>(() => [
+  { key: 'appearance', label: t('settings.categories.appearance'), icon: 'palette' },
+  { key: 'storage', label: t('settings.categories.storage'), icon: 'objects-column' },
+  { key: 'resource', label: t('settings.categories.resource'), icon: 'gauge' },
   { key: 'playwright', label: 'Playwright', icon: 'lock' },
-  { key: 'logs', label: '日志', icon: 'align-left' },
-  { key: 'about', label: '关于', icon: 'info' }
-]
+  { key: 'logs', label: t('settings.categories.logs'), icon: 'align-left' },
+  { key: 'about', label: t('settings.categories.about'), icon: 'info' }
+])
 
 const active = ref<Category>('appearance')
 const resetOpen = ref(false)
 const busy = ref(false)
 const stats = ref<WorkspaceStats | null>(null)
 
-const memoryPolicyOptions = [
-  { value: 'warn', label: '仅告警' },
-  { value: 'stop', label: '自动停止' }
-]
+const memoryPolicyOptions = computed(() => [
+  { value: 'warn', label: t('settings.resource.warnOnly') },
+  { value: 'stop', label: t('settings.resource.autoStop') }
+])
 
 const memoryLimitOptions = computed(() => [
-  { value: '0', label: '不限制' },
+  { value: '0', label: t('settings.resource.unlimited') },
   { value: '512', label: '512 MB' },
   { value: '1024', label: '1 GB' },
   { value: '2048', label: '2 GB' },
@@ -57,10 +60,20 @@ const memoryLimitOptions = computed(() => [
   { value: '8192', label: '8 GB' }
 ])
 
-const themeItems = [
-  { value: 'light', label: '明亮', icon: 'sun' as IconName },
-  { value: 'dark', label: '暗黑', icon: 'moon' as IconName },
-  { value: 'system', label: '跟随系统', icon: 'desktop' as IconName }
+const themeItems = computed(() => [
+  { value: 'light', label: t('settings.appearance.light'), icon: 'sun' as IconName },
+  { value: 'dark', label: t('settings.appearance.dark'), icon: 'moon' as IconName },
+  { value: 'system', label: t('settings.appearance.system'), icon: 'desktop' as IconName },
+  { value: 'chipGray', label: 'Chip Gray', icon: 'palette' as IconName }
+])
+
+/**
+ * 语言（M9）。词条与 applyLocale 早已就绪，这里补上唯一缺失的入口：
+ * patch('locale') 由 settings store 广播给全部窗口，切换不需要重启。
+ */
+const localeItems = [
+  { value: 'zh-CN', label: '简体中文' },
+  { value: 'en-US', label: 'English' }
 ]
 
 onMounted(async () => {
@@ -72,7 +85,7 @@ async function patch(key: string, value: unknown): Promise<void> {
   try {
     await settings.update({ [key]: value } as never)
   } catch (error) {
-    ui.toast('保存失败', 'danger', error instanceof Error ? error.message : String(error))
+    ui.toast(t('settings.toast.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
   }
 }
 
@@ -85,47 +98,63 @@ const RESTART_REQUIRED = new Set(['workspaceDir'])
 
 async function chooseDir(key: 'workspaceDir' | 'downloadDir' | 'browserDir'): Promise<void> {
   const dir = await api.app.pickDirectory({
-    title: '选择目录',
+    title: t('settings.toast.chooseDir'),
     defaultPath: settings.settings?.[key]
   })
   if (!dir) return
   await patch(key, dir)
   if (RESTART_REQUIRED.has(key)) {
-    ui.toast('目录已保存，重启应用后生效', 'warning')
+    ui.toast(t('settings.toast.dirRestart'), 'warning')
   } else {
-    ui.toast('目录已更新，下次运行立即生效', 'success')
+    ui.toast(t('settings.toast.dirUpdated'), 'success')
   }
 }
 
 async function exportConfig(): Promise<void> {
   const file = await api.setting.exportFile()
-  if (file) ui.toast('配置已导出', 'success', file)
+  if (file) ui.toast(t('settings.toast.exported'), 'success', file)
 }
 
 async function importConfig(): Promise<void> {
   const next = await api.setting.importFile()
   if (!next) return
-  ui.toast('配置已导入', 'success')
+  ui.toast(t('settings.toast.imported'), 'success')
 }
 
 async function confirmReset(): Promise<void> {
   await settings.reset()
   setThemeMode(settings.settings?.theme ?? 'dark')
   resetOpen.value = false
-  ui.toast('已恢复默认设置', 'neutral')
+  ui.toast(t('settings.reset.done'), 'neutral')
 }
 
 async function runPrune(): Promise<void> {
   busy.value = true
   try {
     const removed = await log.prune()
-    ui.toast(`已清理 ${removed} 条过期记录`, 'success')
+    ui.toast(t('settings.logs.pruned', { count: removed }), 'success')
   } finally {
     busy.value = false
   }
 }
 
 const info = computed(() => settings.appInfo)
+
+/* ---------------- 检查更新（M9 版本信息） ---------------- */
+
+const checkingUpdate = ref(false)
+const updateResult = ref<UpdateCheckResult | null>(null)
+
+async function checkUpdate(): Promise<void> {
+  checkingUpdate.value = true
+  try {
+    updateResult.value = await api.app.checkUpdate()
+  } catch (error) {
+    ui.toast(t('settings.about.checkError'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    checkingUpdate.value = false
+  }
+}
 
 /** 内核来源着色：自定义/自带 = 正常；系统回退 = 需要提醒；解析不到 = 阻断 */
 const browserTone = computed(() => {
@@ -142,95 +171,113 @@ const browserTone = computed(() => {
 </script>
 
 <template>
-  <div class="page">
-    <ContextBar title="设置">
+  <div class="flex flex-1 min-h-0 flex-col">
+    <ContextBar :title="t('settings.title')">
       <template #actions>
         <UiButton variant="secondary" size="sm" icon="download" @click="exportConfig">
-          导出配置
+          {{ t('settings.exportConfig') }}
         </UiButton>
         <UiButton variant="secondary" size="sm" icon="upload" @click="importConfig">
-          导入配置
+          {{ t('settings.importConfig') }}
         </UiButton>
       </template>
     </ContextBar>
 
-    <div v-if="settings.settings" class="content">
-      <nav class="cats">
-        <button
+    <div v-if="settings.settings" class="flex flex-1 min-h-0">
+      <nav class="flex w-[190px] flex-none flex-col gap-[2px] border-r border-hairline surface-panel px-[8px] py-[12px]">
+        <UiButton
           v-for="item in CATEGORIES"
           :key="item.key"
-          class="cat"
-          :class="{ active: active === item.key }"
+          variant="bare"
+          class="flex h-[36px] w-full cursor-pointer items-center gap-[8px] rounded-[var(--r-field)] bg-transparent px-[10px] text-left text-[12px] text-2 transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1"
+          :class="active === item.key && 'bg-subtle font-600 text-1'"
           @click="active = item.key"
         >
-          <span :class="item.icon" />
+          <UiIcon :name="item.icon" />
           {{ item.label }}
-        </button>
+        </UiButton>
       </nav>
 
-      <div class="form scroll-area">
+      <div class="flex-1 min-w-0 bg-[var(--surface-sunken)] px-[24px] pb-[40px] pt-[20px] scroll-area">
         <!-- 外观 -->
-        <section v-if="active === 'appearance'" class="group">
-          <h2 class="group-title">界面风格</h2>
-          <UiField label="主题" hint="黑白对偶 + 反色强调；语义状态色仅用于运行状态">
+        <section v-if="active === 'appearance'" class="flex max-w-[640px] flex-col gap-[18px]">
+          <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.appearance.title') }}</h2>
+          <UiField :label="t('settings.appearance.language')" :hint="t('settings.appearance.languageHint')">
+            <UiSegmented
+              :model-value="settings.settings.locale"
+              :items="localeItems"
+              @update:model-value="patch('locale', $event)"
+            />
+          </UiField>
+          <UiField :label="t('settings.appearance.mode')" :hint="t('settings.appearance.modeHint')">
             <UiSegmented
               :model-value="themeMode"
               :items="themeItems"
               @update:model-value="patch('theme', $event)"
             />
           </UiField>
-          <div class="theme-preview">
-            <div class="swatch black">
-              <span class="swatch-label">Uber Black</span>
-              <code>#000000</code>
+          <div class="grid grid-cols-3 gap-[10px]">
+            <div class="flex flex-col gap-[6px] border border-hairline rounded-[var(--r-card)] p-[12px] !bg-black !text-white">
+              <span class="text-[11px] font-600">Uber Black</span>
+              <code class="font-[var(--font-mono)] text-[11px] opacity-70">#000000</code>
             </div>
-            <div class="swatch white">
-              <span class="swatch-label">Pure White</span>
-              <code>#ffffff</code>
+            <div class="flex flex-col gap-[6px] border border-hairline rounded-[var(--r-card)] p-[12px] !bg-white !text-black">
+              <span class="text-[11px] font-600">Pure White</span>
+              <code class="font-[var(--font-mono)] text-[11px] opacity-70">#ffffff</code>
             </div>
-            <div class="swatch chip">
-              <span class="swatch-label">Chip Gray</span>
-              <code>#efefef</code>
-            </div>
+            <button
+              type="button"
+              class="flex cursor-pointer flex-col gap-[6px] border rounded-[var(--r-card)] p-[12px] text-left transition-colors !bg-[#efefef] !text-black"
+              :class="
+                themeMode === 'chipGray'
+                  ? 'border-[#0A0A0A]'
+                  : 'border-hairline hover:border-[#BDBDBD]'
+              "
+              :aria-pressed="themeMode === 'chipGray'"
+              @click="patch('theme', 'chipGray')"
+            >
+              <span class="text-[11px] font-600">Chip Gray</span>
+              <code class="font-[var(--font-mono)] text-[11px] opacity-70">#efefef</code>
+            </button>
           </div>
         </section>
 
         <!-- 存储位置 -->
-        <section v-if="active === 'storage'" class="group">
-          <h2 class="group-title">存储位置</h2>
-          <UiField label="工作空间根目录" hint="数据库 flowpilot.db 与运行产物所在目录，变更需重启应用">
-            <div class="row-input">
+        <section v-if="active === 'storage'" class="flex max-w-[640px] flex-col gap-[18px]">
+          <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.storage.title') }}</h2>
+          <UiField :label="t('settings.storage.workspace')" :hint="t('settings.storage.workspaceHint')">
+            <div class="flex items-center gap-[8px]">
               <UiInput :model-value="settings.settings.workspaceDir" block readonly />
               <UiButton variant="secondary" icon="folder-open" @click="chooseDir('workspaceDir')">
-                选择
+                {{ t('settings.storage.choose') }}
               </UiButton>
             </div>
           </UiField>
-          <UiField label="下载目录" hint="页面工作流「下载文件」节点的落盘位置">
-            <div class="row-input">
+          <UiField :label="t('settings.storage.download')" :hint="t('settings.storage.downloadHint')">
+            <div class="flex items-center gap-[8px]">
               <UiInput :model-value="settings.settings.downloadDir" block readonly />
               <UiButton variant="secondary" icon="folder-open" @click="chooseDir('downloadDir')">
-                选择
+                {{ t('settings.storage.choose') }}
               </UiButton>
             </div>
           </UiField>
-          <UiField label="浏览器目录" hint="playwright-core 的 Chromium 二进制存放位置；变更需重启应用">
-            <div class="row-input">
+          <UiField :label="t('settings.storage.browser')" :hint="t('settings.storage.browserHint')">
+            <div class="flex items-center gap-[8px]">
               <UiInput :model-value="settings.settings.browserDir" block readonly />
               <UiButton variant="secondary" icon="folder-open" @click="chooseDir('browserDir')">
-                选择
+                {{ t('settings.storage.choose') }}
               </UiButton>
             </div>
           </UiField>
-          <UiField label="数据库" hint="只读路径，便于排障与备份">
+          <UiField :label="t('settings.storage.database')" :hint="t('settings.storage.databaseHint')">
             <UiMono :text="info?.dbPath ?? ''" copyable />
           </UiField>
         </section>
 
         <!-- 资源限额 -->
-        <section v-if="active === 'resource'" class="group">
-          <h2 class="group-title">资源限额</h2>
-          <UiField label="最大并发工作流数" hint="手动触发与定时触发共同遵守的运行实例上限">
+        <section v-if="active === 'resource'" class="flex max-w-[640px] flex-col gap-[18px]">
+          <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.resource.title') }}</h2>
+          <UiField :label="t('settings.resource.maxRuns')" :hint="t('settings.resource.maxRunsHint')">
             <UiInput
               type="number"
               block
@@ -239,8 +286,8 @@ const browserTone = computed(() => {
             />
           </UiField>
           <UiField
-            label="全局内存水位"
-            hint="按整个应用的进程树占用判断（界面 + 所有运行的浏览器），超过后按下方策略处理"
+            :label="t('settings.resource.memoryLimit')"
+            :hint="t('settings.resource.memoryLimitHint')"
           >
             <UiSelect
               block
@@ -249,7 +296,7 @@ const browserTone = computed(() => {
               @update:model-value="patch('memoryLimitMb', Number($event))"
             />
           </UiField>
-          <UiField label="超限策略" hint="仅告警只记日志；自动停止会终止正在运行的实例">
+          <UiField :label="t('settings.resource.policy')" :hint="t('settings.resource.policyHint')">
             <UiSelect
               block
               :model-value="settings.settings.memoryPolicy"
@@ -260,19 +307,19 @@ const browserTone = computed(() => {
         </section>
 
         <!-- Playwright -->
-        <section v-if="active === 'playwright'" class="group">
-          <h2 class="group-title">Playwright</h2>
-          <div class="toggle-row">
-            <div class="toggle-text">
-              <span class="toggle-label">默认无头模式</span>
-              <span class="toggle-hint">编辑器内嵌浏览器始终为 headless；此项影响正式运行的默认值</span>
+        <section v-if="active === 'playwright'" class="flex max-w-[640px] flex-col gap-[18px]">
+          <h2 class="mb-[2px] text-[16px] font-600">Playwright</h2>
+          <div class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[14px] py-[12px]">
+            <div class="flex min-w-0 flex-col gap-[3px]">
+              <span class="text-[12px] font-500 text-1">{{ t('settings.playwright.headless') }}</span>
+              <span class="text-[11px] text-3">{{ t('settings.playwright.headlessHint') }}</span>
             </div>
             <UiToggle
               :model-value="settings.settings.headless"
               @update:model-value="patch('headless', $event)"
             />
           </div>
-          <UiField label="默认超时（毫秒）" hint="节点未单独设置超时时使用该值">
+          <UiField :label="t('settings.playwright.timeout')" :hint="t('settings.playwright.timeoutHint')">
             <UiInput
               type="number"
               block
@@ -281,37 +328,39 @@ const browserTone = computed(() => {
             />
           </UiField>
 
-          <div class="card">
-            <div class="card-row">
-              <span class="card-label">当前使用的内核</span>
+          <div class="flex flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
+            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+              <span class="text-[11px] text-2">{{ t('settings.playwright.currentKernel') }}</span>
               <UiBadge :tone="browserTone" size="sm">{{ info?.browserLabel ?? '—' }}</UiBadge>
             </div>
-            <div class="card-row">
-              <span class="card-label">可执行文件</span>
-              <UiMono :text="info?.browserPath ?? '（未解析到）'" copyable />
+            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+              <span class="text-[11px] text-2">{{ t('settings.playwright.executable') }}</span>
+              <UiMono :text="info?.browserPath ?? t('settings.playwright.unresolved')" copyable />
             </div>
-            <div class="card-row">
-              <span class="card-label">playwright-core</span>
+            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+              <span class="text-[11px] text-2">playwright-core</span>
               <UiBadge tone="muted" size="sm">{{ info?.playwrightVersion ?? '—' }}</UiBadge>
             </div>
-            <div class="card-row">
-              <span class="card-label">自带 Chromium</span>
+            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+              <span class="text-[11px] text-2">{{ t('settings.playwright.bundledChromium') }}</span>
               <UiBadge :tone="info?.chromiumInstalled ? 'success' : 'muted'" size="sm">
-                {{ info?.chromiumInstalled ? `revision ${info?.chromiumRevision}` : '未安装' }}
+                {{
+                  info?.chromiumInstalled
+                    ? t('settings.playwright.revision', { revision: info?.chromiumRevision })
+                    : t('settings.playwright.notInstalled')
+                }}
               </UiBadge>
             </div>
-            <p class="card-note">
-              查找顺序：浏览器目录 → playwright 自带 Chromium → 系统 Edge / Chrome（回退，功能等价）。
-              应用不会自动下载浏览器内核；需要自带版本时，在本项目目录执行
-              <code>npx playwright install chromium</code>。
+            <p class="m-0 text-[11px] leading-[1.6] text-3">
+              {{ t('settings.playwright.kernelNote') }}
             </p>
           </div>
         </section>
 
         <!-- 日志 -->
-        <section v-if="active === 'logs'" class="group">
-          <h2 class="group-title">日志保留策略</h2>
-          <UiField label="保留天数" hint="0 表示不按天数清理">
+        <section v-if="active === 'logs'" class="flex max-w-[640px] flex-col gap-[18px]">
+          <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.logs.title') }}</h2>
+          <UiField :label="t('settings.logs.days')" :hint="t('settings.logs.daysHint')">
             <UiInput
               type="number"
               block
@@ -319,7 +368,7 @@ const browserTone = computed(() => {
               @update:model-value="patch('logRetentionDays', Number($event))"
             />
           </UiField>
-          <UiField label="保留条数" hint="run_record 与 run_node_event 是增长最快的两张表">
+          <UiField :label="t('settings.logs.count')" :hint="t('settings.logs.countHint')">
             <UiInput
               type="number"
               block
@@ -327,39 +376,84 @@ const browserTone = computed(() => {
               @update:model-value="patch('logRetentionCount', Number($event))"
             />
           </UiField>
-          <div class="row-input">
+          <div class="flex items-center gap-[8px]">
             <UiButton variant="secondary" icon="eraser" :loading="busy" @click="runPrune">
-              立即按策略清理
+              {{ t('settings.logs.pruneNow') }}
             </UiButton>
             <UiButton variant="danger" icon="undo" @click="resetOpen = true">
-              恢复默认设置
+              {{ t('settings.logs.resetDefaults') }}
             </UiButton>
           </div>
         </section>
 
         <!-- 关于 -->
-        <section v-if="active === 'about'" class="group">
-          <h2 class="group-title">版本信息</h2>
-          <div class="facts">
-            <div><dt>应用版本</dt><dd>{{ info?.appVersion ?? '—' }}</dd></div>
+        <section v-if="active === 'about'" class="flex max-w-[640px] flex-col gap-[18px]">
+          <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.about.title') }}</h2>
+          <div class="grid gap-x-[16px] gap-y-[12px] grid-cols-[repeat(auto-fit,minmax(180px,1fr))] [&_dd]:mt-[4px] [&_dd]:text-[12px] [&_dd]:text-1 [&_dt]:text-[11px] [&_dt]:font-500 [&_dt]:text-3">
+            <div><dt>{{ t('settings.about.appVersion') }}</dt><dd>{{ info?.appVersion ?? '—' }}</dd></div>
             <div><dt>Electron</dt><dd>{{ info?.electronVersion ?? '—' }}</dd></div>
             <div><dt>Chromium</dt><dd>{{ info?.chromeVersion ?? '—' }}</dd></div>
             <div><dt>Node</dt><dd>{{ info?.nodeVersion ?? '—' }}</dd></div>
-            <div><dt>平台</dt><dd>{{ info?.platform }} / {{ info?.arch }}</dd></div>
+            <div><dt>{{ t('settings.about.platform') }}</dt><dd>{{ info?.platform }} / {{ info?.arch }}</dd></div>
             <div>
-              <dt>凭证加密</dt>
+              <dt>{{ t('settings.about.encryption') }}</dt>
               <dd>
                 <UiBadge :tone="info?.encryptionAvailable ? 'success' : 'warning'" size="sm">
-                  {{ info?.encryptionAvailable ? '系统钥匙串可用' : '不可用（降级模式）' }}
+                  {{
+                    info?.encryptionAvailable
+                      ? t('settings.about.keychainAvailable')
+                      : t('settings.about.degraded')
+                  }}
                 </UiBadge>
               </dd>
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-row">
-              <span class="card-label">当前内存占用（整个应用）</span>
-              <span class="mono">{{ formatMemory(stats?.appMemoryMb ?? 0) }}</span>
+          <!-- 检查更新：只做「取版本号 + 比较」，下载安装交给浏览器 -->
+          <div class="flex flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
+            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+              <div class="flex min-w-0 flex-col gap-[2px]">
+                <span class="text-[12px] font-500 text-body">{{ t('settings.about.checkUpdate') }}</span>
+                <span class="text-[11px] text-3">{{ t('settings.about.checkUpdateHint') }}</span>
+              </div>
+              <UiButton variant="secondary" size="sm" icon="refresh" :loading="checkingUpdate" @click="checkUpdate">
+                {{ t('settings.about.checkUpdateAction') }}
+              </UiButton>
+            </div>
+            <UiInput
+              :model-value="settings.settings?.updateFeedUrl ?? ''"
+              block
+              mono
+              placeholder="https://example.com/flowpilot/latest.json"
+              @update:model-value="patch('updateFeedUrl', $event)"
+            />
+            <div v-if="updateResult" class="flex flex-col gap-[4px] text-[11px] leading-[1.6]">
+              <span v-if="!updateResult.configured" class="text-3">{{ t('settings.about.checkNotConfigured') }}</span>
+              <span v-else-if="updateResult.error" class="text-[var(--state-danger)]">
+                {{ t('settings.about.checkFailed', { error: updateResult.error }) }}
+              </span>
+              <span v-else-if="updateResult.hasUpdate" class="text-1">
+                {{ t('settings.about.checkAvailable', { latest: updateResult.latest, current: updateResult.current }) }}
+                <button
+                  v-if="updateResult.url"
+                  class="ml-[6px] cursor-pointer underline"
+                  type="button"
+                  @click="updateResult?.url && api.app.openExternal(updateResult.url)"
+                >
+                  {{ t('settings.about.openDownload') }}
+                </button>
+              </span>
+              <span v-else class="text-3">
+                {{ t('settings.about.checkLatest', { current: updateResult.current }) }}
+              </span>
+              <span v-if="updateResult.notes" class="text-3">{{ updateResult.notes }}</span>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
+            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+              <span class="text-[11px] text-2">{{ t('settings.about.currentMemory') }}</span>
+              <span class="font-[var(--font-mono)]">{{ formatMemory(stats?.appMemoryMb ?? 0) }}</span>
             </div>
             <UiMeter
               :value="stats?.appMemoryMb ?? 0"
@@ -372,9 +466,15 @@ const browserTone = computed(() => {
                   : 'neutral'
               "
             />
-            <p class="card-note">
-              运行合计 {{ formatMemory(stats?.totalMemoryMb ?? 0) }} ·
-              水位上限：{{ settings.settings.memoryLimitMb ? formatMemory(settings.settings.memoryLimitMb) : '未限制' }}
+            <p class="m-0 text-[11px] leading-[1.6] text-3">
+              {{ t('settings.about.runTotal', { memory: formatMemory(stats?.totalMemoryMb ?? 0) }) }} ·
+              {{
+                t('settings.about.waterline', {
+                  limit: settings.settings.memoryLimitMb
+                    ? formatMemory(settings.settings.memoryLimitMb)
+                    : t('settings.about.unlimited')
+                })
+              }}
             </p>
           </div>
         </section>
@@ -384,211 +484,11 @@ const browserTone = computed(() => {
     <ConfirmDialog
       :open="resetOpen"
       danger
-      title="恢复默认设置？"
-      description="语言、主题、存储路径与限额都会回到出厂值，数据库与运行记录不受影响。"
-      confirm-text="恢复默认"
+      :title="t('settings.reset.title')"
+      :description="t('settings.reset.description')"
+      :confirm-text="t('settings.reset.confirm')"
       @cancel="resetOpen = false"
       @confirm="confirmReset"
     />
   </div>
 </template>
-
-<style scoped>
-.page {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
-.content {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-
-.cats {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: none;
-  width: 190px;
-  padding: 12px 8px;
-  border-right: 1px solid var(--border-default);
-  background: var(--surface-panel);
-}
-
-.cat {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 10px;
-  border: none;
-  /* Aura：侧栏导航行 8px，选中态只由 #f1f5f9 底色表达 */
-  border-radius: var(--r-field);
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
-}
-
-.cat:hover {
-  background: var(--surface-chip);
-  color: var(--text-primary);
-}
-
-/* Aura 侧栏导航：激活行只由 #f1f5f9 底色表达（不是 Ink 实心块），
-   图标转 Ink、标签转 600 —— 行底色是唯一的激活指示器。 */
-.cat.active {
-  background: var(--surface-chip);
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.form {
-  flex: 1;
-  min-width: 0;
-  padding: 20px 24px 40px;
-  background: var(--surface-sunken);
-}
-
-.group {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  max-width: 640px;
-}
-
-.group-title {
-  font-size: 16px;
-  font-weight: 600;
-  margin-bottom: 2px;
-}
-
-.row-input {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.toggle-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 14px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-}
-
-.toggle-text {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.toggle-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.toggle-hint {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: var(--pad-panel);
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-}
-
-.card-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-width: 0;
-}
-
-.card-label {
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.card-note {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.6;
-  color: var(--text-tertiary);
-}
-
-.facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px 16px;
-}
-
-.facts dt {
-  /* Aura 禁止全大写与字距：标签只用「字号 + 颜色」降级 */
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-tertiary);
-}
-
-.facts dd {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--text-primary);
-}
-
-.theme-preview {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-}
-
-.swatch {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px;
-  border-radius: var(--r-card);
-  border: 1px solid var(--border-default);
-}
-
-.swatch.black {
-  background: #000000;
-  color: #ffffff;
-}
-.swatch.white {
-  background: #ffffff;
-  color: #000000;
-}
-.swatch.chip {
-  background: #efefef;
-  color: #000000;
-}
-
-.swatch-label {
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.swatch code {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  opacity: 0.7;
-}
-</style>

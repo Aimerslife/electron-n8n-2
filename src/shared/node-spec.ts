@@ -120,17 +120,40 @@ export const NODE_SPECS: NodeSpec[] = [
     label: 'JS 数据加工',
     group: 'script',
     icon: 'code',
-    description: '在沙盒中运行 JavaScript，读取 input，返回加工后的数据',
+    description: '在沙盒中运行 JavaScript，读取 input 与内置数据源，返回加工后的数据',
     supportedIn: ['script'],
     inputs: ANY_IN,
     outputs: [{ key: 'result', label: '返回值', dataType: 'any' }],
     defaultConfig: {
-      code: '// input 为上一步数据\n// return 的值会传给下一步\n\nreturn {\n  received: input,\n  ok: true\n}',
-      timeoutMs: 10000
+      code: '// input 为上一步数据；配置了数据源时 source 即读取结果\n// return 的值会传给下一步\n\nreturn {\n  received: input,\n  rows: source,\n  ok: true\n}',
+      timeoutMs: 10000,
+      memoryMb: 512,
+      dataSourceId: '',
+      maxRows: 0
     },
     fields: [
-      { key: 'code', label: '脚本', kind: 'code', required: true, hint: '可用变量：input；通过 return 输出' },
-      { key: 'timeoutMs', label: '超时（毫秒）', kind: 'number', hint: '默认 10000' }
+      {
+        key: 'code',
+        label: '脚本',
+        kind: 'code',
+        required: true,
+        hint: '可用变量：input（上游数据）、source（数据源读取结果）；通过 return 输出'
+      },
+      // 数据源属于加工节点的一部分，不再单独建节点
+      {
+        key: 'dataSourceId',
+        label: '数据源',
+        kind: 'datasource',
+        hint: '可选：读取结果在脚本里通过 source 访问'
+      },
+      { key: 'maxRows', label: '最多读取行数', kind: 'number', hint: '0 = 不限制' },
+      { key: 'timeoutMs', label: '超时（毫秒）', kind: 'number', hint: '默认 10000' },
+      {
+        key: 'memoryMb',
+        label: '内存上限（MB）',
+        kind: 'number',
+        hint: '0 = 不限制；输入数据或运行增量超过该值时节点失败'
+      }
     ]
   },
   {
@@ -161,7 +184,10 @@ export const NODE_SPECS: NodeSpec[] = [
       failOnError: true,
       outputMappings: [],
       preRequestScript: '',
-      postResponseScript: ''
+      postResponseScript: '',
+      cacheEnabled: false,
+      cacheTtlSec: 300,
+      cacheKey: ''
     },
     // 注意：headers / query / outputMappings 是数组型配置，通用字段渲染器只能表达标量，
     // 硬塞进 fields 会渲染成 [object Object]。它们由 M5 请求编辑器的行编辑器承载。

@@ -9,6 +9,7 @@ import type { PickedElement } from '@shared/browser'
 import type { RunNodeShot } from '@shared/types'
 import { useBrowserStore, VIEWPORT_PRESETS } from '@/stores/browser'
 import { useRunStore } from '@/stores/run'
+import InputText from 'primevue/inputtext'
 import UiButton from '@/ui/UiButton.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import UiSelect from '@/ui/UiSelect.vue'
@@ -341,9 +342,9 @@ const ui = useUiStore()
 </script>
 
 <template>
-  <section class="canvas">
+  <section class="flex flex-1 min-w-0 min-h-0 flex-col bg-[var(--surface-sunken)]">
     <!-- 工具条 -->
-    <header class="toolbar">
+    <header class="flex h-[40px] flex-none items-center gap-[6px] border-b border-hairline bg-surface px-[10px]">
       <UiIconButton
         icon="arrow-left"
         size="sm"
@@ -359,9 +360,9 @@ const ui = useUiStore()
         @click="store.reload()"
       />
 
-      <input
+      <InputText
         v-model="urlDraft"
-        class="url-input"
+        class="!h-[var(--h-input-sm)] w-full max-w-[420px] !flex-1 !rounded-[var(--r-field)] !border !border-hairline !bg-[var(--surface-sunken)] !px-[10px] !font-[var(--font-mono)] !text-[var(--fs-control-sm)] !text-1"
         spellcheck="false"
         placeholder="https://"
         :disabled="!store.connected"
@@ -377,15 +378,18 @@ const ui = useUiStore()
         @click="shotsOpen = !shotsOpen"
       >
         {{ shotsOpen ? t('editor.browser.liveView') : t('editor.browser.shots') }}
-        <span v-if="!shotsOpen && runShots.length" class="mono shot-count">{{ runShots.length }}</span>
+        <span v-if="!shotsOpen && runShots.length" class="ml-[4px] font-[var(--font-mono)] text-[10.5px] text-3">{{ runShots.length }}</span>
       </UiButton>
 
-      <span class="spacer" />
+      <span class="flex-1" />
 
       <!-- 运行投屏：测试运行时把正式运行的浏览器画面接到这块舞台上，只读不可操作 -->
-      <span v-if="store.mirroring" class="mirror-badge">
+      <span
+        v-if="store.mirroring"
+        class="inline-flex flex-none items-center gap-[5px] whitespace-nowrap rounded-[var(--r-chip)] px-[8px] py-[2px] text-[11px] text-[var(--state-running)] [background:color-mix(in_srgb,var(--state-running)_12%,transparent)] [border:1px_solid_color-mix(in_srgb,var(--state-running)_40%,transparent)]"
+      >
         <UiStatusDot status="running" :size="6" />
-        <span class="mirror-text">{{ runningNode || t('editor.browser.runMirror') }}</span>
+        <span class="max-w-[150px] overflow-hidden text-ellipsis">{{ runningNode || t('editor.browser.runMirror') }}</span>
       </span>
 
       <UiSelect
@@ -406,7 +410,7 @@ const ui = useUiStore()
         {{ t('editor.browser.fit') }}
       </UiButton>
 
-      <span v-if="store.connected || store.mirroring" class="meta mono">
+      <span v-if="store.connected || store.mirroring" class="whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
         {{ store.viewport.width }}×{{ store.viewport.height }} · {{ store.fps }}fps
       </span>
 
@@ -431,31 +435,37 @@ const ui = useUiStore()
     <!-- 舞台：内嵌浏览器 / 运行过程 是同一块区域的两种视图，互斥切换 -->
     <div
       ref="stage"
-      class="stage"
-      :class="{ picking: store.picking, 'shots-mode': shotsOpen }"
+      class="relative flex flex-1 min-h-0 items-center justify-center overflow-hidden outline-none"
+      :class="[
+        store.picking && 'cursor-crosshair',
+        shotsOpen && 'items-stretch justify-start'
+      ]"
       tabindex="0"
       @keydown="onKeyDown"
       @mousedown.capture="focusProxy"
     >
       <!-- 视图②：运行过程。点一张卡片 = 回到浏览器视图并展示该节点的画面 -->
-      <div v-if="shotsOpen" class="shots-grid">
-        <p v-if="!runShots.length" class="shots-empty">{{ t('editor.browser.shotsEmpty') }}</p>
-        <button
+      <div v-if="shotsOpen" class="grid w-full content-start gap-[12px] overflow-auto p-[16px] grid-cols-[repeat(auto-fill,minmax(190px,1fr))]">
+        <p v-if="!runShots.length" class="col-span-full m-0 px-0 py-[24px] text-center text-[11px] text-3">{{ t('editor.browser.shotsEmpty') }}</p>
+        <UiButton
           v-for="shot in runShots"
           :key="`${shot.nodeKey}-${shot.ts}`"
-          type="button"
-          class="shot-card"
-          :class="{ active: activeShot?.ts === shot.ts }"
+          variant="bare"
+          class="relative w-full cursor-pointer border border-hairline rounded-[var(--r-card)] bg-surface p-[5px] text-left transition-[border-color,box-shadow] duration-[var(--t-fast)] hover:border-[var(--border-strong)]"
+          :class="activeShot?.ts === shot.ts && '!border-[var(--ring-border)] [box-shadow:0_0_0_2px_var(--ring-color)]'"
           :title="`${shot.nodeName} · ${shot.durationMs}ms`"
           @click="openShot(shot)"
         >
-          <img :src="shot.dataUrl" alt="" class="shot-thumb" draggable="false" />
-          <span class="shot-foot">
-            <span class="shot-name">{{ shot.nodeName }}</span>
-            <span class="shot-ms mono">{{ shot.durationMs }}ms</span>
+          <img :src="shot.dataUrl" alt="" class="block h-[108px] w-full rounded-[var(--r-field)] bg-[var(--surface-sunken)] object-cover [object-position:top_left]" draggable="false" />
+          <span class="mt-[3px] flex items-center justify-between gap-[4px]">
+            <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] text-2">{{ shot.nodeName }}</span>
+            <span class="flex-none font-[var(--font-mono)] text-[10px] text-3">{{ shot.durationMs }}ms</span>
           </span>
-          <span class="shot-state" :class="`st-${shot.status}`" />
-        </button>
+          <span
+            class="absolute right-[6px] top-[6px] h-[6px] w-[6px] rounded-full [box-shadow:0_0_0_1px_var(--surface-panel)]"
+            :class="shot.status === 'failed' ? 'bg-[var(--state-danger)]' : 'bg-[var(--state-success)]'"
+          />
+        </UiButton>
       </div>
 
       <!-- 视图①：内嵌浏览器（实时画面 / 回看中的快照） -->
@@ -463,8 +473,8 @@ const ui = useUiStore()
         <img
           v-if="shownFrame"
           ref="frameEl"
-          class="frame"
-          :class="{ mirror: store.mirroring && !activeShot }"
+          class="block max-h-full max-w-full select-none border border-hairline rounded-[var(--r-card)] bg-surface object-contain"
+          :class="store.mirroring && !activeShot && 'pointer-events-none cursor-default'"
           :src="shownFrame"
           draggable="false"
           :alt="t('editor.browser.alt')"
@@ -476,13 +486,13 @@ const ui = useUiStore()
         />
 
         <!-- 运行中但还没有浏览器节点开页面：不能显示「未启动」，否则用户以为投屏坏了 -->
-        <div v-else-if="store.mirroring" class="waiting">
+        <div v-else-if="store.mirroring" class="flex items-center gap-[8px] text-[11px] text-3">
           <UiStatusDot status="running" :size="8" />
           <span>{{ t('editor.browser.runMirrorWaiting') }}</span>
         </div>
 
         <!-- opening 也走等待态：否则点击启动后、会话就绪前那几百毫秒会闪一下「未启动」 -->
-        <div v-else-if="store.connected || store.opening" class="waiting">
+        <div v-else-if="store.connected || store.opening" class="flex items-center gap-[8px] text-[11px] text-3">
           <UiStatusDot status="running" :size="8" />
           <span>{{ t('editor.browser.waitingFirstFrame') }}</span>
         </div>
@@ -497,54 +507,79 @@ const ui = useUiStore()
       </template>
 
       <!-- 回看角标：独立于上面的分支链，明确「现在看的不是实时画面」 -->
-      <div v-if="activeShot && !shotsOpen" class="shot-badge">
+      <div
+        v-if="activeShot && !shotsOpen"
+        class="absolute left-[10px] top-[10px] inline-flex max-w-[calc(100%-20px)] items-center gap-[6px] rounded-[var(--r-chip)] border border-hairline bg-surface px-[6px] py-[3px] pl-[8px] text-[11px] text-2 shadow-[var(--shadow-2)]"
+      >
         <UiIcon name="camera" />
-        <span class="shot-badge-name">{{ activeShot.nodeName }}</span>
-        <span class="shot-badge-state mono" :class="`s-${activeShot.status}`">
+        <span class="max-w-[160px] overflow-hidden text-ellipsis whitespace-nowrap font-500 text-1">{{ activeShot.nodeName }}</span>
+        <span
+          class="font-[var(--font-mono)]"
+          :class="activeShot.status === 'failed' ? 'text-[var(--state-danger)]' : 'text-[var(--state-success)]'"
+        >
           {{ activeShot.status === 'failed' ? t('project.status.failed') : t('project.status.success') }}
         </span>
-        <button type="button" class="shot-badge-x" :title="t('editor.browser.shotLive')" @click="activeShot = null">
+        <UiButton
+          variant="bare"
+          class="inline-flex cursor-pointer p-[2px] text-3 hover:text-1"
+          :title="t('editor.browser.shotLive')"
+          @click="activeShot = null"
+        >
           <UiIcon name="times" />
-        </button>
+        </UiButton>
       </div>
 
       <!-- 浮出动作条：点选元素后不再需要跑到右侧面板 -->
       <Transition name="slide-up">
-        <div v-if="store.picked && store.picking" class="action-bar shadow-2" :style="actionBarStyle">
-          <span class="picked-tag mono">{{
+        <div
+          v-if="store.picked && store.picking"
+          class="absolute z-[var(--z-popover)] flex items-center gap-[4px] rounded-[var(--r-inner)] bg-[var(--surface-inverse)] px-[6px] py-[4px] text-[var(--text-inverse)] shadow-[var(--shadow-float)]"
+          :style="actionBarStyle"
+        >
+          <span class="max-w-[140px] overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] opacity-80">{{
             store.picked.id ? `#${store.picked.id}` : `<${store.picked.tag}>`
           }}</span>
-          <span class="confidence" :class="`t-${confidenceTone}`">
+          <span
+            class="text-[11px] tabular"
+            :class="confidenceTone === 'success'
+              ? 'text-[var(--state-success)]'
+              : confidenceTone === 'warning'
+                ? 'text-[var(--state-warning)]'
+                : 'text-[var(--state-danger)]'"
+          >
             {{ (store.picked.confidence * 100).toFixed(0) }}%
           </span>
           <span
             v-if="store.picked.framePath.length"
-            class="frame-tag mono"
+            class="rounded-full bg-white/16 px-[6px] py-[1px] font-[var(--font-mono)] text-[10px] tracking-[0.02em]"
             :title="`iframe: ${store.picked.framePath.join(' >> ')}`"
           >
             iframe
           </span>
-          <span class="divider" />
-          <button class="act" @click="emit('action', { kind: 'click', element: store.picked! })">
+          <span class="mx-[3px] h-[14px] w-px bg-current opacity-25" />
+          <UiButton variant="bare" class="h-[24px] cursor-pointer rounded-[var(--r-btn)] px-[9px] text-[11px] font-500 text-inherit transition-colors duration-[var(--t-fast)] hover:[background:color-mix(in_srgb,currentColor_22%,transparent)]" @click="emit('action', { kind: 'click', element: store.picked! })">
             {{ t('editor.browser.actions.click') }}
-          </button>
-          <button class="act" @click="emit('action', { kind: 'fill', element: store.picked! })">
+          </UiButton>
+          <UiButton variant="bare" class="h-[24px] cursor-pointer rounded-[var(--r-btn)] px-[9px] text-[11px] font-500 text-inherit transition-colors duration-[var(--t-fast)] hover:[background:color-mix(in_srgb,currentColor_22%,transparent)]" @click="emit('action', { kind: 'fill', element: store.picked! })">
             {{ t('editor.browser.actions.fill') }}
-          </button>
-          <button class="act" @click="emit('action', { kind: 'extract', element: store.picked! })">
+          </UiButton>
+          <UiButton variant="bare" class="h-[24px] cursor-pointer rounded-[var(--r-btn)] px-[9px] text-[11px] font-500 text-inherit transition-colors duration-[var(--t-fast)] hover:[background:color-mix(in_srgb,currentColor_22%,transparent)]" @click="emit('action', { kind: 'extract', element: store.picked! })">
             {{ t('editor.browser.actions.extract') }}
-          </button>
-          <button class="act" @click="emit('action', { kind: 'hover', element: store.picked! })">
+          </UiButton>
+          <UiButton variant="bare" class="h-[24px] cursor-pointer rounded-[var(--r-btn)] px-[9px] text-[11px] font-500 text-inherit transition-colors duration-[var(--t-fast)] hover:[background:color-mix(in_srgb,currentColor_22%,transparent)]" @click="emit('action', { kind: 'hover', element: store.picked! })">
             {{ t('editor.browser.actions.hover') }}
-          </button>
-          <button class="act" @click="emit('action', { kind: 'wait', element: store.picked! })">
+          </UiButton>
+          <UiButton variant="bare" class="h-[24px] cursor-pointer rounded-[var(--r-btn)] px-[9px] text-[11px] font-500 text-inherit transition-colors duration-[var(--t-fast)] hover:[background:color-mix(in_srgb,currentColor_22%,transparent)]" @click="emit('action', { kind: 'wait', element: store.picked! })">
             {{ t('editor.browser.actions.wait') }}
-          </button>
+          </UiButton>
         </div>
       </Transition>
 
       <!-- 拾取提示条 -->
-      <div v-if="store.picking" class="pick-hint">
+      <div
+        v-if="store.picking"
+        class="absolute bottom-[12px] left-1/2 flex -translate-x-1/2 items-center gap-[6px] whitespace-nowrap rounded-[var(--r-card)] bg-[var(--surface-inverse)] px-[12px] py-[6px] text-[11px] text-[var(--text-inverse)] shadow-[var(--shadow-float)]"
+      >
         <UiIcon name="bullseye" />
         <span>{{ t('editor.browser.pickHint') }}</span>
       </div>
@@ -552,7 +587,7 @@ const ui = useUiStore()
       <!-- 输入代理：只负责接住 IME 组合与粘贴，内容转发后立即清空（见 focusProxy 的说明） -->
       <textarea
         ref="imeProxy"
-        class="ime-proxy"
+        class="pointer-events-none absolute left-0 top-0 h-px w-px resize-none overflow-hidden border-0 p-0 opacity-0 outline-none"
         aria-hidden="true"
         tabindex="-1"
         autocomplete="off"
@@ -564,437 +599,22 @@ const ui = useUiStore()
     </div>
 
     <!-- 状态行 -->
-    <footer v-if="store.statuses.length" class="status-line">
+    <footer v-if="store.statuses.length" class="flex h-[26px] flex-none items-center gap-[10px] border-t border-hairline bg-surface px-[10px] text-[11px]">
       <span
         v-for="(line, index) in store.statuses.slice(-1)"
         :key="index"
-        class="status-item"
-        :class="`l-${line.level}`"
+        class="inline-flex min-w-0 items-center gap-[5px] overflow-hidden text-ellipsis whitespace-nowrap"
+        :class="line.level === 'warn'
+          ? 'text-[var(--state-warning)]'
+          : line.level === 'error'
+            ? 'text-[var(--state-danger)]'
+            : 'text-3'"
       >
         <UiIcon name="info" />
         {{ line.message }}
       </span>
-      <span class="spacer" />
-      <span class="mono dim">{{ store.title || '—' }}</span>
+      <span class="flex-1" />
+      <span class="max-w-[320px] overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-3">{{ store.title || '—' }}</span>
     </footer>
   </section>
 </template>
-
-<style scoped>
-.canvas {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  background: var(--surface-sunken);
-}
-
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  height: 40px;
-  padding: 0 10px;
-  border-bottom: 1px solid var(--border-default);
-  background: var(--surface-panel);
-}
-
-.spacer {
-  flex: 1;
-}
-
-.url-input {
-  flex: 1;
-  min-width: 0;
-  max-width: 420px;
-  height: var(--h-input-sm);
-  padding: 0 10px;
-  border: 1px solid var(--border-default);
-  /* Aura：输入框 8px 圆角 */
-  border-radius: var(--r-field);
-  background: var(--surface-sunken);
-  color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: var(--fs-control-sm);
-  outline: none;
-  transition: border-color var(--t-fast) var(--ease);
-}
-
-.url-input:focus {
-  border-color: var(--border-strong);
-}
-
-.url-input::placeholder {
-  color: var(--text-tertiary);
-}
-
-.meta {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-}
-
-.shot-count {
-  margin-left: 4px;
-  font-size: 10.5px;
-  color: var(--text-tertiary);
-}
-
-/* ---------------- 运行过程视图 ---------------- */
-.stage.shots-mode {
-  align-items: stretch;
-  justify-content: flex-start;
-}
-
-.shots-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-  align-content: start;
-  gap: 12px;
-  width: 100%;
-  padding: 16px;
-  overflow: auto;
-}
-
-.shots-empty {
-  grid-column: 1 / -1;
-  margin: 0;
-  padding: 24px 0;
-  text-align: center;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.shot-card {
-  position: relative;
-  width: 100%;
-  padding: 5px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
-}
-
-.shot-card:hover {
-  border-color: var(--border-strong);
-}
-
-.shot-card.active {
-  border-color: var(--ring-border);
-  box-shadow: 0 0 0 2px var(--ring-color);
-}
-
-.shot-thumb {
-  display: block;
-  width: 100%;
-  height: 108px;
-  object-fit: cover;
-  object-position: top left;
-  border-radius: var(--r-field);
-  background: var(--surface-sunken);
-}
-
-.shot-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  margin-top: 3px;
-}
-
-.shot-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.shot-ms {
-  flex: none;
-  font-size: 10px;
-  color: var(--text-tertiary);
-}
-
-/* 状态点复用运行状态色：绿=成功、红=失败 */
-.shot-state {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--r-circle);
-  box-shadow: 0 0 0 1px var(--surface-panel);
-}
-.shot-state.st-success {
-  background: var(--state-success);
-}
-.shot-state.st-failed {
-  background: var(--state-danger);
-}
-
-/* 回看角标：浮在舞台左上角，明确「不是实时画面」 */
-.shot-badge {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: calc(100% - 20px);
-  padding: 3px 6px 3px 8px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-chip);
-  background: var(--surface-panel);
-  box-shadow: var(--shadow-2);
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.shot-badge-name {
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.shot-badge-state.s-success {
-  color: var(--state-success);
-}
-.shot-badge-state.s-failed {
-  color: var(--state-danger);
-}
-
-.shot-badge-x {
-  display: inline-flex;
-  padding: 2px;
-  border: none;
-  background: transparent;
-  color: var(--text-tertiary);
-  cursor: pointer;
-}
-
-.shot-badge-x:hover {
-  color: var(--text-primary);
-}
-
-.stage {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-  outline: none;
-}
-
-.stage.picking {
-  cursor: crosshair;
-}
-
-/**
- * 输入代理：1×1 透明 textarea。
- * 不能用 display:none / visibility:hidden —— 那样拿不到焦点，IME 组合和 paste 都会失效；
- * pointer-events:none 是为了不挡住舞台上的鼠标转发，聚焦由 focusProxy 显式完成。
- */
-.ime-proxy {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  border: 0;
-  outline: none;
-  opacity: 0;
-  overflow: hidden;
-  resize: none;
-  pointer-events: none;
-}
-
-.frame {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-  user-select: none;
-}
-
-/* 运行投屏：画面只读。运行浏览器由引擎驱动，这里再转发鼠标会变成「人机抢同一个页面」 */
-.frame.mirror {
-  pointer-events: none;
-  cursor: default;
-}
-
-.mirror-badge {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border: 1px solid color-mix(in srgb, var(--state-running) 40%, transparent);
-  border-radius: var(--r-chip);
-  background: color-mix(in srgb, var(--state-running) 12%, transparent);
-  color: var(--state-running);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-/* 节点名可能很长（选择器命名的节点），工具条不能被撑爆 */
-.mirror-text {
-  max-width: 150px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.waiting {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.action-bar {
-  position: absolute;
-  z-index: var(--z-popover);
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 6px;
-  /* 浮层：Aura 的浮层圆角 10–12px，并允许用 shadow-float 抬到平面之上 */
-  border-radius: var(--r-inner);
-  background: var(--surface-inverse);
-  color: var(--text-inverse);
-  box-shadow: var(--shadow-float);
-}
-
-.picked-tag {
-  max-width: 140px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  opacity: 0.8;
-}
-
-/* iframe 归属标记：让「这个元素是在 iframe 里拾到的」在动作条上一眼可见 */
-.frame-tag {
-  padding: 1px 6px;
-  border-radius: var(--r-pill);
-  background: rgba(255, 255, 255, 0.16);
-  font-size: 10px;
-  letter-spacing: 0.02em;
-}
-
-.confidence {
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.confidence.t-success {
-  color: var(--state-success);
-}
-.confidence.t-warning {
-  color: var(--state-warning);
-}
-.confidence.t-danger {
-  color: var(--state-danger);
-}
-
-.divider {
-  width: 1px;
-  height: 14px;
-  margin: 0 3px;
-  background: currentColor;
-  opacity: 0.25;
-}
-
-.act {
-  height: 24px;
-  padding: 0 9px;
-  border: none;
-  /* Aura：按钮恒为 12px 圆角，绝不使用胶囊按钮 */
-  border-radius: var(--r-btn);
-  background: transparent;
-  color: inherit;
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background var(--t-fast) var(--ease);
-}
-
-.act:hover {
-  background: color-mix(in srgb, currentColor 22%, transparent);
-}
-
-.pick-hint {
-  position: absolute;
-  left: 50%;
-  bottom: 12px;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: var(--r-card);
-  background: var(--surface-inverse);
-  color: var(--text-inverse);
-  font-size: 11px;
-  white-space: nowrap;
-  box-shadow: var(--shadow-float);
-}
-
-.status-line {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-  height: 26px;
-  padding: 0 10px;
-  border-top: 1px solid var(--border-default);
-  background: var(--surface-panel);
-  font-size: 11px;
-}
-
-.status-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.status-item.l-warn {
-  color: var(--state-warning);
-}
-.status-item.l-error {
-  color: var(--state-danger);
-}
-.status-item.l-info {
-  color: var(--text-tertiary);
-}
-
-.dim {
-  color: var(--text-tertiary);
-  max-width: 320px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-</style>

@@ -4,6 +4,8 @@
  *  - 999px 胶囊，11px / 600，padding 3px 8px
  *  - 成对配色：柔和 tint 作底 + 同色系深色作字（success / info / warning / danger）
  *  - 语义色只允许出现在这里、状态点、进度条与图表上，绝不染按钮底色或面板背景
+ *
+ * 配色写成静态类名表：UnoCSS 只识别源码中完整出现的类名。
  */
 import UiIcon from './UiIcon.vue'
 import type { IconName } from './icons'
@@ -17,68 +19,30 @@ withDefaults(
   }>(),
   { tone: 'neutral', size: 'md' }
 )
+
+const SIZE_CLASS: Record<'sm' | 'md', string> = {
+  sm: 'h-[18px] px-[6px] text-[11px]',
+  md: 'h-[20px] px-[8px] text-[11px]'
+}
+
+/** 状态色成对使用（tint 底 + text 字），与 tokens.css 的 --state-* 一一对应 */
+const TONE_CLASS: Record<Tone, string> = {
+  neutral: 'bg-subtle text-2',
+  muted: 'bg-transparent !border-hairline text-3',
+  inverse: 'bg-[var(--surface-inverse)] text-[var(--text-inverse)]',
+  running: 'bg-[var(--state-running-tint)] text-[var(--state-running-text)]',
+  success: 'bg-[var(--state-success-tint)] text-[var(--state-success-text)]',
+  warning: 'bg-[var(--state-warning-tint)] text-[var(--state-warning-text)]',
+  danger: 'bg-[var(--state-danger-tint)] text-[var(--state-danger-text)]'
+}
 </script>
 
 <template>
-  <span class="ui-badge" :class="[`t-${tone}`, `s-${size}`]">
+  <span
+    class="inline-flex items-center gap-[4px] whitespace-nowrap border border-transparent rounded-full font-600 leading-none tabular"
+    :class="[SIZE_CLASS[size], TONE_CLASS[tone]]"
+  >
     <UiIcon v-if="icon" :name="icon" />
     <slot />
   </span>
 </template>
-
-<style scoped>
-.ui-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: 1px solid transparent;
-  border-radius: var(--r-pill);
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.s-sm {
-  height: 18px;
-  padding: 0 6px;
-  font-size: 11px;
-}
-.s-md {
-  height: 20px;
-  padding: 0 8px;
-  font-size: 11px;
-}
-
-.t-neutral {
-  background: var(--surface-chip);
-  color: var(--text-secondary);
-}
-.t-muted {
-  background: transparent;
-  border-color: var(--border-default);
-  color: var(--text-tertiary);
-}
-.t-inverse {
-  background: var(--surface-inverse);
-  color: var(--text-inverse);
-}
-
-/* 状态色：tint 底 + 加深字（Aura 的成对约定） */
-.t-running {
-  background: var(--state-running-tint);
-  color: var(--state-running-text);
-}
-.t-success {
-  background: var(--state-success-tint);
-  color: var(--state-success-text);
-}
-.t-warning {
-  background: var(--state-warning-tint);
-  color: var(--state-warning-text);
-}
-.t-danger {
-  background: var(--state-danger-tint);
-  color: var(--state-danger-text);
-}
-</style>

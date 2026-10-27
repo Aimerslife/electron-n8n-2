@@ -1,13 +1,14 @@
 <script setup lang="ts">
 /**
  * 键值对行编辑器 —— Query 参数与请求头共用。
- * 每行 32px（Aura 的紧凑输入高度），左侧一个开关用于「临时停用」而不是删除，
+ * 每行 28px（与 UiInput size="sm" 同档），左侧一个开关用于「临时停用」而不是删除，
  * 这是调试请求时最常用的动作（关掉一行看差异），因此它值得一个常驻控件。
  */
 import type { KvRow } from '@shared/http-config'
 import { useI18n } from 'vue-i18n'
 import UiInput from '@/ui/UiInput.vue'
-import UiIcon from '@/ui/UiIcon.vue'
+import UiButton from '@/ui/UiButton.vue'
+import UiIconButton from '@/ui/UiIconButton.vue'
 
 const props = defineProps<{
   modelValue: KvRow[]
@@ -46,14 +47,19 @@ function removeRow(index: number): void {
 </script>
 
 <template>
-  <div class="kved">
-    <div v-if="modelValue.length" class="rows">
-      <div v-for="(row, index) in modelValue" :key="index" class="row" :class="{ off: row.enabled === false }">
-        <button
-          class="toggle"
-          :name="row.enabled === false ? 'stop' : 'check-square'"
+  <div class="flex min-w-0 flex-col gap-[8px]">
+    <div v-if="modelValue.length" class="flex flex-col gap-[6px]">
+      <div
+        v-for="(row, index) in modelValue"
+        :key="index"
+        class="grid grid-cols-[20px_minmax(0,1fr)_minmax(0,1.4fr)_24px] items-center gap-[6px]"
+        :class="row.enabled === false && 'opacity-50'"
+      >
+        <UiIconButton
+          :icon="row.enabled === false ? 'ban' : 'check'"
+          size="xs"
+          variant="ghost"
           :title="row.enabled === false ? t('kv.enableRow') : t('kv.disableRow')"
-          type="button"
           @click="patch(index, 'enabled', row.enabled === false)"
         />
         <UiInput
@@ -70,102 +76,21 @@ function removeRow(index: number): void {
           :model-value="row.value"
           @update:model-value="patch(index, 'value', $event)"
         />
-        <button class="del" :title="t('kv.deleteRow')" type="button" @click="removeRow(index)">
-      <UiIcon name="times" />
-    </button>
+        <UiIconButton
+          icon="times"
+          size="sm"
+          variant="ghost"
+          :title="t('kv.deleteRow')"
+          @click="removeRow(index)"
+        />
       </div>
     </div>
 
-    <p v-else class="empty">{{ emptyText }}</p>
+    <p v-else class="m-0 py-[6px] text-[11px] text-3">{{ emptyText }}</p>
 
-    <button class="add" type="button" @click="addRow">
-      <UiIcon name="plus" />
+    <!-- 「添加一行」是次级动作：Aura 用「凹陷填充」表达可添加的目标，不用虚线描边 -->
+    <UiButton variant="secondary" size="sm" icon="plus" class="!h-[var(--h-input-sm)]" @click="addRow">
       {{ t('kv.addRow') }}
-    </button>
+    </UiButton>
   </div>
 </template>
-
-<style scoped>
-.kved {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
-.rows {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.row {
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1.4fr) 24px;
-  align-items: center;
-  gap: 6px;
-}
-
-.row.off {
-  opacity: 0.5;
-}
-
-.toggle,
-.del {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border: none;
-  border-radius: var(--r-chip);
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: var(--icon-sm);
-  cursor: pointer;
-  transition: color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
-}
-
-.toggle:hover,
-.del:hover {
-  background: var(--surface-chip);
-  color: var(--text-primary);
-}
-
-.del {
-  width: 24px;
-  height: 24px;
-}
-
-.empty {
-  margin: 0;
-  padding: 6px 0;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-/* 「添加一行」是次级动作：Aura 用「凹陷填充」表达可添加的目标，不用虚线描边 */
-.add {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: var(--h-input-sm);
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-btn);
-  background: var(--surface-inset);
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease),
-    background var(--t-fast) var(--ease);
-}
-
-.add:hover {
-  border-color: var(--border-strong);
-  background: var(--surface-chip);
-  color: var(--text-primary);
-}
-</style>

@@ -11,7 +11,7 @@
 import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, type EdgeProps } from '@vue-flow/core'
 import { useI18n } from 'vue-i18n'
 import { useProjectStore } from '@/stores/project'
-import UiIcon from '@/ui/UiIcon.vue'
+import UiIconButton from '@/ui/UiIconButton.vue'
 
 const props = defineProps<EdgeProps>()
 const { t } = useI18n()
@@ -37,39 +37,15 @@ function cut(): void {
 <template>
   <BaseEdge :id="id" :path="path[0]" :marker-end="markerEnd" :style="style" />
   <EdgeLabelRenderer>
-    <button
-      class="cut"
+    <UiIconButton
+      icon="times"
+      size="xs"
+      variant="outline"
+      :icon-size="11"
+      class="pointer-events-auto absolute !rounded-full !border-hairline !bg-surface hover:!border-[var(--state-danger)] hover:!text-[var(--state-danger)]"
       :style="{ transform: `translate(-50%, -50%) translate(${path[1]}px, ${path[2]}px)` }"
       :title="t('project.edge.cut')"
       @click.stop="cut"
-    >
-      <UiIcon name="times" />
-    </button>
+    />
   </EdgeLabelRenderer>
 </template>
-
-<style scoped>
-.cut {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-circle);
-  background: var(--surface-panel);
-  color: var(--text-tertiary);
-  font-size: 11px;
-  line-height: 1;
-  cursor: pointer;
-  pointer-events: all;
-  transition: color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
-}
-
-.cut:hover {
-  border-color: var(--state-danger);
-  color: var(--state-danger);
-}
-</style>

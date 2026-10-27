@@ -25,7 +25,16 @@ export type RunEventType = 'run:start' | 'run:end' | 'node:start' | 'node:succes
 export type PortDataType = 'string' | 'number' | 'boolean' | 'object' | 'array' | 'file' | 'any'
 
 /** 明暗模式 + 彩色主题（彩色主题为浅色底 + 品牌强调色，data-theme 直接取主题名） */
-export type ThemeMode = 'light' | 'dark' | 'system' | 'ocean' | 'forest' | 'violet' | 'sunset'
+export type ThemeMode =
+  | 'light'
+  | 'dark'
+  | 'system'
+  | 'ocean'
+  | 'forest'
+  | 'violet'
+  | 'sunset'
+  /** 从 Lab / MANIFOLD 页面提取的纸灰 + ink 体系 */
+  | 'chipGray'
 
 export type Locale = 'zh-CN' | 'en-US'
 
@@ -84,6 +93,8 @@ export interface Workflow {
   type: WorkflowType
   description: string | null
   tags: string[]
+  /** 所属目录（M3）：自由文本，null = 未分类 */
+  folder: string | null
   draft: WorkflowGraph
   targetUrl: string | null
   loginMode: LoginMode
@@ -111,6 +122,8 @@ export interface WorkflowSummary {
   targetUrl: string | null
   loginMode: LoginMode
   tags: string[]
+  /** 所属目录（M3）：自由文本，null = 未分类 */
+  folder: string | null
   archived: boolean
   nodeCount: number
   createdAt: string
@@ -137,9 +150,26 @@ export interface ProjectResourceQuota {
   maxPages: number
 }
 
+/**
+ * 项目级失败重试策略（M6）。
+ * 只作为**节点未单独配置 retry 时**的默认值：节点自己的设置永远优先，
+ * 避免引入第二个「到底哪套生效」的语义。
+ */
+export interface ProjectRetryPolicy {
+  count: number
+  intervalMs: number
+}
+
+export type CanvasNodeKind = 'workflow' | 'project'
+
 export interface ProjectCanvasNode {
   nodeKey: string
-  workflowId: string
+  /** 引用类型：workflow = 普通工作流；project = 嵌套子项目（M6 P1） */
+  kind: CanvasNodeKind
+  /** kind = workflow 时指向被引用的工作流 */
+  workflowId: string | null
+  /** kind = project 时指向被嵌套的项目 */
+  projectId: string | null
   versionId: string | null
   position: { x: number; y: number }
 }
@@ -158,6 +188,10 @@ export interface Project {
   cronExpr: string | null
   timezone: string | null
   resource: ProjectResourceQuota
+  /** 项目级失败重试：节点未单独配置 retry 时生效（M6） */
+  retryPolicy: ProjectRetryPolicy
+  /** 调度触发最小间隔（毫秒）：0 = 仅用调度器全局防抖（M6 触发频率限制） */
+  minIntervalMs: number
   status: ProjectStatus
   /** 最近一次测试运行，用于测试通过后回填输出面板 */
   lastTestRunId: string | null
@@ -174,6 +208,8 @@ export type ProjectIssueLevel = 'error' | 'warning'
 export type ProjectIssueCode =
   | 'empty-canvas'
   | 'missing-workflow'
+  | 'missing-project'
+  | 'project-cycle'
   | 'missing-snapshot'
   | 'draft-behind'
   | 'broken-edge'
@@ -416,6 +452,27 @@ export interface AppSettings {
   defaultTimeoutMs: number
   logRetentionDays: number
   logRetentionCount: number
+  /**
+   * 「检查更新」的更新源地址（返回 { version, url?, notes? } 的 JSON）。
+   * 留空表示没有分发渠道：设置页会提示未配置，而不是假装检查过。
+   */
+  updateFeedUrl: string
+}
+
+/** 「检查更新」结果：主进程只做「取版本号 + 比较」，不负责下载安装 */
+export interface UpdateCheckResult {
+  /** 当前应用版本 */
+  current: string
+  /** 更新源声明的最新版本；未配置 / 请求失败时为 null */
+  latest: string | null
+  hasUpdate: boolean
+  /** 新版本的下载页或发布页 */
+  url: string | null
+  notes: string | null
+  /** 是否配置了更新源 */
+  configured: boolean
+  error: string | null
+  checkedAt: string
 }
 
 export interface AppInfo {
@@ -437,6 +494,15 @@ export interface AppInfo {
   browserPath: string | null
 }
 
+/** 单日运行统计（本地时区，正式运行不含测试） */
+export interface DailyRunStats {
+  /** YYYY-MM-DD */
+  date: string
+  total: number
+  success: number
+  failed: number
+}
+
 export interface WorkspaceStats {
   projectCount: number
   workflowCount: number
@@ -444,10 +510,19 @@ export interface WorkspaceStats {
   successRateToday: number
   runningCount: number
   queuedCount: number
+  /** 最近 7 天逐日运行统计（按时间升序，最后一项是今天） */
+  dailyRuns: DailyRunStats[]
   /** 按运行归因的内存占用（Dashboard 卡片用） */
   totalMemoryMb: number
   /** 整个应用进程树的内存水位，与「全局内存上限」比较用的就是这个数 */
   appMemoryMb: number
+  /** 整个应用进程树的 CPU 占用（百分比，0–100） */
+  appCpuPercent: number
+  /** 整机 CPU 占用（百分比，0–100，按两次采样间隔计算） */
+  systemCpuPercent: number
+  /** 整机已用内存 / 总内存（MB） */
+  systemMemoryUsedMb: number
+  systemMemoryTotalMb: number
 }
 
 /* ------------------------------------------------------------------ */

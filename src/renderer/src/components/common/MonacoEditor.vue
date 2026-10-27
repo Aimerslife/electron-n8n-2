@@ -204,49 +204,14 @@ defineExpose({ insertAt })
 </script>
 
 <template>
-  <div class="monaco-wrap">
-    <div ref="container" class="monaco-host" />
-    <div v-if="!ready" class="monaco-loading">
-      <UiIcon name="spinner" class="spin" />
+  <div class="relative h-full w-full min-h-0 bg-surface">
+    <div ref="container" class="h-full w-full min-h-0" />
+    <div
+      v-if="!ready"
+      class="absolute inset-0 flex items-center justify-center gap-[8px] bg-surface text-[11px] text-3"
+    >
+      <UiIcon name="spinner" class="animate-spin" />
       <span>编辑器加载中…</span>
     </div>
   </div>
 </template>
-
-<style scoped>
-.monaco-wrap {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  background: var(--surface-panel);
-}
-
-.monaco-host {
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-}
-
-.monaco-loading {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  background: var(--surface-panel);
-  color: var(--text-tertiary);
-  font-size: 11px;
-}
-
-.spin {
-  animation: monaco-spin 0.9s linear infinite;
-}
-
-@keyframes monaco-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-</style>

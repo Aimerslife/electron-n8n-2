@@ -4,6 +4,9 @@
  * 都是自研版本需要自己写而且容易漏的部分。
  * Aura 规范：16px 圆角 + var(--shadow-float)（Aura 允许阴影的第二种场景：浮层）、
  * 标题 18px / 600、内容与底部 20px 内边距。
+ *
+ * PrimeVue 的圆角/阴影/内边距全由 design/primevue.ts 的预设承担；
+ * 这里只为「内容区正文色」补一条深层覆盖（Uno 的 [&_...] 变体，语义与 :deep 等价）。
  */
 import Dialog from 'primevue/dialog'
 
@@ -23,7 +26,7 @@ const emit = defineEmits<{ close: [] }>()
 
 <template>
   <Dialog
-    class="ui-dialog"
+    class="ui-dialog [&_.p-dialog-content]:text-[var(--text-body)]"
     :visible="open"
     :modal="true"
     :draggable="false"
@@ -32,7 +35,7 @@ const emit = defineEmits<{ close: [] }>()
     :style="{ width: `${width}px` }"
     @update:visible="(value: boolean) => !value && emit('close')"
   >
-    <p v-if="description" class="desc">{{ description }}</p>
+    <p v-if="description" class="m-0 mb-[12px] text-[12px] leading-[1.5] text-2">{{ description }}</p>
     <slot />
 
     <template v-if="$slots.footer" #footer>
@@ -40,16 +43,3 @@ const emit = defineEmits<{ close: [] }>()
     </template>
   </Dialog>
 </template>
-
-<style scoped>
-.desc {
-  margin: 0 0 12px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-secondary);
-}
-
-.ui-dialog :deep(.p-dialog-content) {
-  color: var(--text-body);
-}
-</style>

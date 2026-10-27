@@ -22,6 +22,7 @@ import AngleDoubleDown from '@primeicons/vue/angle-double-down'
 import AngleDoubleUp from '@primeicons/vue/angle-double-up'
 import ArrowDownRight from '@primeicons/vue/arrow-down-right'
 import ArrowLeft from '@primeicons/vue/arrow-left'
+import ArrowRight from '@primeicons/vue/arrow-right'
 import ArrowRightArrowLeft from '@primeicons/vue/arrow-right-arrow-left'
 import Ban from '@primeicons/vue/ban'
 import Bolt from '@primeicons/vue/bolt'
@@ -128,6 +129,7 @@ export const ICONS = {
 
   /* ---- 方向与折叠 ---- */
   'arrow-left': ArrowLeft,
+  'arrow-right': ArrowRight,
   'arrow-down-right': ArrowDownRight,
   'angle-double-down': AngleDoubleDown,
   'angle-double-up': AngleDoubleUp,

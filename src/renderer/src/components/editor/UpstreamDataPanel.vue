@@ -13,6 +13,7 @@ import { EXPR_MIME, SCRIPT_EXPR_MIME, flattenFields, type UpstreamField } from '
 import JsonTree from '@/components/common/JsonTree.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiIcon from '@/ui/UiIcon.vue'
+import UiButton from '@/ui/UiButton.vue'
 
 const props = defineProps<{
   projectId: string
@@ -58,14 +59,20 @@ async function load(): Promise<void> {
       return
     }
 
-    // 上游名字取被引用工作流名（面板独立于项目 store，这里自己拉详情）
+    // 上游名字取被引用工作流 / 子项目名（面板独立于项目 store，这里自己拉详情）
     const names = await Promise.all(
-      nodes.map((node) =>
-        api.workflow
-          .get(node.workflowId)
+      nodes.map(async (node) => {
+        if (node.kind === 'project') {
+          const nested = node.projectId
+            ? await api.project.get(node.projectId).catch(() => null)
+            : null
+          return nested?.name ?? '已删除的项目'
+        }
+        return api.workflow
+          .get(node.workflowId ?? '')
           .then((workflow: Workflow | null) => workflow?.name ?? '已删除的工作流')
           .catch(() => '已删除的工作流')
-      )
+      })
     )
 
     let outputs: Record<string, unknown> = {}
@@ -124,15 +131,17 @@ watch(
 </script>
 
 <template>
-  <aside class="upstream">
-    <header class="head hairline-b">
+  <aside class="flex flex-none flex-col min-h-0 border-l border-hairline surface-panel">
+    <header class="flex h-[32px] flex-none items-center gap-[6px] border-b border-hairline px-[10px] text-[11.5px] font-600 text-2">
       <UiIcon name="arrow-right-arrow-left" />
       <span>上游数据</span>
-      <span v-if="loading" class="loading-tag mono">加载中…</span>
+      <span v-if="loading" class="ml-auto font-[var(--font-mono)] text-[10px] font-400 text-3">加载中…</span>
     </header>
 
-    <div class="body scroll-area">
-      <p class="hint">把字段拖到左侧输入框，插入 <code class="mono" v-pre>{{input.x}}</code> 引用；脚本里拖入为 <code class="mono">input.x</code>。</p>
+    <div class="flex-1 min-h-0 p-[10px] scroll-area">
+      <p class="mb-[10px] text-[10.5px] leading-[1.55] text-3">
+        把字段拖到左侧输入框，插入 <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{input.x}}</code> 引用；脚本里拖入为 <code class="font-[var(--font-mono)] text-[10px] text-2">input.x</code>。
+      </p>
 
       <template v-if="!loading && noUpstream">
         <UiEmpty
@@ -147,10 +156,14 @@ watch(
         <UiEmpty compact icon="box" title="还没有运行数据" description="在项目画布上测试运行一次，上游输出会显示在这里。" />
       </template>
 
-      <section v-for="node in upstreams" :key="node.nodeKey" class="block">
-        <div class="node-head">
-          <span class="node-name" :title="node.name">{{ node.name }}</span>
-          <span class="node-state" :class="node.hasRun ? 'ok' : 'none'">
+      <section
+        v-for="node in upstreams"
+        :key="node.nodeKey"
+        class="mt-[14px] border-t pt-[12px] first:mt-0 first:border-t-0 first:pt-0 [border-color:var(--border-subtle)]"
+      >
+        <div class="mb-[6px] flex items-center justify-between gap-[8px]">
+          <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] font-600 text-1" :title="node.name">{{ node.name }}</span>
+          <span class="flex-none text-[9.5px]" :class="node.hasRun ? 'text-[var(--state-success)]' : 'text-3'">
             {{ node.hasRun ? '最近测试运行' : '无运行数据' }}
           </span>
         </div>
@@ -159,193 +172,28 @@ watch(
           <div
             v-for="field in fieldsOf.get(node.nodeKey)"
             :key="field.path"
-            class="field"
+            class="flex cursor-grab select-none items-center gap-[6px] rounded-[var(--r-chip)] px-[6px] py-[4px] text-[10.5px] hover:bg-subtle active:cursor-grabbing"
             draggable="true"
             :title="`拖到输入框引用 ${field.path}`"
             @dragstart="onDragStart($event, field.path)"
           >
-            <span class="path mono">{{ field.path }}</span>
-            <span class="type">{{ field.typeLabel }}</span>
-            <span class="preview" :title="field.preview">{{ field.preview }}</span>
+            <span class="max-w-[55%] flex-none overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-1">{{ field.path }}</span>
+            <span class="flex-none text-[9px] text-3">{{ field.typeLabel }}</span>
+            <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-right text-[9.5px] text-3" :title="field.preview">{{ field.preview }}</span>
           </div>
 
-          <button class="raw-toggle" @click="toggleRaw(node.nodeKey)">
+          <UiButton variant="ghost" size="x-sm" class="mt-[6px] self-start" @click="toggleRaw(node.nodeKey)">
             {{ showRaw[node.nodeKey] ? '收起完整数据' : '查看完整数据' }}
-          </button>
-          <div v-if="showRaw[node.nodeKey]" class="json-box">
+          </UiButton>
+          <div v-if="showRaw[node.nodeKey]" class="mt-[6px] max-h-[280px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[10px] py-[8px]">
             <JsonTree :data="node.output" :expand-depth="2" />
           </div>
         </template>
 
-        <p v-else class="empty-run">上游节点尚未成功运行，先在项目画布上跑一次。</p>
+        <p v-else class="m-0 rounded-[var(--r-card)] border border-dashed border-hairline px-[12px] py-[10px] text-[11px] text-3">
+          上游节点尚未成功运行，先在项目画布上跑一次。
+        </p>
       </section>
     </div>
   </aside>
 </template>
-
-<style scoped>
-.upstream {
-  display: flex;
-  flex-direction: column;
-  flex: none;
-  min-height: 0;
-  border-left: 1px solid var(--border-default);
-  background: var(--surface-panel);
-}
-
-.head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  height: 32px;
-  padding: 0 10px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.loading-tag {
-  margin-left: auto;
-  font-weight: 400;
-  font-size: 10px;
-  color: var(--text-tertiary);
-}
-
-.body {
-  flex: 1;
-  min-height: 0;
-  padding: 10px;
-}
-
-.hint {
-  margin: 0 0 10px;
-  font-size: 10.5px;
-  line-height: 1.55;
-  color: var(--text-tertiary);
-}
-
-.hint code {
-  font-size: 10px;
-  color: var(--text-secondary);
-}
-
-.block + .block {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.node-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
-.node-name {
-  min-width: 0;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.node-state {
-  flex: none;
-  font-size: 9.5px;
-  color: var(--text-tertiary);
-}
-
-.node-state.ok {
-  color: var(--state-success);
-}
-
-.field {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 6px;
-  border-radius: var(--r-chip);
-  font-size: 10.5px;
-  cursor: grab;
-  user-select: none;
-}
-
-.field:hover {
-  background: var(--surface-chip);
-}
-
-.field:active {
-  cursor: grabbing;
-}
-
-.grip {
-  flex: none;
-  font-size: 9px;
-  color: var(--text-tertiary);
-}
-
-.path {
-  flex: none;
-  max-width: 55%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-primary);
-}
-
-.type {
-  flex: none;
-  font-size: 9px;
-  color: var(--text-tertiary);
-}
-
-.preview {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: right;
-  color: var(--text-tertiary);
-  font-size: 9.5px;
-}
-
-.raw-toggle {
-  margin-top: 6px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  font-family: inherit;
-  font-size: 10.5px;
-  color: var(--text-tertiary);
-  cursor: pointer;
-}
-
-.raw-toggle:hover {
-  color: var(--text-primary);
-}
-
-.json-box {
-  max-height: 280px;
-  margin-top: 6px;
-  padding: 8px 10px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-sunken);
-  overflow: auto;
-}
-
-.empty-run {
-  margin: 0;
-  padding: 10px 12px;
-  border: 1px dashed var(--border-default);
-  border-radius: var(--r-card);
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-</style>

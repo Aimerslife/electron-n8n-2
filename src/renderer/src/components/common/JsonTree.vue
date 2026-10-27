@@ -4,8 +4,12 @@
  *
  * 颜色只用于「数据类型」，取自 Aura 允许的数据可视化五色（amber / green / teal / slate），
  * 不引入任何语义状态色：类型是数据属性，不是状态。
+ *
+ * 样式全部走 UnoCSS；类型色与「可拖拽光标」这类动态值写成静态类名表/计算产物，
+ * 避免 `t-${type}` 这种 UnoCSS 扫描不到的拼接。
  */
 import UiIcon from '@/ui/UiIcon.vue'
+import UiIconButton from '@/ui/UiIconButton.vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@/lib/api'
 import {
@@ -54,6 +58,14 @@ const type = computed<'object' | 'array' | 'string' | 'number' | 'boolean' | 'nu
 })
 
 const isBranch = computed(() => type.value === 'object' || type.value === 'array')
+
+/** 类型色 = Aura 数据可视化五色，与「状态色」严格分开 */
+const TYPE_CLASS: Record<string, string> = {
+  string: 'text-[var(--viz-teal)]',
+  number: 'text-[var(--viz-amber)]',
+  boolean: 'text-[var(--viz-green)]',
+  null: 'text-3'
+}
 
 const entries = computed<Array<[string, unknown]>>(() => {
   if (type.value === 'array') return (props.data as unknown[]).map((item, index) => [String(index), item])
@@ -108,6 +120,12 @@ const LONG_TEXT = 100
 
 const isLongText = computed(() => type.value === 'string' && (props.data as string).length > LONG_TEXT)
 
+/** 光标：分支与长文本是「点击展开」，其余叶子是「可拖拽」 */
+const rowCursor = computed(() => {
+  if (isBranch.value || isLongText.value) return 'cursor-pointer'
+  return props.draggableRows ? 'cursor-grab active:cursor-grabbing' : ''
+})
+
 const textOpen = ref(false)
 
 const caretName = computed(() =>
@@ -130,42 +148,51 @@ async function copyPrimitive(): Promise<void> {
 </script>
 
 <template>
-  <div class="jt-node" :class="{ leaf: !isBranch }">
+  <div class="font-[var(--font-mono)] text-[11px] leading-[1.7]">
     <div
-      class="jt-row"
-      :class="{ branch: isBranch, 'long-text': isLongText }"
+      class="group flex min-h-[20px] items-baseline gap-[4px] rounded-[var(--r-xs)] pl-[2px]"
+      :class="[(isBranch || isLongText) && 'hover:bg-subtle', rowCursor]"
       :draggable="draggableRows"
       @click="isBranch ? (open = !open) : isLongText && (textOpen = !textOpen)"
       @dragstart="onDragStart"
     >
-      <UiIcon v-if="isBranch || isLongText" class="jt-caret" :name="caretName" />
-      <span v-else class="jt-caret placeholder" />
+      <UiIcon v-if="isBranch || isLongText" class="w-[14px] flex-none text-[11px] text-3" :name="caretName" />
+      <span v-else class="inline-block w-[14px] flex-none" />
 
-      <span v-if="name !== undefined" class="jt-key" :class="{ index: isIndex }">{{ name }}</span>
-      <span v-if="name !== undefined" class="jt-colon">:</span>
+      <span
+        v-if="name !== undefined"
+        class="flex-none"
+        :class="isIndex ? 'min-w-[2.2ch] text-right tabular text-3' : 'text-2'"
+      >{{ name }}</span>
+      <span v-if="name !== undefined" class="mr-[2px] flex-none text-3">:</span>
 
       <template v-if="isBranch">
-        <span class="jt-preview">{{ preview }}</span>
+        <span class="text-3">{{ preview }}</span>
       </template>
       <template v-else>
         <span
-          class="jt-value"
-          :class="[`t-${type}`, { 'text-open': textOpen }]"
+          class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap select-text"
+          :class="[
+            TYPE_CLASS[type],
+            textOpen && 'flex-[1_1_auto] overflow-visible text-clip whitespace-pre-wrap break-all'
+          ]"
           :title="isLongText ? (textOpen ? t('jsonTree.collapse') : t('jsonTree.expand')) : primitive"
         >{{ primitive }}</span>
       </template>
 
-      <button
+      <UiIconButton
         v-if="isLongText"
-        class="jt-copy"
+        :icon="copied ? 'check' : 'copy'"
+        size="xs"
+        variant="ghost"
+        :icon-size="11"
+        class="ml-[2px] opacity-0 transition-opacity duration-[var(--t-fast)] group-hover:opacity-100 focus-visible:opacity-100"
         :title="copied ? t('jsonTree.copied') : t('jsonTree.copy')"
         @click.stop="copyPrimitive"
-      >
-        <UiIcon :name="copied ? 'check' : 'copy'" />
-      </button>
+      />
     </div>
 
-    <div v-if="isBranch && open" class="jt-children">
+    <div v-if="isBranch && open" class="ml-[7px] border-l border-hairline pl-[9px]">
       <JsonTree
         v-for="(row, index) in rows"
         :key="row.key"
@@ -178,159 +205,7 @@ async function copyPrimitive(): Promise<void> {
         :expand-depth="expandDepth"
         :is-last="index === count - 1"
       />
-      <div v-if="!count" class="jt-empty">{{ type === 'array' ? t('jsonTree.emptyArray') : t('jsonTree.emptyObject') }}</div>
+      <div v-if="!count" class="text-[11px] text-3">{{ type === 'array' ? t('jsonTree.emptyArray') : t('jsonTree.emptyObject') }}</div>
     </div>
   </div>
 </template>
-
-<style scoped>
-.jt-node {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.7;
-}
-
-.jt-row {
-  display: flex;
-  align-items: baseline;
-  gap: 4px;
-  min-height: 20px;
-  padding-left: 2px;
-  border-radius: var(--r-xs);
-}
-
-/* 整行可拖：拖到输出映射面板即生成该节点的 JSONPath（分支行的 pointer 在后面覆盖） */
-.jt-row[draggable='true'] {
-  cursor: grab;
-}
-
-.jt-row[draggable='true']:active {
-  cursor: grabbing;
-}
-
-.jt-row.branch {
-  cursor: pointer;
-}
-
-.jt-row.branch:hover {
-  background: var(--surface-chip);
-}
-
-.jt-row.long-text {
-  cursor: pointer;
-}
-
-.jt-row.long-text:hover {
-  background: var(--surface-chip);
-}
-
-.jt-caret {
-  flex: none;
-  width: 14px;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.jt-caret.placeholder {
-  display: inline-block;
-}
-
-.jt-key {
-  flex: none;
-  color: var(--text-secondary);
-}
-
-/**
- * 数组下标：与对象字段名同样占用「name:」位置，但要能一眼区分。
- *  - 色阶降到 tertiary（字段名是 secondary）；
- *  - tabular-nums + 右侧对齐，0–25 与 0–100 都能对齐成一条竖线，便于逐项核对。
- */
-.jt-key.index {
-  min-width: 2.2ch;
-  color: var(--text-tertiary);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
-.jt-colon {
-  flex: none;
-  color: var(--text-tertiary);
-  margin-right: 2px;
-}
-
-.jt-preview {
-  color: var(--text-tertiary);
-}
-
-/* 类型色 = Aura 数据可视化五色，与「状态色」严格分开 */
-.jt-value {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  user-select: text;
-}
-
-/* 长文本展开态：多行完整显示，可选中复制 */
-.jt-value.text-open {
-  flex: 1 1 auto;
-  overflow: visible;
-  text-overflow: clip;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.jt-copy {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 3px;
-  margin-left: 2px;
-  border: none;
-  border-radius: var(--r-xs);
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: 11px;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
-}
-
-.jt-row:hover .jt-copy,
-.jt-copy:focus-visible {
-  opacity: 1;
-}
-
-.jt-copy:hover {
-  background: var(--surface-chip);
-  color: var(--text-secondary);
-}
-
-.jt-value.t-string {
-  color: var(--viz-teal);
-}
-
-.jt-value.t-number {
-  color: var(--viz-amber);
-}
-
-.jt-value.t-boolean {
-  color: var(--viz-green);
-}
-
-.jt-value.t-null {
-  color: var(--text-tertiary);
-}
-
-/* 子层用 1px 竖线做引导：结构靠 hairline，不靠缩进阴影 */
-.jt-children {
-  margin-left: 7px;
-  padding-left: 9px;
-  border-left: 1px solid var(--border-default);
-}
-
-.jt-empty {
-  color: var(--text-tertiary);
-  font-size: 11px;
-}
-</style>

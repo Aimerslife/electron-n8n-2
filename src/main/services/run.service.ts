@@ -6,6 +6,7 @@ import { BrowserWindow } from 'electron'
 import type {
   NodeStatus,
   ProjectResourceQuota,
+  ProjectRetryPolicy,
   RunEvent,
   RunInstance,
   RunInstanceMetric,
@@ -64,6 +65,8 @@ interface ActiveRun {
   peakMemoryMb: number
   metric: RunInstanceMetric
   quota: ProjectResourceQuota | null
+  /** 项目级默认重试（M6）；单工作流运行没有 */
+  retryPolicy: ProjectRetryPolicy | null
   cronExpr: string | null
   /** 当前生效的环境变量（单工作流运行时来自其 environment） */
   env: Record<string, string>
@@ -179,6 +182,7 @@ export const runService = {
       peakMemoryMb: 0,
       metric: { cpu: 0, memoryMb: 0, browserCount: 0 },
       quota: plan.quota,
+      retryPolicy: plan.retryPolicy,
       cronExpr: plan.cronExpr,
       env: plan.env,
       overQuota: false,
@@ -356,6 +360,7 @@ interface RunPlan {
   projectName: string
   graph: WorkflowGraph
   quota: ProjectResourceQuota | null
+  retryPolicy: ProjectRetryPolicy | null
   cronExpr: string | null
   env: Record<string, string>
 }
@@ -388,6 +393,7 @@ function resolveRunPlan(payload: StartRunPayload, isTest: boolean): RunPlan {
       projectName: project.name,
       graph: composeProjectGraph(project, isTest ? 'draft' : 'snapshot'),
       quota: project.resource,
+      retryPolicy: project.retryPolicy,
       cronExpr: project.cronExpr,
       // 编排运行时每个被引用工作流各有自己的环境，由 flow.workflow 执行器注入
       env: {}
@@ -403,6 +409,7 @@ function resolveRunPlan(payload: StartRunPayload, isTest: boolean): RunPlan {
     projectName: workflow.name,
     graph: workflow.draft,
     quota: null,
+    retryPolicy: null,
     cronExpr: null,
     env: activeEnvVars(workflow.environment)
   }
@@ -480,6 +487,8 @@ async function execute(
         run.quota?.maxPages ?? settings.maxPagesPerProject,
         settings.maxPagesPerProject
       ),
+      // 项目级失败重试（M6）：节点自身没配 retry 时套用；内层工作流由执行器继续转发
+      defaultRetry: run.retryPolicy ?? undefined,
       env: run.env,
       concurrency: 1,
       initialInput,

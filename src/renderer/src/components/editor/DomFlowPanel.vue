@@ -29,7 +29,6 @@ import DomTreeEdge from './DomTreeEdge.vue'
 import UiInput from '@/ui/UiInput.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import UiButton from '@/ui/UiButton.vue'
-import UiIcon from '@/ui/UiIcon.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import { useI18n } from 'vue-i18n'
 
@@ -372,8 +371,8 @@ function act(kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'): void {
 </script>
 
 <template>
-  <div class="dom-flow">
-    <header class="head">
+  <div class="flex h-full min-h-0 flex-col">
+    <header class="flex flex-none items-center gap-[6px] p-[8px]">
       <UiInput
         v-model="filter"
         size="sm"
@@ -391,31 +390,31 @@ function act(kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'): void {
       />
     </header>
 
-    <div class="meta hairline-b">
+    <div class="flex h-[26px] flex-none items-center gap-[8px] border-b border-hairline px-[8px] text-[11px] text-3">
       <span class="mono">{{ t('editor.dom.elementCount', { count: tree.nodeCount }) }}</span>
       <span class="mono">{{ t('editor.dom.visibleCount', { count: visibleNodes.length }) }}</span>
-      <span v-if="truncated" class="state-warning">{{ t('editor.dom.truncated') }}</span>
-      <span v-if="clipped" class="state-warning">
+      <span v-if="truncated" class="text-[var(--state-warning)]">{{ t('editor.dom.truncated') }}</span>
+      <span v-if="clipped" class="text-[var(--state-warning)]">
         {{ t('editor.dom.clipped', { count: MAX_VISIBLE }) }}
       </span>
-      <span v-if="stale" class="state-warning">{{ t('editor.dom.stale') }}</span>
-      <span class="spacer" />
-      <button
-        class="layout-toggle"
-        :class="{ on: inspector.layoutMode === 'layered' }"
+      <span v-if="stale" class="text-[var(--state-warning)]">{{ t('editor.dom.stale') }}</span>
+      <span class="flex-1" />
+      <UiIconButton
+        icon="sitemap"
+        size="xs"
+        variant="ghost"
+        :active="inspector.layoutMode === 'layered'"
         :title="t('editor.dom.layoutLayered')"
         @click="inspector.layoutMode = 'layered'"
-      >
-        <UiIcon name="sitemap" />
-      </button>
-      <button
-        class="layout-toggle"
-        :class="{ on: inspector.layoutMode === 'compact' }"
+      />
+      <UiIconButton
+        icon="align-left"
+        size="xs"
+        variant="ghost"
+        :active="inspector.layoutMode === 'compact'"
         :title="t('editor.dom.layoutCompact')"
         @click="inspector.layoutMode = 'compact'"
-      >
-        <UiIcon name="align-left" />
-      </button>
+      />
       <UiIconButton
         icon="search-minus"
         size="sm"
@@ -436,9 +435,9 @@ function act(kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'): void {
       />
     </div>
 
-    <div v-if="notFound" class="notice hairline-b">{{ t('editor.dom.notFound') }}</div>
+    <div v-if="notFound" class="flex-none border-b border-hairline bg-surface px-[10px] py-[4px] text-[11px] text-[var(--state-warning)]">{{ t('editor.dom.notFound') }}</div>
 
-    <div class="canvas dot-grid">
+    <div class="dot-grid relative flex-1 min-h-0 bg-[var(--surface-sunken)]">
       <VueFlow
         v-if="flowNodes.length"
         :nodes="flowNodes"
@@ -471,11 +470,11 @@ function act(kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'): void {
     </div>
 
     <!-- 选中元素 → 动作条（与列表版行为一致） -->
-    <footer v-if="selectedNode" class="action-bar hairline-t">
-      <div class="picked-line">
-        <span class="mono ellipsis" :title="selectedNode.cssPath">{{ describe(selectedNode) }}</span>
+    <footer v-if="selectedNode" class="flex-none border-t border-hairline bg-surface p-[8px]">
+      <div class="mb-[6px] flex items-center gap-[6px] text-[11px] text-2">
+        <span class="mono min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" :title="selectedNode.cssPath">{{ describe(selectedNode) }}</span>
       </div>
-      <div class="acts">
+      <div class="flex flex-wrap gap-[4px]">
         <UiButton size="sm" variant="primary" icon="bullseye" @click="act('click')">
           {{ t('editor.browser.actions.click') }}
         </UiButton>
@@ -492,118 +491,7 @@ function act(kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'): void {
           {{ t('editor.browser.actions.wait') }}
         </UiButton>
       </div>
-      <span class="path mono ellipsis" :title="selectedNode.cssPath">{{ selectedNode.cssPath }}</span>
+      <span class="mt-[5px] block overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[10.5px] text-3" :title="selectedNode.cssPath">{{ selectedNode.cssPath }}</span>
     </footer>
   </div>
 </template>
-
-<style scoped>
-.dom-flow {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  height: 100%;
-}
-
-.head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  padding: 8px;
-}
-
-.meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  height: 26px;
-  padding: 0 8px;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.spacer {
-  flex: 1;
-}
-
-.state-warning {
-  color: var(--state-warning);
-}
-
-.layout-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: var(--r-btn);
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.layout-toggle:hover {
-  background: var(--surface-chip);
-  color: var(--text-secondary);
-}
-
-.layout-toggle.on {
-  background: var(--surface-selected);
-  color: var(--text-primary);
-}
-
-.notice {
-  flex: none;
-  padding: 4px 10px;
-  font-size: 11px;
-  color: var(--state-warning);
-  background: var(--surface-panel);
-}
-
-.canvas {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  background-color: var(--surface-sunken);
-}
-
-.action-bar {
-  flex: none;
-  padding: 8px;
-  background: var(--surface-panel);
-}
-
-.picked-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.acts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.path {
-  display: block;
-  margin-top: 5px;
-  font-size: 10.5px;
-  color: var(--text-tertiary);
-}
-
-.ellipsis {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-</style>

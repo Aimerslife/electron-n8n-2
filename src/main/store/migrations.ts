@@ -162,6 +162,50 @@ export const migrations: Migration[] = [
         CREATE INDEX idx_run_sample_run ON run_sample (run_id, ts);
       `)
     }
+  },
+  {
+    version: 7,
+    name: 'project-retry-and-rate-limit',
+    up(db) {
+      // M6：项目级失败重试策略（节点未单独配置时生效）与调度触发频率限制。
+      // retry_json 存 {count, intervalMs}，由 ProjectRetryPolicy 兜底解析。
+      db.exec(`
+        ALTER TABLE project ADD COLUMN retry_json TEXT;
+        ALTER TABLE project ADD COLUMN min_interval_ms INTEGER NOT NULL DEFAULT 0;
+      `)
+    }
+  },
+  {
+    version: 8,
+    name: 'http-response-cache',
+    up(db) {
+      // 请求流响应缓存：output_json 存整个节点输出（status/body/headers/cookies/raw + 映射），
+      // 命中且未过期时直接返回，不再发请求。expires_at 用毫秒时间戳，便于按时间批量清理。
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS http_cache (
+          key         TEXT PRIMARY KEY,
+          method      TEXT NOT NULL,
+          url         TEXT NOT NULL,
+          status      INTEGER NOT NULL DEFAULT 0,
+          output_json TEXT NOT NULL,
+          created_at  TEXT NOT NULL,
+          expires_at  INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_http_cache_expires ON http_cache(expires_at);
+      `)
+    }
+  },
+  {
+    version: 9,
+    name: 'workflow-folder',
+    up(db) {
+      // M3「所属目录」：工作流可归到一个自由文本目录下（NULL = 未分类）。
+      // 刻意不做独立的 folder 表：目录只是分组标签，重命名应当是「批量改文本」而不是主键迁移。
+      db.exec(`
+        ALTER TABLE workflow ADD COLUMN folder TEXT;
+        CREATE INDEX IF NOT EXISTS idx_workflow_folder ON workflow(folder);
+      `)
+    }
   }
 ]
 

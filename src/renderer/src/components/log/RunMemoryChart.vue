@@ -47,17 +47,17 @@ const shape = computed(() => {
 </script>
 
 <template>
-  <section class="chart-block">
-    <div class="chart-head">
+  <section class="mt-[16px]">
+    <div class="flex items-baseline justify-between gap-[8px]">
       <h4 class="block-title">{{ t('logs.chart.title') }}</h4>
-      <span v-if="shape" class="mono peak">
+      <span v-if="shape" class="font-[var(--font-mono)] text-[11px] text-2">
         {{ t('logs.chart.peak', { value: formatMemory(peak ?? shape.max) }) }}
       </span>
     </div>
 
     <template v-if="shape">
       <svg
-        class="chart"
+        class="mt-[6px] h-[72px] w-full border rounded-[8px] bg-[var(--surface-sunken)] [border-color:var(--border-subtle)]"
         :viewBox="`0 0 ${CHART_W} ${CHART_H}`"
         preserveAspectRatio="none"
         role="img"
@@ -76,12 +76,15 @@ const shape = computed(() => {
           :x2="CHART_W"
           :y1="CHART_H * ratio"
           :y2="CHART_H * ratio"
-          class="grid"
+          class="[stroke:var(--border-subtle)] [stroke-width:0.3] [vector-effect:non-scaling-stroke]"
         />
         <path :d="shape.area" fill="url(#mem-fill)" />
-        <polyline :points="shape.line" class="line" />
+        <polyline
+          :points="shape.line"
+          class="[fill:none] [stroke:var(--accent)] [stroke-width:1.4] [stroke-linejoin:round] [stroke-linecap:round] [vector-effect:non-scaling-stroke]"
+        />
       </svg>
-      <div class="chart-foot">
+      <div class="mt-[4px] flex justify-between gap-[8px] text-[11px] text-3">
         <span class="mono">
           {{ t('logs.chart.start', { value: formatMemory(shape.first) }) }}
         </span>
@@ -89,63 +92,6 @@ const shape = computed(() => {
         <span class="mono">{{ t('logs.chart.end', { value: formatMemory(shape.last) }) }}</span>
       </div>
     </template>
-    <p v-else class="chart-empty">{{ t('logs.chart.empty') }}</p>
+    <p v-else class="mt-[8px] text-[11px] text-3">{{ t('logs.chart.empty') }}</p>
   </section>
 </template>
-
-<style scoped>
-.chart-block {
-  margin-top: 16px;
-}
-
-.chart-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.peak {
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.chart {
-  width: 100%;
-  height: 72px;
-  margin-top: 6px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: var(--surface-sunken);
-}
-
-.grid {
-  stroke: var(--border-subtle);
-  stroke-width: 0.3;
-  vector-effect: non-scaling-stroke;
-}
-
-.line {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 1.4;
-  stroke-linejoin: round;
-  stroke-linecap: round;
-  vector-effect: non-scaling-stroke;
-}
-
-.chart-foot {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.chart-empty {
-  margin: 8px 0 0;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-</style>

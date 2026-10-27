@@ -85,6 +85,7 @@ export const api = {
   app: {
     info: () => invoke(CH.app.info),
     stats: () => invoke(CH.app.stats),
+    checkUpdate: () => invoke(CH.app.checkUpdate),
     openExternal: (url: string) => invoke(CH.app.openExternal, { url }),
     pickDirectory: (payload?: { title?: string; defaultPath?: string }) =>
       invoke(CH.app.pickDirectory, payload ?? {}),

@@ -17,7 +17,7 @@ import {
   type Edge,
   type Node
 } from '@vue-flow/core'
-import type { NodeStatus } from '@shared/types'
+import type { NodeStatus, ProjectCanvasNode } from '@shared/types'
 import { checkConnection } from '@shared/port'
 import { useProjectStore, type ProjectNodeState } from '@/stores/project'
 import UiIcon from '@/ui/UiIcon.vue'
@@ -64,7 +64,7 @@ function syncFlow(): void {
     type: 'prj',
     position: { x: node.position.x, y: node.position.y },
     data: {
-      state: props.states[node.nodeKey] ?? fallbackState(node.nodeKey, node.workflowId),
+      state: props.states[node.nodeKey] ?? fallbackState(node),
       index,
       status: props.statuses[node.nodeKey] ?? 'pending',
       error: props.errors[node.nodeKey] ?? null,
@@ -85,11 +85,13 @@ function syncFlow(): void {
   }))
 }
 
-/** 工作流详情还没加载完时的占位，避免节点卡整块空掉 */
-function fallbackState(nodeKey: string, workflowId: string): ProjectNodeState {
+/** 工作流 / 子项目详情还没加载完时的占位，避免节点卡整块空掉 */
+function fallbackState(node: ProjectCanvasNode): ProjectNodeState {
   return {
-    nodeKey,
-    workflowId,
+    nodeKey: node.nodeKey,
+    kind: node.kind,
+    workflowId: node.workflowId,
+    projectId: node.projectId,
     versionId: null,
     workflow: null,
     name: '加载中…',
@@ -239,10 +241,20 @@ function onDragOver(event: DragEvent): void {
 
 function onDrop(event: DragEvent): void {
   event.preventDefault()
+  const point = screenToFlowCoordinate({ x: event.clientX, y: event.clientY })
+  const position = { x: Math.round(point.x), y: Math.round(point.y) }
+
+  // 画布接受两种料：工作流、子项目（M6 P1）。同一落点只处理第一个命中的类型。
+  const projectId = event.dataTransfer?.getData('application/flowpilot-project')
+  if (projectId) {
+    const nodeKey = store.addProjectNode(projectId, position)
+    if (nodeKey) emit('select', nodeKey)
+    return
+  }
+
   const workflowId = event.dataTransfer?.getData('application/flowpilot-workflow')
   if (!workflowId) return
-  const point = screenToFlowCoordinate({ x: event.clientX, y: event.clientY })
-  const nodeKey = store.addNode(workflowId, { x: Math.round(point.x), y: Math.round(point.y) })
+  const nodeKey = store.addNode(workflowId, position)
   if (nodeKey) emit('select', nodeKey)
 }
 
@@ -289,29 +301,32 @@ function autoLayout(): void {
 
 <template>
   <section
-    class="canvas-wrap"
+    class="flex flex-1 min-w-0 min-h-0 flex-col bg-[var(--surface-sunken)]"
     @pointerdown.capture="trackCanvasPointer"
     @dragover="onDragOver"
     @drop="onDrop"
   >
-    <header class="bar hairline-b">
+    <header class="flex h-[34px] flex-none items-center gap-[10px] border-b border-hairline bg-surface px-[10px]">
       <span class="section-label">编排画布</span>
-      <span class="mono count">
+      <span class="font-[var(--font-mono)] text-[10.5px] text-3">
         {{ store.canvas.nodes.length }} 节点 · {{ store.canvas.edges.length }} 连线
       </span>
-      <span class="spacer" />
-      <span v-if="rejection" class="reject">
+      <span class="flex-1" />
+      <span
+        v-if="rejection"
+        class="inline-flex max-w-[460px] items-center gap-[5px] overflow-hidden text-ellipsis whitespace-nowrap rounded-full bg-[var(--state-warning-tint)] px-[8px] py-[2px] text-[11px] text-[var(--state-warning-text)]"
+      >
         <UiIcon name="exclamation-triangle" />
         {{ rejection }}
       </span>
-      <span v-else-if="!store.canvas.nodes.length" class="hint">从左侧拖入工作流开始编排</span>
+      <span v-else-if="!store.canvas.nodes.length" class="text-[11px] text-3">从左侧拖入工作流开始编排</span>
       <UiIconButton icon="list" size="sm" title="按拓扑自动排列" @click="autoLayout" />
       <UiIconButton icon="search-minus" size="sm" title="缩小" @click="zoomOut()" />
       <UiIconButton icon="search-plus" size="sm" title="放大" @click="zoomIn()" />
       <UiIconButton icon="expand" size="sm" title="适配视图" @click="fitView({ padding: 0.2 })" />
     </header>
 
-    <div class="canvas dot-grid">
+    <div class="dot-grid relative flex-1 min-h-0 bg-[var(--surface-sunken)] [&_.vue-flow__edge-labels]:z-[1]">
       <VueFlow
         v-if="store.canvas.nodes.length"
         :nodes="flowNodes"
@@ -343,70 +358,3 @@ function autoLayout(): void {
     </div>
   </section>
 </template>
-
-<style scoped>
-.canvas-wrap {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  background: var(--surface-sunken);
-}
-
-.bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-  height: 34px;
-  padding: 0 10px;
-  background: var(--surface-panel);
-}
-
-.spacer {
-  flex: 1;
-}
-
-.count {
-  font-size: 10.5px;
-  color: var(--text-tertiary);
-}
-
-.hint {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-/* 连线被拒的实时原因：警告对色，贴在工具条右侧不遮挡画布 */
-.reject {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 460px;
-  padding: 2px 8px;
-  border-radius: var(--r-pill);
-  background: var(--state-warning-tint);
-  color: var(--state-warning-text);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.canvas {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  background-color: var(--surface-sunken);
-}
-
-/**
- * Vue Flow 默认把「边标签层」按 DOM 顺序排在节点层之下，于是当一条连线从节点卡下方穿过时，
- * 线中点的「拆卸」按钮会被节点挡住、点不到（实测踩过）。
- * 抬到节点之上即可：按钮是控件，任何情况下都必须可点；容器本身仍是 pointer-events: none。
- */
-.canvas :deep(.vue-flow__edge-labels) {
-  z-index: 1;
-}
-</style>

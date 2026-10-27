@@ -11,7 +11,7 @@
  * 本组件刻意不留 <style>：同一处视觉只有一套写法，改间距不必在两处之间对齐。
  */
 import { computed, ref } from 'vue'
-import type { WorkflowSummary, WorkflowType } from '@shared/types'
+import type { Project, WorkflowSummary, WorkflowType } from '@shared/types'
 import UiButton from '@/ui/UiButton.vue'
 import UiInput from '@/ui/UiInput.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
@@ -19,11 +19,20 @@ import UiIcon from '@/ui/UiIcon.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import type { IconName } from '@/ui/icons'
 
-const props = defineProps<{ workflows: WorkflowSummary[] }>()
+const props = defineProps<{ workflows: WorkflowSummary[]; projects: Project[]; currentProjectId?: string }>()
 const emit = defineEmits<{
   add: [workflowId: string]
+  addProject: [projectId: string]
   create: []
 }>()
+
+/** 可嵌套的子项目：排除自己（自嵌套由主进程校验再兜一层） */
+const nestedProjects = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  return props.projects
+    .filter((item) => item.id !== props.currentProjectId)
+    .filter((item) => !kw || item.name.toLowerCase().includes(kw))
+})
 
 const keyword = ref('')
 
@@ -55,6 +64,18 @@ function onDragStart(event: DragEvent, id: string): void {
   event.dataTransfer.setData('application/flowpilot-workflow', id)
   event.dataTransfer.effectAllowed = 'copy'
 }
+
+function onProjectDragStart(event: DragEvent, id: string): void {
+  if (!event.dataTransfer) return
+  event.dataTransfer.setData('application/flowpilot-project', id)
+  event.dataTransfer.effectAllowed = 'copy'
+}
+
+const PROJECT_STATUS_LABEL: Record<string, string> = {
+  draft: '草稿',
+  tested: '测试通过',
+  published: '已发布'
+}
 </script>
 
 <template>
@@ -71,7 +92,28 @@ function onDragStart(event: DragEvent, id: string): void {
 
     <!-- 分组之间用留白 + 顶部 hairline 双重分隔：类型标签很轻，只靠留白会连成一片 -->
     <div class="flex-1 min-h-0 py-[10px] px-[8px] scroll-area">
-      <template v-if="groups.length">
+      <template v-if="groups.length || nestedProjects.length">
+        <!-- 子项目（M6 P1）：固定在最上方，与「工作流」在语义上分开 -->
+        <div v-if="nestedProjects.length"
+          class="mt-[16px] pt-[12px] border-t border-hairline first:mt-0 first:pt-0 first:border-t-0">
+          <div class="flex items-center gap-[6px] h-[22px] px-[4px] mb-[8px]">
+            <UiIcon name="sitemap" :size="12" class="shrink-0 text-3" />
+            <span class="flex-1 text-[11px] font-600 text-2">子项目</span>
+            <span class="font-[var(--font-mono)] text-[10px] text-3">{{ nestedProjects.length }}</span>
+          </div>
+          <div class="flex flex-col gap-[4px]">
+            <UiButton v-for="item in nestedProjects" :key="item.id"
+              variant="bare"
+              class="flex w-full cursor-grab items-center justify-between gap-[8px] border border-transparent rounded-[var(--r-field)] px-[8px] py-[6px] text-left transition-colors duration-[120ms] active:cursor-grabbing hover:border-hairline hover:bg-subtle"
+              :title="`拖到画布或点击加入为子项目：${item.name}`" draggable="true"
+              @dragstart="onProjectDragStart($event, item.id)" @click="emit('addProject', item.id)">
+              <span class="min-w-0 truncate text-[11px] text-1">{{ item.name }}</span>
+              <span class="flex-none font-[var(--font-mono)] text-[10px] text-3">
+                {{ PROJECT_STATUS_LABEL[item.status] ?? item.status }}
+              </span>
+            </UiButton>
+          </div>
+        </div>
         <div v-for="group in groups" :key="group.type"
           class="mt-[16px] pt-[12px] border-t border-hairline first:mt-0 first:pt-0 first:border-t-0">
           <div class="flex items-center gap-[6px] h-[22px] px-[4px] mb-[8px]">
@@ -81,18 +123,19 @@ function onDragStart(event: DragEvent, id: string): void {
           </div>
 
           <div class="flex flex-col gap-[4px]">
-            <button v-for="item in group.items" :key="item.id"
-              class="flex w-full items-center justify-between gap-[8px] px-[8px] py-[6px] border border-transparent rounded-[var(--r-field)] bg-transparent text-left [font-family:inherit] cursor-grab active:cursor-grabbing transition-colors duration-[120ms] hover:bg-subtle hover:border-hairline"
+            <UiButton v-for="item in group.items" :key="item.id"
+              variant="bare"
+              class="flex w-full cursor-grab items-center justify-between gap-[8px] border border-transparent rounded-[var(--r-field)] px-[8px] py-[6px] text-left transition-colors duration-[120ms] active:cursor-grabbing hover:border-hairline hover:bg-subtle"
               :title="`拖到画布或点击添加：${item.name}`" draggable="true" @dragstart="onDragStart($event, item.id)"
               @click="emit('add', item.id)">
               <span class="min-w-0 truncate text-[11px] text-1">{{ item.name }}</span>
               <span class="flex-none font-[var(--font-mono)] text-[10px] text-3">{{ item.nodeCount }} 步</span>
-            </button>
+            </UiButton>
           </div>
         </div>
       </template>
 
-      <UiEmpty v-else compact icon="search" :title="workflows.length ? '没有匹配的工作流' : '还没有可用的工作流'" :description="workflows.length
+      <UiEmpty v-else compact icon="search" :title="workflows.length || projects.length ? '没有匹配的条目' : '还没有可用的工作流'" :description="workflows.length || projects.length
           ? '换个关键词试试。'
           : '新增一条工作流（页面 / 请求 / 加工），创建后会自动加入画布。'
         ">

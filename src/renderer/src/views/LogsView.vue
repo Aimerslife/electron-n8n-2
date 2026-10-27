@@ -17,6 +17,10 @@ import UiLoading from '@/ui/UiLoading.vue'
 import UiInlineError from '@/ui/UiInlineError.vue'
 import UiDialog from '@/ui/UiDialog.vue'
 import UiSegmented from '@/ui/UiSegmented.vue'
+import Accordion from 'primevue/accordion'
+import AccordionPanel from 'primevue/accordionpanel'
+import AccordionHeader from 'primevue/accordionheader'
+import AccordionContent from 'primevue/accordioncontent'
 import RunMemoryChart from '@/components/log/RunMemoryChart.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import JsonTree from '@/components/common/JsonTree.vue'
@@ -286,9 +290,9 @@ async function confirmClear(): Promise<void> {
 </script>
 
 <template>
-  <div class="page">
+  <div class="flex flex-1 min-h-0 flex-col">
     <ContextBar :title="t('logs.title')">
-      <div class="filters">
+      <div class="flex items-center gap-[6px]">
         <UiChip
           v-for="item in STATUS_FILTERS"
           :key="item.value"
@@ -298,10 +302,10 @@ async function confirmClear(): Promise<void> {
         >
           {{ item.label }}
         </UiChip>
-        <span class="divider" />
+        <span class="mx-[4px] h-[16px] w-px bg-[var(--border-default)]" />
         <UiInput
           v-model="log.query.keyword as string"
-          class="filter-input"
+          class="w-[164px] [@media(max-width:1280px)]:w-auto [@media(max-width:1280px)]:min-w-[96px] [@media(max-width:1280px)]:flex-[0_1_140px]"
           size="sm"
           prefix-icon="search"
           :placeholder="t('logs.searchPlaceholder')"
@@ -309,21 +313,21 @@ async function confirmClear(): Promise<void> {
           @enter="log.refresh()"
         />
         <UiSelect
-          class="filter-select"
+          class="w-[152px] [@media(max-width:1280px)]:w-auto [@media(max-width:1280px)]:min-w-[96px] [@media(max-width:1280px)]:flex-[0_1_140px]"
           size="sm"
           :model-value="log.query.projectId ?? ''"
           :options="projectOptions"
           @update:model-value="log.setProject"
         />
         <UiSelect
-          class="filter-select trigger"
+          class="w-[132px] [@media(max-width:1280px)]:w-auto [@media(max-width:1280px)]:min-w-[96px] [@media(max-width:1280px)]:flex-[0_1_140px]"
           size="sm"
           :model-value="log.query.trigger ?? 'all'"
           :options="TRIGGER_OPTIONS"
           @update:model-value="log.setTrigger($event as TriggerType | 'all')"
         />
         <UiSelect
-          class="filter-select range"
+          class="w-[118px] [@media(max-width:1280px)]:w-auto [@media(max-width:1280px)]:min-w-[96px] [@media(max-width:1280px)]:flex-[0_1_140px]"
           size="sm"
           :model-value="log.range"
           :options="RANGE_OPTIONS"
@@ -357,52 +361,53 @@ async function confirmClear(): Promise<void> {
       </template>
     </ContextBar>
 
-    <div class="split">
+    <div class="flex flex-1 min-h-0">
       <!-- 列表 -->
-      <div class="list">
-        <div class="table-head">
+      <div class="flex flex-1 min-w-0 flex-col bg-surface">
+        <div class="grid grid-cols-[104px_minmax(0,1fr)_72px_148px_84px_96px_40px] items-center gap-[10px] h-[40px] border-b border-hairline px-[var(--pad-panel)] text-[11px] font-500 text-2">
           <span>{{ t('logs.table.status') }}</span>
           <span>{{ t('logs.table.name') }}</span>
           <span>{{ t('logs.table.trigger') }}</span>
-          <span class="right">{{ t('logs.table.started') }}</span>
-          <span class="right">{{ t('logs.table.duration') }}</span>
-          <span class="right">{{ t('logs.table.peakMemory') }}</span>
+          <span class="text-right">{{ t('logs.table.started') }}</span>
+          <span class="text-right">{{ t('logs.table.duration') }}</span>
+          <span class="text-right">{{ t('logs.table.peakMemory') }}</span>
           <span />
         </div>
 
-        <div ref="scrollEl" class="table-body scroll-area" @scroll.passive="onScroll">
+        <div ref="scrollEl" class="flex-1 min-h-0 scroll-area" @scroll.passive="onScroll">
           <!-- 只渲染可视窗口内的行：滚动容器高度由总条数撑开，行用 absolute + translateY 定位 -->
-          <div class="v-canvas" :style="{ height: `${canvasHeight}px` }">
-            <button
+          <div class="relative w-full" :style="{ height: `${canvasHeight}px` }">
+            <UiButton
               v-for="entry in visibleRows"
               :key="entry.record.id"
-              class="row v-row"
-              :class="{ active: entry.record.id === log.selectedId }"
+              variant="bare"
+              class="absolute left-0 top-0 grid w-full grid-cols-[104px_minmax(0,1fr)_72px_148px_84px_96px_40px] cursor-pointer items-center gap-[10px] h-[48px] border-b px-[var(--pad-panel)] text-left text-[12px] tabular text-body transition-colors duration-[var(--t-fast)] will-change-transform [border-bottom-color:var(--border-default)] hover:bg-[var(--surface-hover)] last:border-b-0"
+              :class="entry.record.id === log.selectedId && 'bg-[var(--surface-selected)]'"
               :style="{ transform: `translateY(${entry.top}px)` }"
               @click="log.open(entry.record.id)"
             >
-              <span class="cell">
+              <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
                 <UiBadge :tone="TONE[entry.record.status] ?? 'neutral'" size="sm">
                   <UiStatusDot :status="entry.record.status" :size="6" />
                   {{ STATUS_LABEL[entry.record.status] ?? entry.record.status }}
                 </UiBadge>
               </span>
-              <span class="cell stack">
+              <span class="flex min-w-0 flex-col gap-[2px] overflow-hidden text-ellipsis whitespace-nowrap">
                 <!-- 项目级运行没有 workflowName（它横跨多条工作流），退回项目名；
                      工作流被删后两者都为空，给一个明确说法而不是「—」 -->
-                <span class="strong">
+                <span class="text-[12px] text-1">
                   {{ entry.record.workflowName ?? entry.record.projectName ?? t('logs.table.sourceDeleted') }}
                 </span>
-                <span class="sub mono">
+                <span class="font-[var(--font-mono)] text-[11px] text-3">
                   {{ entry.record.projectName ?? t('logs.table.testRun')
                   }}{{ entry.record.isTest ? t('logs.table.testSuffix') : '' }}
                 </span>
               </span>
-              <span class="cell">{{ triggerLabel(entry.record.trigger) }}</span>
-              <span class="cell right mono">{{ formatTime(entry.record.startedAt) }}</span>
-              <span class="cell right mono">{{ formatDuration(entry.record.durationMs) }}</span>
-              <span class="cell right mono">{{ formatMemory(entry.record.peakMemoryMb) }}</span>
-              <span class="cell right ops">
+              <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{{ triggerLabel(entry.record.trigger) }}</span>
+              <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-right font-[var(--font-mono)]">{{ formatTime(entry.record.startedAt) }}</span>
+              <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-right font-[var(--font-mono)]">{{ formatDuration(entry.record.durationMs) }}</span>
+              <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-right font-[var(--font-mono)]">{{ formatMemory(entry.record.peakMemoryMb) }}</span>
+              <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-right">
                 <UiIconButton
                   icon="trash"
                   size="sm"
@@ -410,7 +415,7 @@ async function confirmClear(): Promise<void> {
                   @click.stop="removeOne(entry.record.id)"
                 />
               </span>
-            </button>
+            </UiButton>
           </div>
 
           <UiEmpty
@@ -423,22 +428,25 @@ async function confirmClear(): Promise<void> {
           <UiLoading v-if="log.loadingMore" compact :text="t('logs.loadingMore')" />
         </div>
 
-        <footer class="table-foot">
-          <span class="mono">
+        <footer class="flex h-[40px] items-center justify-between border-t border-hairline px-[var(--pad-panel)] text-[11px] text-2">
+          <span class="font-[var(--font-mono)]">
             {{ t('logs.footerLoaded', { total: log.total, loaded: log.items.length }) }}
           </span>
-          <span class="mono foot-hint">
+          <span class="font-[var(--font-mono)] text-[11px] text-3">
             {{ log.hasMore ? t('logs.footerMore') : t('logs.footerDone') }}
           </span>
         </footer>
       </div>
 
       <!-- 详情 -->
-      <aside class="detail" :class="{ empty: !log.detail }">
+      <aside
+        class="flex w-[460px] flex-none flex-col border-l border-hairline bg-surface [@media(max-width:1280px)]:w-[380px] [@media(max-width:1024px)]:w-[320px]"
+        :class="!log.detail && 'items-center justify-center'"
+      >
         <template v-if="log.detail">
-          <header class="detail-head">
-            <div class="detail-title">
-              <h3>
+          <header class="flex h-[44px] flex-none items-center justify-between gap-[8px] border-b border-hairline px-[12px]">
+            <div class="flex min-w-0 items-center gap-[8px]">
+              <h3 class="overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-700">
                 {{
                   log.detail.record.workflowName ??
                   log.detail.record.projectName ??
@@ -457,8 +465,8 @@ async function confirmClear(): Promise<void> {
             />
           </header>
 
-          <div class="detail-body scroll-area">
-            <dl class="facts">
+          <div class="flex-1 min-h-0 p-[14px] scroll-area">
+            <dl class="m-0 mb-[18px] grid grid-cols-2 gap-x-[14px] gap-y-[10px] [&>div]:min-w-0 [&_dd]:m-0 [&_dd]:mt-[3px] [&_dd]:overflow-hidden [&_dd]:text-ellipsis [&_dd]:text-[11px] [&_dd]:text-1 [&_dt]:text-[11px] [&_dt]:font-500 [&_dt]:text-3">
               <div>
                 <dt>{{ t('logs.detail.runId') }}</dt>
                 <dd><UiMono :text="log.detail.record.id" copyable /></dd>
@@ -469,19 +477,19 @@ async function confirmClear(): Promise<void> {
               </div>
               <div>
                 <dt>{{ t('logs.detail.started') }}</dt>
-                <dd class="mono">{{ formatTime(log.detail.record.startedAt) }}</dd>
+                <dd class="font-[var(--font-mono)]">{{ formatTime(log.detail.record.startedAt) }}</dd>
               </div>
               <div>
                 <dt>{{ t('logs.detail.ended') }}</dt>
-                <dd class="mono">{{ formatTime(log.detail.record.endedAt) }}</dd>
+                <dd class="font-[var(--font-mono)]">{{ formatTime(log.detail.record.endedAt) }}</dd>
               </div>
               <div>
                 <dt>{{ t('logs.detail.duration') }}</dt>
-                <dd class="mono">{{ formatDuration(log.detail.record.durationMs) }}</dd>
+                <dd class="font-[var(--font-mono)]">{{ formatDuration(log.detail.record.durationMs) }}</dd>
               </div>
               <div>
                 <dt>{{ t('logs.detail.peakMemory') }}</dt>
-                <dd class="mono">{{ formatMemory(log.detail.record.peakMemoryMb) }}</dd>
+                <dd class="font-[var(--font-mono)]">{{ formatMemory(log.detail.record.peakMemoryMb) }}</dd>
               </div>
             </dl>
 
@@ -490,8 +498,8 @@ async function confirmClear(): Promise<void> {
               :peak="log.detail.record.peakMemoryMb"
             />
 
-            <section v-if="log.detail.record.error" class="error-block">
-              <h4 class="block-title">{{ t('logs.detail.error') }}</h4>
+            <section v-if="log.detail.record.error" class="mb-[18px]">
+              <h4 class="mb-[8px] text-[11px] font-700 text-1">{{ t('logs.detail.error') }}</h4>
               <UiInlineError
                 icon="exclamation-circle"
                 :message="log.detail.record.error.message"
@@ -499,19 +507,24 @@ async function confirmClear(): Promise<void> {
               />
             </section>
 
-            <section v-if="screenshots.length || shotLoading" class="shot-block">
-              <h4 class="block-title">{{ t('logs.detail.screenshots') }}</h4>
-              <p class="hint">{{ t('logs.detail.screenshotsHint') }}</p>
-              <div v-for="shot in screenshots" :key="shot.path" class="shot">
+            <section v-if="screenshots.length || shotLoading" class="mb-[18px]">
+              <h4 class="mb-[8px] text-[11px] font-700 text-1">{{ t('logs.detail.screenshots') }}</h4>
+              <p class="m-0 mb-[8px] text-[11px] leading-[1.5] text-3">{{ t('logs.detail.screenshotsHint') }}</p>
+              <div
+                v-for="shot in screenshots"
+                :key="shot.path"
+                class="mt-[8px] overflow-hidden border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] first:mt-0"
+              >
                 <img
                   v-if="shot.dataUrl"
                   :src="shot.dataUrl"
                   :alt="t('logs.detail.screenshotAlt')"
+                  class="mx-auto block max-h-[320px] max-w-full object-contain"
                 />
-                <div v-else class="shot-missing">{{ t('logs.detail.screenshotMissing') }}</div>
-                <div class="shot-foot">
-                  <span class="shot-path mono" :title="shot.path">{{ shortPath(shot.path, 46) }}</span>
-                  <div class="shot-ops">
+                <div v-else class="px-0 py-[18px] text-center text-[11px] text-3">{{ t('logs.detail.screenshotMissing') }}</div>
+                <div class="flex items-center gap-[8px] border-t border-hairline bg-surface px-[8px] py-[6px] pl-[10px]">
+                  <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3" :title="shot.path">{{ shortPath(shot.path, 46) }}</span>
+                  <div class="flex flex-none gap-[2px]">
                     <UiIconButton
                       icon="folder-open"
                       size="sm"
@@ -529,49 +542,61 @@ async function confirmClear(): Promise<void> {
               </div>
             </section>
 
-            <section v-if="errorInputSnapshot" class="snapshot-block">
-              <h4 class="block-title">{{ t('logs.detail.snapshot') }}</h4>
-              <p class="hint">{{ t('logs.detail.snapshotHint') }}</p>
-              <div class="json-box">
+            <section v-if="errorInputSnapshot" class="mb-[18px]">
+              <h4 class="mb-[8px] text-[11px] font-700 text-1">{{ t('logs.detail.snapshot') }}</h4>
+              <p class="m-0 mb-[8px] text-[11px] leading-[1.5] text-3">{{ t('logs.detail.snapshotHint') }}</p>
+              <div class="max-h-[320px] overflow-auto rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[10px] py-[8px]">
                 <JsonTree :data="errorInputSnapshot" :expand-depth="2" />
               </div>
             </section>
 
-            <section v-if="nodeOutputs.length" class="outputs-block">
-              <h4 class="block-title">
+            <section v-if="nodeOutputs.length" class="mb-[18px]">
+              <h4 class="mb-[8px] text-[11px] font-700 text-1">
                 {{ t('logs.detail.outputs', { count: nodeOutputs.length }) }}
               </h4>
-              <p class="hint">{{ t('logs.detail.outputsHint') }}</p>
-              <details v-for="item in nodeOutputs" :key="item.key" class="output-item">
-                <summary>
-                  <span class="output-name">{{ item.name }}</span>
-                  <span class="output-key mono">{{ item.key }}</span>
-                </summary>
-                <div class="json-box">
-                  <JsonTree :data="item.output" :expand-depth="1" />
-                </div>
-              </details>
+              <p class="m-0 mb-[8px] text-[11px] leading-[1.5] text-3">{{ t('logs.detail.outputsHint') }}</p>
+              <Accordion
+                multiple
+                class="[&_.p-accordionpanel]:mb-[6px] [&_.p-accordionpanel]:!overflow-hidden [&_.p-accordionpanel]:!rounded-[var(--r-card)] [&_.p-accordionpanel]:!border [&_.p-accordionpanel]:!border-hairline [&_.p-accordionpanel:last-child]:mb-0 [&_.p-accordionheader]:!px-[10px] [&_.p-accordionheader]:!py-[7px] [&_.p-accordionheader]:!text-[11px] [&_.p-accordionheader]:!font-500 [&_.p-accordionheader]:!items-center [&_.p-accordioncontent]:!p-0 [&_.p-accordioncontent-content]:!p-0"
+              >
+                <AccordionPanel v-for="item in nodeOutputs" :key="item.key" :value="item.key">
+                  <AccordionHeader>
+                    <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">{{ item.name }}</span>
+                    <span class="flex-none font-[var(--font-mono)] text-[11px] text-3">{{ item.key }}</span>
+                  </AccordionHeader>
+                  <AccordionContent>
+                    <div class="max-h-[320px] overflow-auto bg-[var(--surface-sunken)] px-[10px] py-[8px]">
+                      <JsonTree :data="item.output" :expand-depth="1" />
+                    </div>
+                  </AccordionContent>
+                </AccordionPanel>
+              </Accordion>
             </section>
 
-            <section class="timeline-block">
-              <h4 class="block-title">
+            <section>
+              <h4 class="mb-[8px] text-[11px] font-700 text-1">
                 {{ t('logs.detail.events', { count: detailEvents.length }) }}
               </h4>
-              <ol class="timeline">
-                <li v-for="event in detailEvents" :key="event.id" class="event">
-                  <span class="rail">
+              <ol class="m-0 list-none p-0 pl-[4px]">
+                <li v-for="(event, index) in detailEvents" :key="event.id" class="flex gap-[10px] pb-[12px]">
+                  <span class="relative flex w-[12px] flex-none justify-center pt-[4px]">
                     <UiStatusDot :status="event.status" :size="7" />
+                    <!-- 时间线竖线：最后一条不画，避免拖尾 -->
+                    <span
+                      v-if="index < detailEvents.length - 1"
+                      class="absolute top-[14px] -bottom-[12px] w-px bg-[var(--border-default)]"
+                    />
                   </span>
-                  <div class="event-main">
-                    <div class="event-head">
-                      <span class="event-node">{{ event.nodeName || event.nodeKey }}</span>
-                      <span class="event-meta mono">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-baseline justify-between gap-[8px]">
+                      <span class="text-[12px] font-500 text-1">{{ event.nodeName || event.nodeKey }}</span>
+                      <span class="whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
                         {{ event.event }}
                         <template v-if="event.durationMs !== null"> · {{ formatDuration(event.durationMs) }}</template>
                       </span>
                     </div>
-                    <p v-if="event.message" class="event-message">{{ event.message }}</p>
-                    <pre v-if="event.payload" class="event-payload mono">{{
+                    <p v-if="event.message" class="mt-[4px] break-words text-[11px] text-2">{{ event.message }}</p>
+                    <pre v-if="event.payload" class="mt-[6px] max-h-[200px] overflow-auto whitespace-pre-wrap rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[8px] font-[var(--font-mono)] text-[11px] leading-[1.55] text-2">{{
                       JSON.stringify(event.payload, null, 2)
                     }}</pre>
                   </div>
@@ -613,7 +638,7 @@ async function confirmClear(): Promise<void> {
           { value: 'json', label: t('logs.exportJson') }
         ]"
       />
-      <p class="export-summary">{{ t('logs.exportSummary', { count: log.total }) }}</p>
+      <p class="mt-[12px] text-[12px] text-2">{{ t('logs.exportSummary', { count: log.total }) }}</p>
       <template #footer>
         <UiButton variant="secondary" :disabled="exporting" @click="exportOpen = false">
           {{ t('common.cancel') }}
@@ -625,479 +650,3 @@ async function confirmClear(): Promise<void> {
     </UiDialog>
   </div>
 </template>
-
-<style scoped>
-.page {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
-.filters {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-/* 筛选控件：宽屏按设计尺寸；窄屏等比收缩而不是把表格挤没 */
-.filter-input {
-  width: 164px;
-}
-
-.filter-select {
-  width: 152px;
-}
-
-.filter-select.trigger {
-  width: 132px;
-}
-
-.filter-select.range {
-  width: 118px;
-}
-
-@media (max-width: 1280px) {
-  .filter-input,
-  .filter-select,
-  .filter-select.trigger,
-  .filter-select.range {
-    flex: 0 1 140px;
-    width: auto;
-    min-width: 96px;
-  }
-}
-
-.export-summary {
-  margin: 12px 0 0;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.divider {
-  width: 1px;
-  height: 16px;
-  margin: 0 4px;
-  background: var(--border-default);
-}
-
-/* ---- 失败截图 / 节点级输出 ---- */
-.shot-block,
-.snapshot-block,
-.outputs-block {
-  margin-bottom: 18px;
-}
-
-.hint {
-  margin: 0 0 8px;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--text-tertiary);
-}
-
-.shot {
-  overflow: hidden;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-sunken);
-}
-
-.shot + .shot {
-  margin-top: 8px;
-}
-
-/**
- * 截图按原始比例缩放：只给上下限、**不强制 width: 100%**。
- * 强制宽度会在窄面板里把 1280×800 的整页截图压扁（实测踩过），
- * 交给浏览器按 max-width/max-height 等比缩才是最稳的。
- */
-.shot img {
-  display: block;
-  max-width: 100%;
-  max-height: 320px;
-  margin: 0 auto;
-  object-fit: contain;
-}
-
-.shot-missing {
-  padding: 18px;
-  font-size: 11px;
-  color: var(--text-tertiary);
-  text-align: center;
-}
-
-.shot-foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px 6px 10px;
-  border-top: 1px solid var(--border-default);
-  background: var(--surface-panel);
-}
-
-.shot-path {
-  flex: 1;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.shot-ops {
-  display: flex;
-  gap: 2px;
-  flex: none;
-}
-
-.json-box {
-  max-height: 320px;
-  padding: 8px 10px;
-  overflow: auto;
-  border-radius: var(--r-card);
-  background: var(--surface-sunken);
-}
-
-.output-item {
-  margin-bottom: 6px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  overflow: hidden;
-}
-
-.output-item summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  font-size: 11px;
-  color: var(--text-primary);
-  cursor: pointer;
-}
-
-.output-item summary:hover {
-  background: var(--surface-hover);
-}
-
-.output-item[open] summary {
-  border-bottom: 1px solid var(--border-default);
-}
-
-.output-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.output-key {
-  flex: none;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.output-item .json-box {
-  border-radius: 0;
-}
-
-.split {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-
-.list {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  background: var(--surface-panel);
-}
-
-.table-head,
-.row {
-  display: grid;
-  grid-template-columns: 104px minmax(0, 1fr) 72px 148px 84px 96px 40px;
-  align-items: center;
-  gap: 10px;
-  /* Aura：行的水平内边距 = 面板内边距，列表从面板边缘「通到底」 */
-  padding: 0 var(--pad-panel);
-}
-
-.table-head {
-  height: 40px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  border-bottom: 1px solid var(--border-default);
-}
-
-.table-body {
-  flex: 1;
-  min-height: 0;
-}
-
-/* 虚拟滚动：容器按总高度撑开，行绝对定位、只渲染窗口内的条目 */
-.v-canvas {
-  position: relative;
-  width: 100%;
-}
-
-.v-row {
-  position: absolute;
-  top: 0;
-  left: 0;
-  will-change: transform;
-}
-
-.foot-hint {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.row {
-  height: 48px;
-  width: 100%;
-  border: none;
-  border-bottom: 1px solid var(--border-default);
-  background: transparent;
-  font-family: inherit;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-body);
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--t-fast) var(--ease);
-}
-
-.row:last-child {
-  border-bottom: 0;
-}
-
-.row:hover {
-  background: var(--surface-hover);
-}
-
-.row.active {
-  background: var(--surface-selected);
-}
-
-.cell {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cell.stack {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.cell.right {
-  text-align: right;
-}
-
-.cell.ops {
-  text-align: right;
-}
-
-.strong {
-  font-size: 12px;
-  color: var(--text-primary);
-}
-
-.sub {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.table-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 40px;
-  padding: 0 var(--pad-panel);
-  border-top: 1px solid var(--border-default);
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-/* ---- 详情 ---- */
-.detail {
-  display: flex;
-  flex-direction: column;
-  width: 460px;
-  flex: none;
-  border-left: 1px solid var(--border-default);
-  background: var(--surface-panel);
-}
-
-/* 窄窗口优先保列表：详情按两档收窄，1024 以下再让列表勉强可用 */
-@media (max-width: 1280px) {
-  .detail {
-    width: 380px;
-  }
-}
-
-@media (max-width: 1024px) {
-  .detail {
-    width: 320px;
-  }
-}
-
-.detail.empty {
-  align-items: center;
-  justify-content: center;
-}
-
-.detail-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex: none;
-  height: 44px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--border-default);
-}
-
-.detail-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.detail-title h3 {
-  font-size: 13px;
-  font-weight: 700;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.detail-body {
-  flex: 1;
-  min-height: 0;
-  padding: 14px;
-}
-
-.facts {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px 14px;
-  margin: 0 0 18px;
-}
-
-.facts > div {
-  min-width: 0;
-}
-
-.facts dt {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-tertiary);
-}
-
-.facts dd {
-  margin: 3px 0 0;
-  font-size: 11px;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.block-title {
-  margin: 0 0 8px;
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-/* 外边距留给分节节奏，内框由 UiInlineError 负责 */
-.error-block {
-  margin-bottom: 18px;
-}
-
-.timeline {
-  margin: 0;
-  padding: 0 0 0 4px;
-  list-style: none;
-}
-
-.event {
-  display: flex;
-  gap: 10px;
-  padding-bottom: 12px;
-}
-
-.event .rail {
-  position: relative;
-  flex: none;
-  display: flex;
-  justify-content: center;
-  width: 12px;
-  padding-top: 4px;
-}
-
-.event .rail::after {
-  content: '';
-  position: absolute;
-  top: 14px;
-  bottom: -12px;
-  width: 1px;
-  background: var(--border-default);
-}
-
-.event:last-child .rail::after {
-  display: none;
-}
-
-.event-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.event-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.event-node {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.event-meta {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-}
-
-.event-message {
-  margin: 4px 0 0;
-  font-size: 11px;
-  color: var(--text-secondary);
-  word-break: break-word;
-}
-
-.event-payload {
-  max-height: 200px;
-  margin: 6px 0 0;
-  padding: 8px;
-  overflow: auto;
-  border-radius: var(--r-card);
-  background: var(--surface-sunken);
-  font-size: 11px;
-  line-height: 1.55;
-  color: var(--text-secondary);
-  white-space: pre-wrap;
-}
-</style>

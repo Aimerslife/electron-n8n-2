@@ -244,9 +244,13 @@ function nodeToLines(node: WorkflowNode, index: number): string[] {
       ]
     }
     case 'script.js': {
+      const hasSource = String(config.dataSourceId ?? '').trim()
       return [
         label,
         `// 以下来自「JS 数据加工」节点，请在脚本模式下完善上下文`,
+        ...(hasSource
+          ? [`// 该节点内置数据源读取（${hasSource}）：导出脚本不含读库逻辑，请自行补齐 source`]
+          : []),
         `data.${sanitizeKey(node.name)} = await (async (input: unknown) => {`,
         ...indent(String(config.code ?? '').split('\n'), 2),
         `})(data.${sanitizeKey(node.name)})`

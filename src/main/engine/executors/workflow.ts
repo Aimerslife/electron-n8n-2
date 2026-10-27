@@ -130,6 +130,8 @@ export const workflowRefExecutor: NodeExecutor = {
       // 资源配额属于「整次运行」：内层浏览器也必须受同一个上限约束
       maxBrowsers: ctx.maxBrowsers,
       maxPages: ctx.maxPages,
+      // 项目级重试向内层传递：重试的真正粒度是「工作流里的节点」，而不是整个工作流
+      defaultRetry: ctx.defaultRetry,
       env: linkedEnv,
       concurrency: 1,
       initialInput: ctx.inputs.input,

@@ -4,11 +4,15 @@
  *
  * 只呈现「元素身份」（tag / id / class / 文本）与折叠入口；
  * 动作（点击、输入、提取…）留在面板底部的动作条，避免块内堆按钮。
+ *
+ * 元素类型色通过内联的 --kind-color 变量传给左侧色条与标签：
+ * 12 个类型各写一条 CSS 类在 UnoCSS 里没有意义（拼接类名还会扫不到），
+ * 变量由 tokens.css 的 --dom-el-* 提供，一处 kind 映射即可。
  */
 import { Handle, Position, type NodeProps } from '@vue-flow/core'
 import { useI18n } from 'vue-i18n'
 import { DOM_IN_HANDLE, DOM_OUT_HANDLE, type DomNodeData } from '@/lib/dom-node-data'
-import UiIcon from '@/ui/UiIcon.vue'
+import UiIconButton from '@/ui/UiIconButton.vue'
 
 const props = defineProps<NodeProps<DomNodeData>>()
 
@@ -69,254 +73,58 @@ function kindOf(tag: string): ElementKind {
 }
 
 const kind = computed(() => kindOf(props.data.el.tag))
+/** 类型色变量：tokens.css 的 --dom-el-* 与 kind 一一对应 */
+const kindColor = computed(() => `var(--dom-el-${kind.value})`)
 const { t } = useI18n()
 </script>
 
 <template>
   <div
-    class="dom-node"
-    :class="[
-      `k-${kind}`,
-      {
-        'is-selected': data.selected,
-        'is-dim': data.dimmed,
-        'is-flash': data.flashing
-      }
-    ]"
+    class="box-border flex h-[56px] w-[184px] cursor-pointer flex-col gap-[3px] border border-hairline border-l-[3px] rounded-[var(--r-card)] bg-surface px-[8px] py-[5px] font-[var(--font-mono)] text-[11px] shadow-[var(--shadow-1)] hover:border-[var(--border-strong)] [border-left-color:var(--kind-color,var(--border-default))]"
+    :class="[data.dimmed && 'opacity-[0.35]', data.selected && 'outline-2 outline-[var(--ring-contrast)] [outline-offset:-2px]', data.flashing && 'dom-flash !border-[var(--fill-neutral)]']"
+    :style="{ '--kind-color': kindColor }"
   >
-    <Handle :id="DOM_IN_HANDLE" type="target" :position="Position.Top" class="dot" />
-    <Handle :id="DOM_OUT_HANDLE" type="source" :position="Position.Bottom" class="dot" />
+    <Handle
+      :id="DOM_IN_HANDLE"
+      type="target"
+      :position="Position.Top"
+      class="!h-[5px] !w-[5px] !border-0 !bg-[var(--border-strong)] opacity-70"
+    />
+    <Handle
+      :id="DOM_OUT_HANDLE"
+      type="source"
+      :position="Position.Bottom"
+      class="!h-[5px] !w-[5px] !border-0 !bg-[var(--border-strong)] opacity-70"
+    />
 
-    <header class="row">
-      <button
+    <header class="flex min-w-0 flex-none items-center gap-[4px]">
+      <UiIconButton
         v-if="data.hasChildren"
-        class="expander"
-        type="button"
+        size="xs"
+        variant="ghost"
+        :icon="data.expanded ? 'chevron-down' : 'chevron-right'"
+        :icon-size="10"
+        class="!rounded-[2px]"
         :title="data.expanded ? t('editor.dom.collapseChildren') : t('editor.dom.expandChildren')"
         @click.stop="data.onToggle(data.el.treePath)"
-      >
-        <UiIcon :name="data.expanded ? 'chevron-down' : 'chevron-right'" />
-      </button>
-      <span v-else class="expander placeholder" />
+      />
+      <span v-else class="invisible inline-flex h-[13px] w-[13px] flex-none" />
 
-      <span class="tag" :title="t(`editor.dom.kinds.${kind}`)">&lt;{{ data.el.tag }}&gt;</span>
-      <span v-if="data.el.id" class="id">#{{ data.el.id }}</span>
-      <span class="spacer" />
-      <span v-if="!data.expanded && data.hiddenChildren" class="more mono">
-        +{{ data.hiddenChildren }}
-      </span>
+      <span
+        class="flex-none rounded-[3px] px-[4px] font-600 [background:color-mix(in_srgb,var(--kind-color,var(--text-primary))_14%,transparent)] [color:var(--kind-color,var(--text-primary))]"
+        :title="t(`editor.dom.kinds.${kind}`)"
+      >&lt;{{ data.el.tag }}&gt;</span>
+      <span v-if="data.el.id" class="max-w-[84px] flex-none overflow-hidden text-ellipsis whitespace-nowrap text-2">#{{ data.el.id }}</span>
+      <span class="flex-1" />
+      <span
+        v-if="!data.expanded && data.hiddenChildren"
+        class="flex-none rounded-[3px] bg-subtle px-[3px] text-[10px] text-3"
+      >+{{ data.hiddenChildren }}</span>
     </header>
 
-    <div class="body">
-      <span v-if="classes" class="classes mono">.{{ classes }}</span>
-      <span v-if="data.el.text" class="text">{{ data.el.text }}</span>
+    <div class="flex min-w-0 items-center gap-[5px] overflow-hidden whitespace-nowrap">
+      <span v-if="classes" class="max-w-[100px] flex-none overflow-hidden text-ellipsis text-[10px] text-3">.{{ classes }}</span>
+      <span v-if="data.el.text" class="min-w-0 flex-1 overflow-hidden text-ellipsis font-[var(--font-sans)] text-[10.5px] text-2">{{ data.el.text }}</span>
     </div>
   </div>
 </template>
-
-<style scoped>
-.dom-node {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  box-sizing: border-box;
-  width: 184px;
-  height: 56px;
-  padding: 5px 8px;
-  border: 1px solid var(--border-default);
-  /* 左侧色条 = 元素类型；标签上的同色 tint 是它的「文字版」 */
-  border-left: 3px solid var(--kind-color, var(--border-default));
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-  box-shadow: var(--shadow-1);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.dom-node:hover {
-  border-color: var(--border-strong);
-}
-
-.dom-node.is-dim {
-  opacity: 0.35;
-}
-
-.dom-node.is-selected {
-  outline: 2px solid var(--ring-contrast);
-  outline-offset: -2px;
-}
-
-/* 定位闪烁：只染外环，不覆盖选中描边，也不动节点底色 */
-.dom-node.is-flash {
-  border-color: var(--fill-neutral);
-  animation: dom-flash 1.1s ease-out 2;
-}
-
-@keyframes dom-flash {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--fill-neutral) 45%, transparent);
-  }
-  100% {
-    box-shadow: 0 0 0 8px color-mix(in srgb, var(--fill-neutral) 0%, transparent);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .dom-node.is-flash {
-    animation: none;
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--fill-neutral) 26%, transparent);
-  }
-}
-
-/* 连线锚点：竖向树里固定在上下边中点，不可拖拽接线，只作为边的落点 */
-.dot {
-  width: 5px;
-  height: 5px;
-  border: none;
-  background: var(--border-strong);
-  opacity: 0.7;
-}
-
-.row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  min-width: 0;
-}
-
-.expander {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 13px;
-  height: 13px;
-  padding: 0;
-  border: none;
-  border-radius: 2px;
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: 10px;
-  cursor: pointer;
-}
-
-.expander:hover {
-  background: var(--surface-chip);
-  color: var(--text-primary);
-}
-
-.expander.placeholder {
-  visibility: hidden;
-}
-
-/* 元素类型色：只染左侧色条与标签，节点底色仍是面底色（颜色只表达数据）*/
-.k-root {
-  --kind-color: var(--dom-el-root);
-}
-
-.k-layout {
-  --kind-color: var(--dom-el-layout);
-}
-
-.k-list {
-  --kind-color: var(--dom-el-list);
-}
-
-.k-table {
-  --kind-color: var(--dom-el-table);
-}
-
-.k-heading {
-  --kind-color: var(--dom-el-heading);
-}
-
-.k-text {
-  --kind-color: var(--dom-el-text);
-}
-
-.k-link {
-  --kind-color: var(--dom-el-link);
-}
-
-.k-control {
-  --kind-color: var(--dom-el-control);
-}
-
-.k-form {
-  --kind-color: var(--dom-el-form);
-}
-
-.k-code {
-  --kind-color: var(--dom-el-code);
-}
-
-.k-media {
-  --kind-color: var(--dom-el-media);
-}
-
-.k-other {
-  --kind-color: var(--dom-el-other);
-}
-
-.tag {
-  flex: none;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--kind-color, var(--text-primary)) 14%, transparent);
-  color: var(--kind-color, var(--text-primary));
-  font-weight: 600;
-}
-
-.id {
-  flex: none;
-  max-width: 84px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-secondary);
-}
-
-.spacer {
-  flex: 1;
-}
-
-.more {
-  flex: none;
-  padding: 0 3px;
-  border-radius: 3px;
-  background: var(--surface-chip);
-  color: var(--text-tertiary);
-  font-size: 10px;
-}
-
-.body {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.classes {
-  flex: none;
-  max-width: 100px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text-tertiary);
-  font-size: 10px;
-}
-
-.text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text-secondary);
-  font-family: var(--font-sans);
-  font-size: 10.5px;
-}
-</style>

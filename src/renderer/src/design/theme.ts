@@ -11,6 +11,7 @@ function readInitial(): ThemeMode {
     raw === 'forest' ||
     raw === 'violet' ||
     raw === 'sunset' ||
+    raw === 'chipGray' ||
     raw === 'system'
   ) return raw
   // 设计决策：默认亮色 —— Aura 的主形态是「纸白画布 + hairline 结构」，

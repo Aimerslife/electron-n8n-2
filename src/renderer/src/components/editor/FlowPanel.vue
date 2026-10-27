@@ -9,6 +9,7 @@ import type { NodeStatus, WorkflowNode, WorkflowType } from '@shared/types'
 import { NODE_GROUP_LABEL, NODE_SPECS, type NodeGroup } from '@shared/node-spec'
 import FlowNodeCard from './FlowNodeCard.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
+import UiIcon from '@/ui/UiIcon.vue'
 import UiButton from '@/ui/UiButton.vue'
 import UiDialog from '@/ui/UiDialog.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
@@ -277,13 +278,13 @@ function autoLayout(): void {
 </script>
 
 <template>
-  <section class="flow-panel">
-    <header class="head hairline-b">
+  <section class="flex h-full min-h-0 flex-col bg-[var(--surface-sunken)]">
+    <header class="flex h-[34px] flex-none items-center gap-[8px] border-b border-hairline bg-surface px-[10px]">
       <span class="section-label">{{ t('editor.flow.title') }}</span>
-      <span class="mono count">{{ t('editor.flow.nodeCount', { count: nodes.length }) }}</span>
-      <span class="spacer" />
+      <span class="font-[var(--font-mono)] text-[11px] text-3">{{ t('editor.flow.nodeCount', { count: nodes.length }) }}</span>
+      <span class="flex-1" />
       <!-- 有头运行：开着它测试运行会弹真实浏览器窗口，关掉则只看上方实时投屏 -->
-      <div class="run-window" :title="t('editor.flow.showBrowserHint')">
+      <div class="inline-flex select-none items-center gap-[6px] whitespace-nowrap text-[11px] text-2" :title="t('editor.flow.showBrowserHint')">
         <UiToggle
           :model-value="showBrowser === true"
           :label="t('editor.flow.showBrowser')"
@@ -310,7 +311,11 @@ function autoLayout(): void {
       <UiIconButton icon="expand" size="sm" :title="t('project.canvas.fitView')" @click="fitView({ padding: 0.2 })" />
     </header>
 
-    <div ref="canvasEl" class="canvas dot-grid" @pointerdown.capture="trackCanvasPointer">
+    <div
+      ref="canvasEl"
+      class="dot-grid relative flex-1 min-h-0 bg-[var(--surface-sunken)] [&_.vue-flow__edge]:cursor-pointer [&_.vue-flow__edge-interaction]:[stroke-width:18px] [&_.vue-flow__edge-interaction]:[stroke:transparent] [&_.vue-flow__edge:hover_.vue-flow__edge-path]:[stroke:var(--state-running)] [&_.vue-flow__edge:hover_.vue-flow__edge-path]:[stroke-width:2.5px]"
+      @pointerdown.capture="trackCanvasPointer"
+    >
       <VueFlow
         v-if="nodes.length"
         :nodes="flowNodes"
@@ -351,137 +356,27 @@ function autoLayout(): void {
       :width="560"
       @close="paletteOpen = false"
     >
-      <div class="palette">
+      <div class="flex flex-col gap-[12px]">
         <UiSegmented v-model="paletteGroup" size="sm" :items="groups" />
-        <div class="spec-grid">
-          <button
+        <div class="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-[8px]">
+          <UiButton
             v-for="spec in availableSpecs"
             :key="spec.type"
-            class="spec"
+            variant="bare"
+            class="flex cursor-pointer flex-col items-start gap-[3px] border border-hairline rounded-[var(--r-card)] bg-surface p-[10px] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)] hover:bg-subtle"
             @click="addNode(spec.type)"
           >
-            <span :class="spec.icon" class="spec-icon" />
-            <span class="spec-name">{{ spec.label }}</span>
-            <span class="spec-desc">{{ spec.description }}</span>
-            <span class="spec-type mono">{{ spec.type }}</span>
-          </button>
+            <UiIcon :name="spec.icon" class="text-[15px] text-2" />
+            <span class="text-[12px] font-700 text-1">{{ spec.label }}</span>
+            <span class="text-[11px] leading-[1.5] text-3">{{ spec.description }}</span>
+            <span class="font-[var(--font-mono)] text-[11px] text-3">{{ spec.type }}</span>
+          </UiButton>
         </div>
       </div>
     </UiDialog>
   </section>
 </template>
 
-<style scoped>
-.flow-panel {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  height: 100%;
-  background: var(--surface-sunken);
-}
 
-.head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  height: 34px;
-  padding: 0 10px;
-  background: var(--surface-panel);
-}
 
-.spacer {
-  flex: 1;
-}
 
-.count {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.run-window {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  user-select: none;
-}
-
-.canvas {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  background-color: var(--surface-sunken);
-}
-
-/* 连线可点：默认那条命中路径太细，悬停给个手型 + 加粗命中区，才好「点中再按 Del」 */
-.canvas :deep(.vue-flow__edge) {
-  cursor: pointer;
-}
-
-.canvas :deep(.vue-flow__edge-interaction) {
-  stroke-width: 18;
-  stroke: transparent;
-}
-
-.canvas :deep(.vue-flow__edge:hover .vue-flow__edge-path) {
-  stroke: var(--state-running);
-  stroke-width: 2.5;
-}
-
-.palette {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.spec-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-  gap: 8px;
-}
-
-.spec {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  padding: 10px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
-}
-
-.spec:hover {
-  border-color: var(--text-tertiary);
-  background: var(--surface-chip);
-}
-
-.spec-icon {
-  font-size: 15px;
-  color: var(--text-secondary);
-}
-
-.spec-name {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.spec-desc {
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--text-tertiary);
-}
-
-.spec-type {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-</style>

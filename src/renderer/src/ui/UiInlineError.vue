@@ -25,91 +25,29 @@ withDefaults(
 </script>
 
 <template>
-  <div class="ui-inline-error" :class="[`tone-${tone}`, { compact }]" role="alert">
-    <UiIcon :name="icon" class="ic" />
-    <div class="body">
-      <p v-if="title" class="title">{{ title }}</p>
-      <p v-if="message" class="message">{{ message }}</p>
-      <pre v-if="detail" class="detail mono">{{ detail }}</pre>
-      <div v-if="$slots.default" class="extra"><slot /></div>
+  <div
+    class="flex border border-hairline rounded-[var(--r-card)] mb-4"
+    :class="[
+      tone === 'warning'
+        ? 'bg-[var(--state-warning-tint)] text-[var(--state-warning-text)]'
+        : 'bg-[var(--state-danger-tint)] text-[var(--state-danger-text)]',
+      compact ? 'gap-[8px] px-[10px] py-[8px]' : 'gap-[10px] px-[14px] py-[12px]'
+    ]"
+    role="alert"
+  >
+    <UiIcon
+      :name="icon"
+      class="flex-none mt-[1px] text-[var(--icon-md)]"
+      :class="tone === 'warning' ? 'text-[var(--state-warning)]' : 'text-[var(--state-danger)]'"
+    />
+    <div class="flex-1 min-w-0">
+      <p v-if="title" class="m-0 font-600 leading-[1.4]" :class="compact ? 'text-[11px]' : 'text-[12px]'">{{ title }}</p>
+      <p v-if="message" class="mt-[2px] break-words text-[11px] leading-[1.5]">{{ message }}</p>
+      <pre
+        v-if="detail"
+        class="mt-[8px] max-h-[240px] overflow-auto rounded-[var(--r-inner)] bg-surface px-[10px] py-[8px] whitespace-pre-wrap break-words font-[var(--font-mono)] text-[11px] leading-[1.5] text-2"
+      >{{ detail }}</pre>
+      <div v-if="$slots.default" class="mt-[8px]"><slot /></div>
     </div>
   </div>
 </template>
-
-<style scoped>
-.ui-inline-error {
-  display: flex;
-  gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--state-danger-tint);
-  color: var(--state-danger-text);
-}
-
-.ui-inline-error.compact {
-  padding: 8px 10px;
-  gap: 8px;
-}
-
-.tone-warning {
-  background: var(--state-warning-tint);
-  color: var(--state-warning-text);
-}
-
-.ic {
-  flex: none;
-  margin-top: 1px;
-  font-size: var(--icon-md);
-  color: var(--state-danger);
-}
-
-.tone-warning .ic {
-  color: var(--state-warning);
-}
-
-.body {
-  flex: 1;
-  min-width: 0;
-}
-
-.title {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.message {
-  margin: 2px 0 0;
-  font-size: 11px;
-  line-height: 1.5;
-  word-break: break-word;
-}
-
-.compact .title {
-  font-size: 11px;
-}
-
-.compact .message {
-  font-size: 11px;
-}
-
-.detail {
-  max-height: 240px;
-  margin: 8px 0 0;
-  padding: 8px 10px;
-  overflow: auto;
-  border-radius: var(--r-inner);
-  background: var(--surface-panel);
-  color: var(--text-secondary);
-  font-size: 11px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.extra {
-  margin-top: 8px;
-}
-</style>

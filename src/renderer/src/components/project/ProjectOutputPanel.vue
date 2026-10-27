@@ -17,6 +17,8 @@ import UiButton from '@/ui/UiButton.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiSegmented from '@/ui/UiSegmented.vue'
 import UiStatusDot from '@/ui/UiStatusDot.vue'
+import DataTable from 'primevue/datatable'
+import Column from 'primevue/column'
 import JsonTree from '@/components/common/JsonTree.vue'
 import UiIcon from '@/ui/UiIcon.vue'
 import UiInlineError from '@/ui/UiInlineError.vue'
@@ -74,8 +76,11 @@ const STATUS_LABEL = computed<Record<NodeStatus, string>>(() => ({
 const selectedKey = ref<string | null>(null)
 const mode = ref<'json' | 'table' | 'file'>('json')
 const expandedStep = ref<string | null>(null)
-/** 表格里被展开查看完整数据的行（数据视图的「表格」模式） */
-const expandedRow = ref<number | null>(null)
+/**
+ * 表格里被展开查看完整数据的行（数据视图的「表格」模式）。
+ * DataTable 用行对象匹配（内部 equals 深比较），因此这里存对象而不是索引。
+ */
+const expandedRows = ref<Array<Record<string, unknown>>>([])
 
 const selected = computed(
   () => props.steps.find((step) => step.nodeKey === selectedKey.value) ?? null
@@ -180,7 +185,7 @@ watch(
 // 切环节时按数据形状挑一个默认视图，用户仍可手动切换
 watch(selectedKey, () => {
   expandedStep.value = null
-  expandedRow.value = null
+  expandedRows.value = []
   if (filePaths.value.length && !tableRows.value) mode.value = 'file'
   else if (tableRows.value) mode.value = 'table'
   else mode.value = 'json'
@@ -189,6 +194,15 @@ watch(selectedKey, () => {
 /** 该行是否有需要展开的对象/数组字段（决定行首箭头的显示） */
 function rowHasExpandableCell(row: Record<string, unknown>): boolean {
   return Object.values(row).some((item) => item !== null && typeof item === 'object')
+}
+
+function isRowExpanded(row: Record<string, unknown>): boolean {
+  return expandedRows.value.includes(row)
+}
+
+/** 点整行切换展开：DataTable 不提供「整行点击切换」，这里自己同步扩展行集合 */
+function toggleTableRow(event: { data: Record<string, unknown> }): void {
+  expandedRows.value = isRowExpanded(event.data) ? [] : [event.data]
 }
 
 function selectStep(nodeKey: string): void {
@@ -206,20 +220,20 @@ async function reveal(path: string): Promise<void> {
 </script>
 
 <template>
-  <section class="output">
-    <header class="bar hairline-b">
+  <section class="flex h-full min-h-0 flex-col bg-surface">
+    <header class="flex h-[34px] flex-none items-center gap-[10px] border-b border-hairline px-[10px]">
       <span class="section-label">{{ t('project.output.title') }}</span>
       <UiBadge size="sm" :tone="RUN_TONE[runStatus]">
         <UiStatusDot :status="runStatus" :size="6" />
         {{ RUN_LABEL[runStatus] }}
       </UiBadge>
-      <span v-if="durationMs !== null" class="mono meta">{{ formatDuration(durationMs) }}</span>
-      <span v-if="runId" class="mono meta">{{ runId }}</span>
-      <span class="spacer" />
-      <span class="mono meta">{{ t('project.output.stepCount', { count: steps.length }) }}</span>
+      <span v-if="durationMs !== null" class="font-[var(--font-mono)] text-[11px] text-3">{{ formatDuration(durationMs) }}</span>
+      <span v-if="runId" class="font-[var(--font-mono)] text-[11px] text-3">{{ runId }}</span>
+      <span class="flex-1" />
+      <span class="font-[var(--font-mono)] text-[11px] text-3">{{ t('project.output.stepCount', { count: steps.length }) }}</span>
     </header>
 
-    <div v-if="runStatus === 'idle' && !steps.length" class="placeholder">
+    <div v-if="runStatus === 'idle' && !steps.length" class="flex flex-1 items-center justify-center bg-[var(--surface-sunken)]">
       <UiEmpty
         compact
         icon="play"
@@ -228,37 +242,43 @@ async function reveal(path: string): Promise<void> {
       />
     </div>
 
-    <div v-else class="body">
+    <div v-else class="flex flex-1 min-h-0">
       <!-- 环节列表 -->
-      <div class="steps">
-        <button
+      <div class="w-[268px] flex-none overflow-auto border-r border-hairline">
+        <UiButton
           v-for="step in steps"
           :key="step.nodeKey"
-          class="step"
-          :class="{ active: step.nodeKey === selectedKey, [`st-${step.status}`]: true }"
+          variant="bare"
+          class="flex w-full cursor-pointer flex-col gap-[2px] border-b px-[10px] py-[8px] text-left transition-colors duration-[var(--t-fast)] [border-bottom-color:var(--border-subtle)] hover:bg-subtle"
+          :class="step.nodeKey === selectedKey && 'bg-subtle [box-shadow:inset_2px_0_0_var(--surface-inverse)]'"
           @click="selectStep(step.nodeKey)"
         >
-          <UiStatusDot :status="step.status" :size="7" />
-          <span class="step-name">{{ step.name }}</span>
-          <span class="step-summary">{{ summaryOf(step) }}</span>
-          <span class="step-meta mono">
-            <template v-if="step.durationMs !== null">{{ formatDuration(step.durationMs) }}</template>
-            <template v-else>{{ STATUS_LABEL[step.status] }}</template>
+          <span class="flex min-w-0 items-center gap-[8px]">
+            <UiStatusDot :status="step.status" :size="7" />
+            <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] font-500 text-1">{{ step.name }}</span>
+            <span class="font-[var(--font-mono)] text-[11px] text-3">
+              <template v-if="step.durationMs !== null">{{ formatDuration(step.durationMs) }}</template>
+              <template v-else>{{ STATUS_LABEL[step.status] }}</template>
+            </span>
           </span>
-        </button>
+          <span
+            class="overflow-hidden text-ellipsis whitespace-nowrap pl-[15px] text-[11px]"
+            :class="step.status === 'failed' ? 'text-[var(--state-danger-text)]' : 'text-3'"
+          >{{ summaryOf(step) }}</span>
+        </UiButton>
       </div>
 
       <!-- 环节详情 -->
-      <div class="detail scroll-area">
+      <div class="flex-1 min-w-0 overflow-auto px-[12px] py-[10px]">
         <UiInlineError v-if="error" :detail="error" />
 
         <template v-if="selected">
-          <div class="detail-head">
-            <span class="detail-name">{{ selected.name }}</span>
+          <div class="mb-[10px] flex items-center gap-[8px]">
+            <span class="text-[12px] font-600 text-1">{{ selected.name }}</span>
             <UiBadge size="sm" :tone="NODE_TONE[selected.status]">
               {{ STATUS_LABEL[selected.status] }}
             </UiBadge>
-            <span class="spacer" />
+            <span class="flex-1" />
             <UiSegmented
               v-model="mode"
               size="sm"
@@ -271,82 +291,82 @@ async function reveal(path: string): Promise<void> {
           </div>
 
           <!-- 工作流内部步骤：编排节点内部到底发生了什么 -->
-          <div v-if="innerSteps.length" class="inner">
-            <div class="inner-title">{{ t('project.output.innerSteps') }}</div>
+          <div v-if="innerSteps.length" class="mb-[10px] overflow-hidden border border-hairline rounded-[var(--r-card)]">
+            <div class="border-b bg-subtle px-[10px] py-[6px] text-[11px] font-600 text-2 [border-bottom-color:var(--border-subtle)]">{{ t('project.output.innerSteps') }}</div>
             <div
               v-for="inner in innerSteps"
               :key="String(inner.key)"
-              class="inner-row"
-              :class="`st-${statusOfInner(inner)}`"
+              class="border-b last:border-b-0 [border-bottom-color:var(--border-subtle)]"
             >
-              <button class="inner-main" @click="expandedStep = expandedStep === inner.key ? null : String(inner.key)">
+              <UiButton
+                variant="bare"
+                class="flex w-full cursor-pointer items-center gap-[7px] px-[10px] py-[6px] text-left hover:bg-subtle"
+                @click="expandedStep = expandedStep === inner.key ? null : String(inner.key)"
+              >
                 <UiStatusDot :status="statusOfInner(inner)" :size="6" />
-                <span class="inner-name">{{ inner.name }}</span>
-                <span class="inner-type mono">{{ inner.type }}</span>
+                <span
+                  class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[11px]"
+                  :class="statusOfInner(inner) === 'failed' ? 'text-[var(--state-danger-text)]' : 'text-1'"
+                >{{ inner.name }}</span>
+                <span class="font-[var(--font-mono)] text-[11px] text-3">{{ inner.type }}</span>
                 <UiIcon
                   :name="expandedStep === inner.key ? 'chevron-down' : 'chevron-right'"
-                  class="inner-caret"
+                  class="text-[11px] text-3"
                 />
-              </button>
-              <div v-if="expandedStep === inner.key" class="inner-body">
+              </UiButton>
+              <div v-if="expandedStep === inner.key" class="max-h-[220px] overflow-auto bg-[var(--surface-sunken)] px-[10px] pb-[10px] pt-[6px]">
                 <JsonTree :data="inner.output" :expand-depth="2" />
               </div>
             </div>
           </div>
 
-          <div class="data">
-            <div v-if="mode === 'json'" class="json-box">
+          <div>
+            <div v-if="mode === 'json'" class="max-h-[320px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[10px]">
               <JsonTree v-if="output !== null" :data="output" :expand-depth="2" />
-              <p v-else class="muted">{{ t('project.output.noOutput') }}</p>
+              <p v-else class="m-0 text-[11px] text-3">{{ t('project.output.noOutput') }}</p>
             </div>
 
-            <div v-else-if="mode === 'table'" class="table-box">
-              <p class="table-hint">{{ t('project.output.tableHint') }}</p>
-              <table>
-                <thead>
-                  <tr>
-                    <th v-for="column in tableColumns" :key="column">{{ column }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <template v-for="(row, index) in tableRows ?? []" :key="index">
-                    <tr
-                      class="data-row"
-                      :class="{ expanded: expandedRow === index }"
-                      @click="expandedRow = expandedRow === index ? null : index"
+            <div v-else-if="mode === 'table'" class="overflow-hidden border border-hairline rounded-[var(--r-card)]">
+              <p class="m-0 border-b bg-subtle px-[10px] py-[5px] text-[11px] text-3 [border-bottom-color:var(--border-subtle)]">{{ t('project.output.tableHint') }}</p>
+              <DataTable
+                :value="tableRows ?? []"
+                :expanded-rows="expandedRows"
+                size="small"
+                scrollable
+                scroll-height="260px"
+                class="!border-0 [&_.p-datatable-header-cell]:!border-b [&_.p-datatable-header-cell]:!border-hairline [&_.p-datatable-header-cell]:!bg-subtle [&_.p-datatable-header-cell]:!px-[10px] [&_.p-datatable-header-cell]:!py-[7px] [&_.p-datatable-header-cell]:!text-left [&_.p-datatable-header-cell]:!text-[11px] [&_.p-datatable-header-cell]:!font-600 [&_.p-datatable-header-cell]:!text-[var(--text-secondary)] [&_.p-datatable-tbody>tr]:cursor-pointer [&_.p-datatable-tbody>tr:hover]:!bg-subtle [&_.p-datatable-tbody>tr>td]:!border-b [&_.p-datatable-tbody>tr>td]:!border-hairline [&_.p-datatable-tbody>tr>td]:!px-[10px] [&_.p-datatable-tbody>tr>td]:!py-[7px] [&_.p-datatable-tbody>tr>td]:!text-[11px] [&_.p-datatable-tbody>tr>td]:!text-[var(--text-secondary)] [&_.p-datatable-row-expansion>td]:!p-0"
+                @row-click="toggleTableRow"
+              >
+                <Column v-for="column in tableColumns" :key="column" :field="column" :header="column">
+                  <template #body="{ data }">
+                    <span
+                      class="block max-w-[260px] overflow-hidden text-ellipsis whitespace-nowrap"
+                      :class="data[column] !== null && typeof data[column] === 'object' && 'font-[var(--font-mono)] text-3'"
+                      :title="cellText(data[column])"
                     >
-                      <td
-                        v-for="column in tableColumns"
-                        :key="column"
-                        :class="{ 'cell-object': row[column] !== null && typeof row[column] === 'object' }"
-                        :title="cellText(row[column])"
-                      >
-                        <UiIcon
-                          v-if="column === tableColumns[0] && rowHasExpandableCell(row)"
-                          :name="expandedRow === index ? 'chevron-down' : 'chevron-right'"
-                          class="row-caret"
-                        />
-                        {{ cellText(row[column]) }}
-                      </td>
-                    </tr>
-                    <tr v-if="expandedRow === index" class="row-detail">
-                      <td :colspan="tableColumns.length">
-                        <div class="row-detail-tree">
-                          <JsonTree :data="row" :expand-depth="2" />
-                        </div>
-                      </td>
-                    </tr>
+                      <UiIcon
+                        v-if="column === tableColumns[0] && rowHasExpandableCell(data)"
+                        :name="isRowExpanded(data) ? 'chevron-down' : 'chevron-right'"
+                        class="mr-[4px] text-[11px] text-3"
+                      />
+                      {{ cellText(data[column]) }}
+                    </span>
                   </template>
-                </tbody>
-              </table>
+                </Column>
+                <template #expansion="{ data }">
+                  <div class="max-h-[220px] overflow-auto bg-[var(--surface-sunken)] px-[10px] py-[8px]">
+                    <JsonTree :data="data" :expand-depth="2" />
+                  </div>
+                </template>
+              </DataTable>
             </div>
 
-            <div v-else class="files">
-              <div v-for="file in filePaths" :key="file.key" class="file">
+            <div v-else class="flex flex-col gap-[8px]">
+              <div v-for="file in filePaths" :key="file.key" class="flex items-center gap-[10px] border border-hairline rounded-[var(--r-card)] p-[10px]">
                 <UiIcon name="file" />
-                <div class="file-info">
-                  <span class="file-key">{{ file.key }}</span>
-                  <span class="file-path mono">{{ file.path }}</span>
+                <div class="flex min-w-0 flex-1 flex-col gap-[2px]">
+                  <span class="text-[11px] font-600 text-1">{{ file.key }}</span>
+                  <span class="break-all font-[var(--font-mono)] text-[11px] text-3">{{ file.path }}</span>
                 </div>
                 <UiButton variant="secondary" size="sm" icon="folder-open" @click="reveal(file.path)">
                   {{ t('project.output.reveal') }}
@@ -361,352 +381,3 @@ async function reveal(path: string): Promise<void> {
     </div>
   </section>
 </template>
-
-<style scoped>
-.output {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  height: 100%;
-  background: var(--surface-panel);
-}
-
-.bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-  height: 34px;
-  padding: 0 10px;
-}
-
-.spacer {
-  flex: 1;
-}
-
-.meta {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.placeholder {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 1;
-  background: var(--surface-sunken);
-}
-
-.body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-
-.steps {
-  display: flex;
-  flex-direction: column;
-  flex: none;
-  width: 268px;
-  min-height: 0;
-  border-right: 1px solid var(--border-default);
-  overflow: auto;
-}
-
-.step {
-  display: grid;
-  grid-template-columns: 8px minmax(0, 1fr) auto;
-  grid-template-areas: 'dot name meta' '. summary summary';
-  align-items: center;
-  gap: 2px 8px;
-  padding: 8px 10px;
-  border: none;
-  border-bottom: 1px solid var(--border-subtle);
-  background: transparent;
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--t-fast) var(--ease);
-}
-
-.step:hover {
-  background: var(--surface-chip);
-}
-
-.step.active {
-  background: var(--surface-chip);
-  box-shadow: inset 2px 0 0 var(--surface-inverse);
-}
-
-.step :deep(.dot) {
-  grid-area: dot;
-}
-
-.step-name {
-  grid-area: name;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.step-summary {
-  grid-area: summary;
-  font-size: 11px;
-  color: var(--text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.step-meta {
-  grid-area: meta;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.step.st-failed .step-summary {
-  color: var(--state-danger-text);
-}
-
-.detail {
-  flex: 1;
-  min-width: 0;
-  padding: 10px 12px;
-}
-
-.detail-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.detail-name {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-
-
-.error pre {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-word;
-  line-height: 1.6;
-}
-
-.inner {
-  margin-bottom: 10px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  overflow: hidden;
-}
-
-.inner-title {
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-chip);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.inner-row {
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.inner-row:last-child {
-  border-bottom: none;
-}
-
-.inner-main {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  width: 100%;
-  padding: 6px 10px;
-  border: none;
-  background: transparent;
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.inner-main:hover {
-  background: var(--surface-chip);
-}
-
-.inner-name {
-  flex: 1;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.inner-type {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.inner-caret {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.inner-row.st-failed .inner-name {
-  color: var(--state-danger-text);
-}
-
-.inner-body {
-  padding: 6px 10px 10px;
-  background: var(--surface-sunken);
-  max-height: 220px;
-  overflow: auto;
-}
-
-.json-box {
-  padding: 10px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-sunken);
-  max-height: 320px;
-  overflow: auto;
-}
-
-.muted {
-  margin: 0;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.table-box {
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  overflow: auto;
-  max-height: 320px;
-}
-
-.table-hint {
-  margin: 0;
-  padding: 5px 10px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-chip);
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11px;
-}
-
-th,
-td {
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--border-subtle);
-  text-align: left;
-  white-space: nowrap;
-  max-width: 260px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-th {
-  position: sticky;
-  top: 0;
-  background: var(--surface-chip);
-  color: var(--text-secondary);
-  font-weight: 600;
-}
-
-td {
-  color: var(--text-secondary);
-}
-
-/* 行可点击展开完整数据 */
-.data-row {
-  cursor: pointer;
-}
-
-.data-row:hover td {
-  background: var(--surface-chip);
-}
-
-.data-row.expanded td {
-  background: var(--surface-chip);
-}
-
-.row-caret {
-  flex: none;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-td .row-caret {
-  margin-right: 4px;
-}
-
-/* 对象/数组单元格：等宽字体提示这是一段 JSON */
-td.cell-object {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.row-detail td {
-  padding: 0;
-  background: var(--surface-sunken);
-  white-space: normal;
-  max-width: none;
-  overflow: visible;
-}
-
-.row-detail-tree {
-  max-height: 220px;
-  overflow: auto;
-  padding: 8px 10px;
-}
-
-.files {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.file {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-}
-
-.file-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1;
-}
-
-.file-key {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.file-path {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  word-break: break-all;
-}
-</style>

@@ -1,6 +1,7 @@
 import { app, safeStorage } from 'electron'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import os from 'node:os'
 import type { AppInfo, WorkspaceStats } from '@shared/types'
 import { getDatabasePath } from '../store/db'
 import { getSettings } from './config.service'
@@ -12,6 +13,36 @@ import { resolveBrowserExecutable } from '../playwright/resolve'
 import { collectProcessMetrics } from '../monitors/resource'
 
 const require = createRequire(import.meta.url)
+
+/**
+ * 整机 CPU 采样：os.cpus() 给的是累计时间片，必须两次取样做差。
+ * 模块加载时先存一份基线，第一次 app:stats 就能拿到真实区间占用。
+ */
+interface CpuTimes {
+  idle: number
+  total: number
+}
+
+function readCpuTimes(): CpuTimes {
+  let idle = 0
+  let total = 0
+  for (const cpu of os.cpus()) {
+    idle += cpu.times.idle
+    total += cpu.times.user + cpu.times.nice + cpu.times.sys + cpu.times.idle + cpu.times.irq
+  }
+  return { idle, total }
+}
+
+let lastCpuTimes = readCpuTimes()
+
+function readSystemCpu(): number {
+  const next = readCpuTimes()
+  const idle = next.idle - lastCpuTimes.idle
+  const total = next.total - lastCpuTimes.total
+  lastCpuTimes = next
+  if (total <= 0) return 0
+  return Math.min(100, Math.max(0, Math.round((1 - idle / total) * 100)))
+}
 
 function packageVersion(name: string): string {
   try {
@@ -71,7 +102,14 @@ export async function getWorkspaceStats(): Promise<WorkspaceStats> {
     successRateToday: run.successRateToday,
     runningCount: instances.filter((i) => i.status === 'running').length,
     queuedCount: instances.filter((i) => i.status === 'queued').length,
+    dailyRuns: runDao.daily(7),
     totalMemoryMb: Math.round(instances.reduce((sum, i) => sum + (i.metric?.memoryMb ?? 0), 0)),
-    appMemoryMb: Math.round(appWide.memoryMb)
+    appMemoryMb: Math.round(appWide.memoryMb),
+    // pidusage 会把进程树的 CPU 逐进程相加（多核可超过 100）：展示层按 0–100 归一
+    appCpuPercent: Math.min(100, Math.round(Math.max(0, appWide.cpu))),
+    // 整机指标：与「应用自身占用」分开，页面展示的是电脑真实负载
+    systemCpuPercent: readSystemCpu(),
+    systemMemoryUsedMb: Math.round((os.totalmem() - os.freemem()) / 1024 / 1024),
+    systemMemoryTotalMb: Math.round(os.totalmem() / 1024 / 1024)
   }
 }

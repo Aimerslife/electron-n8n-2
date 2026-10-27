@@ -4,11 +4,14 @@
  * 规范：轨道 #f1f5f9 + 8px 圆角 + 3px 内边距；激活段是**白底 + 耳语阴影**（把控件从
  * 着色轨道上抬起来，这是 Aura 允许阴影的两种场景之一），文字转 Ink / 600。
  *
- * 注：这里没有用 PrimeVue 的 SelectButton —— 它的主题 token 只有 root.borderRadius，
- * 无法表达「白底激活段 + 耳语阴影 + 轨道内边距」这一整套 Aura 特征，硬套会变成
- * 一堆靠猜类名的脆弱覆盖。分段控件只有 100 行，自己实现反而更可靠。
+ * 基于 PrimeVue SelectButton：它的 `#option` 插槽允许自定义段内容，图标与计数因此不会丢。
+ * 主题只给了 root.borderRadius，轨道底色 / 段高 / 白底激活段都靠带 `!` 的后代变体覆盖
+ * （主题是运行时注入、在 Uno 之后，同权重会被压回去）。
  */
+import SelectButton from 'primevue/selectbutton'
+import UiIcon from './UiIcon.vue'
 import type { SegmentItem } from './types'
+import type { IconName } from './icons'
 
 withDefaults(
   defineProps<{
@@ -21,105 +24,51 @@ withDefaults(
 )
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
+
+/** 段高/横向内边距按尺寸分档；其余视觉在基础类里统一覆盖 */
+const SIZE_CLASS: Record<'sm' | 'md', string> = {
+  sm: '[&_.p-togglebutton]:!h-[21px] [&_.p-togglebutton]:!px-[8px]',
+  md: '[&_.p-togglebutton]:!h-[25px] [&_.p-togglebutton]:!px-[12px]'
+}
+
+/** SelectButton 的根与段都带预设底色/描边，必须逐条压回去 */
+const BASE_CLASS = [
+  '!gap-[2px] !p-[3px] !border-0 !rounded-[var(--r-field)] !bg-subtle',
+  '[&_.p-togglebutton]:!m-0 [&_.p-togglebutton]:!min-h-0 [&_.p-togglebutton]:!border-0',
+  /* 所有段一律透明：选中态只靠文字/图标转 Ink 表达，避免轨道内部再出现一层白底圆角块 */
+  '[&_.p-togglebutton]:!bg-transparent',
+  // '[&_.p-togglebutton]:!items-center [&_.p-togglebutton]:!justify-center',
+  '[&_.p-togglebutton]:!rounded-[5px]',
+  '[&_.p-togglebutton]:!gap-[6px] [&_.p-togglebutton]:!whitespace-nowrap',
+  '[&_.p-togglebutton]:!py-0.5 [&_.p-togglebutton]:!text-[11px] [&_.p-togglebutton]:!font-500',
+  '[&_.p-togglebutton]:!leading-none [&_.p-togglebutton]:!text-[var(--text-secondary)]',
+  '[&_.p-togglebutton]:!shadow-none [&_.p-togglebutton]:!transition-colors',
+  '[&_.p-togglebutton]:!duration-[var(--t-fast)]',
+  '[&_.p-togglebutton:not(.p-togglebutton-checked):hover]:!text-[var(--text-primary)]',
+  '[&_.p-togglebutton-checked]:!font-600',
+  '[&_.p-togglebutton-checked]:!text-[var(--text-primary)]'
+]
 </script>
 
 <template>
-  <div class="ui-segmented" :class="[`s-${size}`, { block }]" role="tablist">
-    <button
-      v-for="item in items"
-      :key="item.value"
-      class="seg"
-      :class="{ active: item.value === modelValue }"
-      :disabled="item.disabled"
-      role="tab"
-      :aria-selected="item.value === modelValue"
-      type="button"
-      @click="emit('update:modelValue', item.value)"
-    >
-      <span v-if="item.icon" :class="item.icon" />
-      <span class="label">{{ item.label }}</span>
-      <span v-if="item.count !== undefined" class="count">{{ item.count }}</span>
-    </button>
-  </div>
+  <SelectButton
+    :model-value="modelValue"
+    :options="items"
+    option-value="value"
+    option-label="label"
+    option-disabled="disabled"
+    :allow-empty="false"
+    :class="[
+      BASE_CLASS,
+      SIZE_CLASS[size],
+      block ? '!flex !w-full [&_.p-togglebutton]:!flex-1' : '!inline-flex'
+    ]"
+    @update:model-value="emit('update:modelValue', $event as string)"
+  >
+    <template #option="{ option }">
+      <UiIcon v-if="option.icon" :name="option.icon as IconName" />
+      <span>{{ option.label }}</span>
+      <span v-if="option.count !== undefined" class="text-[11px] font-600 tabular opacity-70">{{ option.count }}</span>
+    </template>
+  </SelectButton>
 </template>
-
-<style scoped>
-/* 轨道 */
-.ui-segmented {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border-radius: var(--r-field);
-  background: var(--surface-chip);
-}
-
-.ui-segmented.block {
-  display: flex;
-  width: 100%;
-}
-
-.ui-segmented.block .seg {
-  flex: 1;
-}
-
-/* 段 */
-.seg {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border: none;
-  border-radius: var(--r-chip);
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease),
-    box-shadow var(--t-fast) var(--ease);
-}
-
-.seg:focus-visible {
-  outline: 1px solid var(--ring-border);
-  outline-offset: 0;
-}
-
-.seg:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.s-sm .seg {
-  height: 21px;
-  padding: 0 8px;
-  font-size: var(--fs-control-sm);
-}
-
-.s-md .seg {
-  height: 25px;
-  padding: 0 12px;
-  font-size: var(--fs-control-sm);
-}
-
-.seg:not(.active):hover {
-  color: var(--text-primary);
-}
-
-/* 激活段：白底 + 耳语阴影 + Ink 字（Aura 唯一允许给控件加阴影的场景） */
-.seg.active {
-  background: var(--surface-panel);
-  box-shadow: var(--shadow-1);
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.count {
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  opacity: 0.7;
-}
-</style>

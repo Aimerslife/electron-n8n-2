@@ -24,7 +24,7 @@ import { mainLog } from '../utils/logger'
 import { nowIso } from '../utils/id'
 
 const TICK_MS = 15_000
-/** 同一项目两次调度触发之间的最小间隔：吸收时钟抖动与重复 tick */
+/** 全局兜底最小间隔：吸收时钟抖动与重复 tick；项目可配更大的「触发频率限制」 */
 const MIN_GAP_MS = 10_000
 
 let timer: NodeJS.Timeout | null = null
@@ -199,9 +199,10 @@ async function tick(): Promise<void> {
         continue
       }
 
-      // 最小间隔：防连发
-      if (project.lastRunAt && now - new Date(project.lastRunAt).getTime() < MIN_GAP_MS) {
-        advance(project, '与上次调度间隔过近，跳过本次计划')
+      // 最小间隔：全局防抖（时钟抖动/重复 tick）与项目级「触发频率限制」取大
+      const minGap = Math.max(MIN_GAP_MS, project.minIntervalMs ?? 0)
+      if (project.lastRunAt && now - new Date(project.lastRunAt).getTime() < minGap) {
+        advance(project, `与上次触发间隔不足 ${Math.round(minGap / 1000)}s，跳过本次计划`)
         continue
       }
 

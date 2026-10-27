@@ -130,6 +130,37 @@ async function setQuota(key: 'maxMemoryMB' | 'maxBrowsers' | 'maxPages', value: 
   await store.patchProject({ resource: { ...quota.value, [key]: Math.max(0, Math.round(value)) } })
 }
 
+/* ---------------- 失败重试与触发频率（M6） ---------------- */
+
+const retryPolicy = computed(
+  () => store.project?.retryPolicy ?? { count: 0, intervalMs: 0 }
+)
+/** 秒是给用户看的单位：cron 粒度是分钟，毫秒输入没有意义 */
+const minIntervalSec = computed(() => Math.round((store.project?.minIntervalMs ?? 0) / 1000))
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(value)))
+}
+
+async function setRetryCount(value: number): Promise<void> {
+  if (!store.project || !Number.isFinite(value)) return
+  await store.patchProject({
+    retryPolicy: { count: clamp(value, 0, 10), intervalMs: retryPolicy.value.intervalMs }
+  })
+}
+
+async function setRetryIntervalMs(value: number): Promise<void> {
+  if (!store.project || !Number.isFinite(value)) return
+  await store.patchProject({
+    retryPolicy: { count: retryPolicy.value.count, intervalMs: clamp(value, 0, 600_000) }
+  })
+}
+
+async function setMinIntervalSec(value: number): Promise<void> {
+  if (!store.project || !Number.isFinite(value)) return
+  await store.patchProject({ minIntervalMs: clamp(value, 0, 86_400) * 1000 })
+}
+
 /* ---------------- 定时调度（cron，可视化配置） ---------------- */
 
 const cronDraft = ref('')
@@ -244,6 +275,11 @@ const scheduleHint = computed(() => {
 
 function openWorkflow(): void {
   if (!state.value) return
+  // 子项目：直接进入被嵌套项目的编排画布
+  if (state.value.kind === 'project') {
+    if (state.value.projectId) void router.push(`/project/${state.value.projectId}`)
+    return
+  }
   // 带上项目上下文：编辑器据此展示「上游节点输出」面板，可拖拽引用上游数据
   void router.push({
     path: `/workflow/${state.value.workflowId}`,
@@ -261,11 +297,21 @@ function removeSelected(): void {
 function isPlainObject(value: unknown): boolean {
   return !!value && typeof value === 'object'
 }
+
+/* 反复出现的结构类名收敛成常量：UnoCSS 扫描的是文件文本，script 里的完整类名同样会被收集 */
+const BLOCK_CLASS =
+  'mt-[16px] border-t pt-[14px] first:mt-0 first:border-t-0 first:pt-0 [border-color:var(--border-subtle)]'
+const BLOCK_TITLE_CLASS = 'mb-[8px] text-[11px] font-600 text-2'
+const MUTED_CLASS = 'm-0 mt-[8px] text-[11px] text-3'
+const JSON_BOX_CLASS =
+  'max-h-[260px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[10px] py-[8px]'
+const OUTPUT_EMPTY_CLASS =
+  'flex items-center gap-[6px] rounded-[var(--r-card)] border border-dashed border-hairline px-[12px] py-[10px] text-[11px] text-3'
 </script>
 
 <template>
-  <aside class="inspector">
-    <header class="head hairline-b">
+  <aside class="flex flex-none flex-col min-h-0 border-l border-hairline surface-panel">
+    <header class="flex h-[34px] flex-none items-center border-b border-hairline px-[10px]">
       <UiSegmented
         v-model="tab"
         size="sm"
@@ -276,20 +322,20 @@ function isPlainObject(value: unknown): boolean {
       />
     </header>
 
-    <div class="body scroll-area">
+    <div class="flex-1 min-h-0 p-[12px] scroll-area">
       <!-- ============ 节点详情 ============ -->
       <template v-if="tab === 'node' && state">
-        <section class="block">
-          <div class="title-row">
-            <h3 class="title" :title="state.name">{{ state.name }}</h3>
+        <section :class="BLOCK_CLASS">
+          <div class="flex items-center justify-between gap-[8px]">
+            <h3 class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-600 text-1" :title="state.name">{{ state.name }}</h3>
             <UiBadge size="sm" :tone="STATUS_TONE[nodeStatus]">
               <UiStatusDot :status="nodeStatus" :size="6" />
               {{ STATUS_LABEL[nodeStatus] }}
             </UiBadge>
           </div>
-          <div class="actions">
+          <div class="mt-[10px] flex items-center gap-[6px]">
             <UiButton variant="secondary" size="sm" icon="pen-line" @click="openWorkflow">
-              {{ t('project.inspector.editWorkflow') }}
+              {{ state.kind === 'project' ? t('project.inspector.openProject') : t('project.inspector.editWorkflow') }}
             </UiButton>
             <UiIconButton
               icon="trash"
@@ -298,117 +344,139 @@ function isPlainObject(value: unknown): boolean {
               @click="removeSelected"
             />
           </div>
-          <p v-if="step?.durationMs != null" class="mono muted">
+          <p
+            v-if="step?.durationMs != null"
+            :class="[MUTED_CLASS, 'font-[var(--font-mono)]']"
+          >
             {{ t('project.inspector.runDuration', { duration: formatDuration(step.durationMs) }) }}
           </p>
         </section>
 
         <!-- 输出：节点卡运行按钮的查看入口（画布节点不再展示输入，输出统一在右侧看） -->
-        <section class="block">
-          <h4 class="block-title">{{ t('project.inspector.blockOutput') }}</h4>
-          <div v-if="step && step.status === 'success' && step.output != null" class="json-box">
+        <section :class="BLOCK_CLASS">
+          <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.blockOutput') }}</h4>
+          <div v-if="step && step.status === 'success' && step.output != null" :class="JSON_BOX_CLASS">
             <JsonTree :data="step.output" :expand-depth="2" />
           </div>
-          <div v-else-if="step && step.status === 'success'" class="output-empty">
+          <div v-else-if="step && step.status === 'success'" :class="OUTPUT_EMPTY_CLASS">
             {{ t('project.inspector.noData') }}
           </div>
-          <div v-else-if="step && step.status === 'running'" class="output-empty running">
-            <UiIcon name="spinner" class="spin" />
+          <div v-else-if="step && step.status === 'running'" :class="[OUTPUT_EMPTY_CLASS, 'text-2']">
+            <UiIcon name="spinner" class="animate-spin" />
             {{ t('project.inspector.runningOutput') }}
           </div>
-          <div v-else class="output-empty">
+          <div v-else :class="OUTPUT_EMPTY_CLASS">
             {{ t('project.inspector.noOutput') }}
           </div>
         </section>
 
         <!-- 失败详情：验收要求「错误详情可查」 -->
-        <section v-if="step && (step.status === 'failed' || step.status === 'skipped')" class="block">
-          <h4 class="block-title">{{ t('project.inspector.failDetail') }}</h4>
+        <section v-if="step && (step.status === 'failed' || step.status === 'skipped')" :class="BLOCK_CLASS">
+          <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.failDetail') }}</h4>
           <UiInlineError
             icon="exclamation-circle"
             :message="step.error || t('project.inspector.runFailed')"
             :detail="step.stack"
           />
 
-          <h4 class="block-title">{{ t('project.inspector.contextSnapshot') }}</h4>
-          <div v-if="isPlainObject(step.inputs)" class="json-box">
+          <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.contextSnapshot') }}</h4>
+          <div v-if="isPlainObject(step.inputs)" :class="JSON_BOX_CLASS">
             <JsonTree :data="step.inputs" :expand-depth="2" />
           </div>
-          <p v-else class="muted">{{ t('project.inspector.noInputs') }}</p>
+          <p v-else :class="MUTED_CLASS">{{ t('project.inspector.noInputs') }}</p>
         </section>
 
-        <section class="block">
-          <h4 class="block-title">{{ t('project.inspector.reference') }}</h4>
-          <dl class="kv">
-            <dt>{{ t('project.inspector.refWorkflow') }}</dt>
-            <dd class="mono">{{ state.workflowId }}</dd>
-            <dt>{{ t('project.inspector.refNodeKey') }}</dt>
-            <dd class="mono">{{ state.nodeKey }}</dd>
-            <dt>{{ t('project.inspector.refVersion') }}</dt>
-            <dd>
-              <template v-if="state.pinnedVersion !== null">
-                {{ t('project.inspector.publishedSnapshot', { version: state.pinnedVersion }) }}
-                <span v-if="state.draftBehind" class="warn-text">{{ t('project.inspector.draftBehind') }}</span>
-              </template>
-              <template v-else-if="state.versionId">{{ t('project.inspector.snapshotInvalidRetry') }}</template>
-              <template v-else>{{ t('project.inspector.followDraftFull') }}</template>
+        <section :class="BLOCK_CLASS">
+          <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.reference') }}</h4>
+          <dl class="m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-[10px] gap-y-[6px] text-[11px] [&_dd]:m-0 [&_dd]:break-all [&_dd]:text-2 [&_dt]:text-3">
+            <dt>{{ state.kind === 'project' ? t('project.inspector.refProject') : t('project.inspector.refWorkflow') }}</dt>
+            <dd class="font-[var(--font-mono)]">
+              {{ state.kind === 'project' ? state.projectId : state.workflowId }}
             </dd>
+            <dt>{{ t('project.inspector.refNodeKey') }}</dt>
+            <dd class="font-[var(--font-mono)]">{{ state.nodeKey }}</dd>
+            <template v-if="state.kind === 'workflow'">
+              <dt>{{ t('project.inspector.refVersion') }}</dt>
+              <dd>
+                <template v-if="state.pinnedVersion !== null">
+                  {{ t('project.inspector.publishedSnapshot', { version: state.pinnedVersion }) }}
+                  <span v-if="state.draftBehind" class="text-[var(--state-warning-text)]">{{ t('project.inspector.draftBehind') }}</span>
+                </template>
+                <template v-else-if="state.versionId">{{ t('project.inspector.snapshotInvalidRetry') }}</template>
+                <template v-else>{{ t('project.inspector.followDraftFull') }}</template>
+              </dd>
+            </template>
+            <template v-else>
+              <dt>{{ t('project.inspector.refVersion') }}</dt>
+              <dd>{{ t('project.inspector.projectFollowsOwnStatus') }}</dd>
+            </template>
             <dt>{{ t('project.inspector.refUpdated') }}</dt>
             <dd>{{ state.workflow ? formatRelative(state.workflow.updatedAt) : '—' }}</dd>
           </dl>
         </section>
 
-        <section class="block">
-          <h4 class="block-title">{{ t('project.inspector.portsTitle') }}</h4>
-          <div class="ports">
-            <div class="port">
-              <span class="port-dir">{{ t('project.inspector.portIn') }}</span>
-              <span class="port-name">{{ t('project.inspector.portIn') }}</span>
-              <span class="port-type mono">{{ PORT_TYPE_LABEL.any }}</span>
+        <section :class="BLOCK_CLASS">
+          <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.portsTitle') }}</h4>
+          <div class="flex flex-col gap-[4px]">
+            <div class="grid grid-cols-[34px_minmax(0,1fr)_auto] items-center gap-[8px] rounded-[var(--r-chip)] bg-subtle px-[8px] py-[5px] text-[11px]">
+              <span class="text-[11px] text-3">{{ t('project.inspector.portIn') }}</span>
+              <span class="overflow-hidden text-ellipsis whitespace-nowrap text-1">{{ t('project.inspector.portIn') }}</span>
+              <span class="font-[var(--font-mono)] text-[11px] text-3">{{ PORT_TYPE_LABEL.any }}</span>
             </div>
-            <div v-for="port in state.ports.outputs" :key="port.key" class="port">
-              <span class="port-dir">{{ t('project.inspector.portOut') }}</span>
-              <span class="port-name">{{ port.label }}</span>
-              <span class="port-type mono">{{ PORT_TYPE_LABEL[port.dataType] }}</span>
+            <div
+              v-for="port in state.ports.outputs"
+              :key="port.key"
+              class="grid grid-cols-[34px_minmax(0,1fr)_auto] items-center gap-[8px] rounded-[var(--r-chip)] bg-subtle px-[8px] py-[5px] text-[11px]"
+            >
+              <span class="text-[11px] text-3">{{ t('project.inspector.portOut') }}</span>
+              <span class="overflow-hidden text-ellipsis whitespace-nowrap text-1">{{ port.label }}</span>
+              <span class="font-[var(--font-mono)] text-[11px] text-3">{{ PORT_TYPE_LABEL[port.dataType] }}</span>
             </div>
           </div>
-          <p class="muted tiny">
+          <p :class="[MUTED_CLASS, 'leading-[1.5]']">
             {{ t('project.inspector.portsNote') }}
           </p>
         </section>
 
-        <section v-if="step && step.logs.length" class="block">
-          <h4 class="block-title">{{ t('project.inspector.stepLogs') }}</h4>
-          <div class="logs mono">
-            <div v-for="(line, index) in step.logs" :key="index" class="log-line">{{ line }}</div>
+        <section v-if="step && step.logs.length" :class="BLOCK_CLASS">
+          <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.stepLogs') }}</h4>
+          <div class="max-h-[200px] overflow-auto font-[var(--font-mono)] text-[11px] leading-[1.6]">
+            <div v-for="(line, index) in step.logs" :key="index" class="break-words py-[1px] text-2">{{ line }}</div>
           </div>
         </section>
 
-        <section v-if="nodeIssues.length" class="block">
-          <h4 class="block-title">{{ t('project.inspector.issuesTitle') }}</h4>
-          <div v-for="issue in nodeIssues" :key="issue.message" class="issue" :class="issue.level">
+        <section v-if="nodeIssues.length" :class="BLOCK_CLASS">
+          <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.issuesTitle') }}</h4>
+          <div
+            v-for="issue in nodeIssues"
+            :key="issue.message"
+            class="flex w-full gap-[7px] border rounded-[var(--r-chip)] px-[9px] py-[8px] text-left text-[11px] leading-[1.45] [font-family:inherit]"
+            :class="issue.level === 'error'
+              ? '!border-[var(--state-danger)] bg-[var(--state-danger-soft)] text-1'
+              : '!border-[var(--state-warning)] bg-[var(--state-warning-soft)] text-1'"
+          >
             <UiIcon :name="issue.level === 'error' ? 'times-circle' : 'exclamation-triangle'" />
-            <span>{{ issue.message }}</span>
+            <span class="min-w-0 break-words">{{ issue.message }}</span>
           </div>
         </section>
       </template>
 
       <!-- ============ 项目设置 ============ -->
       <template v-else>
-        <section class="block">
-          <div class="title-row">
-            <h3 class="title">{{ t('project.inspector.settingsTitle') }}</h3>
+        <section :class="BLOCK_CLASS">
+          <div class="flex items-center justify-between gap-[8px]">
+            <h3 class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-600 text-1">{{ t('project.inspector.settingsTitle') }}</h3>
             <UiBadge size="sm" :tone="store.status === 'published' ? 'inverse' : 'muted'">
               {{ projectStatusLabel }}
             </UiBadge>
           </div>
-          <p class="muted tiny">
+          <p :class="[MUTED_CLASS, 'leading-[1.5]']">
             {{ t('project.inspector.overview', { nodes: store.canvas.nodes.length, edges: store.canvas.edges.length }) }}
             <template v-if="runId">{{ t('project.inspector.recentRun', { id: runId }) }}</template>
           </p>
         </section>
 
-        <section class="block">
+        <section :class="BLOCK_CLASS">
           <UiField :label="t('project.inspector.nameLabel')">
             <UiInput v-model="nameDraft" block @enter="saveName" @blur="saveName" />
           </UiField>
@@ -423,8 +491,8 @@ function isPlainObject(value: unknown): boolean {
           </UiField>
         </section>
 
-        <section class="block">
-          <h4 class="block-title">{{ t('project.inspector.triggerTitle') }}</h4>
+        <section :class="BLOCK_CLASS">
+          <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.triggerTitle') }}</h4>
           <UiSegmented
             v-model="trigger"
             size="sm"
@@ -434,7 +502,7 @@ function isPlainObject(value: unknown): boolean {
               { value: 'cron', label: t('project.inspector.triggerCron') }
             ]"
           />
-          <p v-if="scheduleHint" class="muted tiny">{{ scheduleHint }}</p>
+          <p v-if="scheduleHint" :class="[MUTED_CLASS, 'leading-[1.5]']">{{ scheduleHint }}</p>
 
           <template v-if="trigger === 'cron'">
             <UiField :label="t('project.inspector.cronExprLabel')" :hint="t('project.inspector.cronExprHint')">
@@ -457,22 +525,25 @@ function isPlainObject(value: unknown): boolean {
               />
             </UiField>
 
-            <div class="schedule">
+            <div class="my-[10px] flex flex-col gap-[6px]">
               <template v-if="preview?.valid">
-                <div class="state-row">
-                  <span class="state-label">{{ t('project.inspector.triggerDescLabel') }}</span>
-                  <span class="state-value">{{ cronText }}</span>
+                <div class="grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-[8px] text-[11px]">
+                  <span class="text-3">{{ t('project.inspector.triggerDescLabel') }}</span>
+                  <span class="break-words text-2">{{ cronText }}</span>
                 </div>
-                <div class="state-row">
-                  <span class="state-label">{{ t('project.inspector.upcomingLabel') }}</span>
-                  <span class="state-value mono">
+                <div class="grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-[8px] text-[11px]">
+                  <span class="text-3">{{ t('project.inspector.upcomingLabel') }}</span>
+                  <span class="break-words font-[var(--font-mono)] text-2">
                     {{ preview.times.map((time) => formatTime(time).slice(5, 16)).join(' · ') }}
                   </span>
                 </div>
               </template>
-              <div v-else-if="preview && !preview.valid" class="issue error">
+              <div
+                v-else-if="preview && !preview.valid"
+                class="flex w-full gap-[7px] border rounded-[var(--r-chip)] px-[9px] py-[8px] text-left text-[11px] leading-[1.45] !border-[var(--state-danger)] bg-[var(--state-danger-soft)] text-1 [font-family:inherit]"
+              >
                 <UiIcon name="times-circle" />
-                <span class="issue-text">{{ preview.error }}</span>
+                <span class="min-w-0 break-words">{{ preview.error }}</span>
               </div>
             </div>
 
@@ -487,27 +558,27 @@ function isPlainObject(value: unknown): boolean {
               />
             </UiField>
 
-            <div class="state-row">
-              <span class="state-label">{{ t('project.inspector.nextRunLabel') }}</span>
-              <span class="state-value mono">
+            <div class="grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-[8px] text-[11px]">
+              <span class="text-3">{{ t('project.inspector.nextRunLabel') }}</span>
+              <span class="break-words font-[var(--font-mono)] text-2">
                 <template v-if="nextRun">
                   {{ formatTime(nextRun) }}（{{ formatRelative(nextRun) }}）
                 </template>
                 <template v-else>{{ t('project.inspector.notScheduled') }}</template>
               </span>
             </div>
-            <div v-if="lastRun" class="state-row">
-              <span class="state-label">{{ t('project.inspector.lastRunLabel') }}</span>
-              <span class="state-value mono">
+            <div v-if="lastRun" class="grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-[8px] text-[11px]">
+              <span class="text-3">{{ t('project.inspector.lastRunLabel') }}</span>
+              <span class="break-words font-[var(--font-mono)] text-2">
                 {{ formatTime(lastRun) }}（{{ formatRelative(lastRun) }}）
               </span>
             </div>
           </template>
         </section>
 
-        <section class="block">
-          <h4 class="block-title">{{ t('project.inspector.quotaTitle') }}</h4>
-          <div class="quota">
+        <section :class="BLOCK_CLASS">
+          <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.quotaTitle') }}</h4>
+          <div class="flex flex-col gap-[8px]">
             <UiField :label="t('project.inspector.memoryLabel')" inline>
               <UiInput
                 size="sm"
@@ -533,22 +604,56 @@ function isPlainObject(value: unknown): boolean {
               />
             </UiField>
           </div>
-          <p class="muted tiny">{{ t('project.inspector.quotaNote') }}</p>
+          <p :class="[MUTED_CLASS, 'leading-[1.5]']">{{ t('project.inspector.quotaNote') }}</p>
         </section>
 
-        <section class="block">
-          <h4 class="block-title">{{ t('project.inspector.checklistTitle') }}</h4>
-          <div v-if="store.issues.length" class="issues">
-            <button
+        <section :class="BLOCK_CLASS">
+          <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.retryTitle') }}</h4>
+          <div class="flex flex-col gap-[8px]">
+            <UiField :label="t('project.inspector.retryCountLabel')" inline>
+              <UiInput
+                size="sm"
+                type="number"
+                :model-value="String(retryPolicy.count)"
+                @update:model-value="setRetryCount(Number($event))"
+              />
+            </UiField>
+            <UiField :label="t('project.inspector.retryIntervalLabel')" inline>
+              <UiInput
+                size="sm"
+                type="number"
+                :model-value="String(retryPolicy.intervalMs)"
+                @update:model-value="setRetryIntervalMs(Number($event))"
+              />
+            </UiField>
+            <UiField :label="t('project.inspector.minIntervalLabel')" inline>
+              <UiInput
+                size="sm"
+                type="number"
+                :model-value="String(minIntervalSec)"
+                @update:model-value="setMinIntervalSec(Number($event))"
+              />
+            </UiField>
+          </div>
+          <p :class="[MUTED_CLASS, 'leading-[1.5]']">{{ t('project.inspector.retryNote') }}</p>
+        </section>
+
+        <section :class="BLOCK_CLASS">
+          <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.checklistTitle') }}</h4>
+          <div v-if="store.issues.length" class="flex flex-col gap-[6px]">
+            <UiButton
               v-for="issue in store.issues"
               :key="issue.message"
-              class="issue clickable"
-              :class="issue.level"
+              variant="bare"
+              class="flex w-full cursor-pointer gap-[7px] border rounded-[var(--r-chip)] px-[9px] py-[8px] text-left text-[11px] leading-[1.45] hover:!border-[var(--text-tertiary)]"
+              :class="issue.level === 'error'
+                ? '!border-[var(--state-danger)] bg-[var(--state-danger-soft)] text-1'
+                : '!border-[var(--state-warning)] bg-[var(--state-warning-soft)] text-1'"
               @click="issue.nodeKey && emit('select', issue.nodeKey)"
             >
               <UiIcon :name="issue.level === 'error' ? 'times-circle' : 'exclamation-triangle'" />
-              <span class="issue-text">{{ issue.message }}</span>
-            </button>
+              <span class="min-w-0 break-words">{{ issue.message }}</span>
+            </UiButton>
           </div>
           <UiEmpty
             v-else
@@ -562,256 +667,3 @@ function isPlainObject(value: unknown): boolean {
     </div>
   </aside>
 </template>
-
-<style scoped>
-.inspector {
-  display: flex;
-  flex-direction: column;
-  flex: none;
-  min-height: 0;
-  border-left: 1px solid var(--border-default);
-  background: var(--surface-panel);
-}
-
-.head {
-  display: flex;
-  align-items: center;
-  flex: none;
-  height: 34px;
-  padding: 0 10px;
-}
-
-.body {
-  flex: 1;
-  min-height: 0;
-  padding: 12px;
-}
-
-.block + .block {
-  margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.block-title {
-  margin: 0 0 8px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.title-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.title {
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 10px;
-}
-
-.muted {
-  margin: 8px 0 0;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.tiny {
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.warn-text {
-  color: var(--state-warning-text);
-}
-
-.json-box {
-  max-height: 260px;
-  padding: 8px 10px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-sunken);
-  overflow: auto;
-}
-
-.output-empty {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: var(--r-card);
-  border: 1px dashed var(--border-default);
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.output-empty.running {
-  color: var(--text-secondary);
-}
-
-.output-empty .spin {
-  animation: spin 0.9s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.kv {
-  display: grid;
-  grid-template-columns: 76px minmax(0, 1fr);
-  gap: 6px 10px;
-  margin: 0;
-  font-size: 11px;
-}
-
-.kv dt {
-  color: var(--text-tertiary);
-}
-
-.kv dd {
-  margin: 0;
-  color: var(--text-secondary);
-  word-break: break-all;
-}
-
-.ports {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.port {
-  display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 8px;
-  border-radius: var(--r-chip);
-  background: var(--surface-chip);
-  font-size: 11px;
-}
-
-.port-dir {
-  color: var(--text-tertiary);
-  font-size: 11px;
-}
-
-.port-name {
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.port-type {
-  color: var(--text-tertiary);
-  font-size: 11px;
-}
-
-.logs {
-  max-height: 200px;
-  overflow: auto;
-  font-size: 11px;
-  line-height: 1.6;
-}
-
-.log-line {
-  padding: 1px 0;
-  color: var(--text-secondary);
-  word-break: break-word;
-}
-
-.issues {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.issue {
-  display: flex;
-  gap: 7px;
-  width: 100%;
-  padding: 8px 9px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-chip);
-  background: var(--surface-panel);
-  font-family: inherit;
-  font-size: 11px;
-  line-height: 1.45;
-  text-align: left;
-  color: var(--text-secondary);
-}
-
-.issue.clickable {
-  cursor: pointer;
-}
-
-.issue.clickable:hover {
-  border-color: var(--text-tertiary);
-}
-
-.issue.error {
-  border-color: var(--state-danger);
-  background: var(--state-danger-soft);
-  color: var(--text-primary);
-}
-
-.issue.warning {
-  border-color: var(--state-warning);
-  background: var(--state-warning-soft);
-  color: var(--text-primary);
-}
-
-.issue-text {
-  min-width: 0;
-  word-break: break-word;
-}
-
-.quota {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-/* 调度状态：标签 + 值两列，值一律等宽（时间是数字，抖动会让人误以为在变） */
-.schedule {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 10px 0;
-}
-
-.state-row {
-  display: grid;
-  grid-template-columns: 62px minmax(0, 1fr);
-  gap: 8px;
-  align-items: baseline;
-  font-size: 11px;
-}
-
-.state-label {
-  color: var(--text-tertiary);
-}
-
-.state-value {
-  color: var(--text-secondary);
-  word-break: break-word;
-}
-</style>

@@ -7,6 +7,7 @@ export const CH = {
   app: {
     info: 'app:info',
     stats: 'app:stats',
+    checkUpdate: 'app:checkUpdate',
     openExternal: 'app:openExternal',
     pickDirectory: 'app:pickDirectory',
     /** 选择数据文件（M7 数据源表单） */

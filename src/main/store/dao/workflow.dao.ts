@@ -17,6 +17,7 @@ interface WorkflowRow {
   type: string
   description: string | null
   tags_json: string | null
+  folder: string | null
   draft_json: string
   target_url: string | null
   login_mode: string
@@ -53,6 +54,7 @@ function mapWorkflow(row: WorkflowRow): Workflow {
     type: row.type as WorkflowType,
     description: row.description,
     tags: safeParse<string[]>(row.tags_json, []),
+    folder: row.folder ?? null,
     draft: safeParse<WorkflowGraph>(row.draft_json, EMPTY_GRAPH),
     targetUrl: row.target_url,
     loginMode: (row.login_mode as LoginMode) ?? 'guest',
@@ -111,6 +113,8 @@ export const workflowDao = {
     name: string
     type: WorkflowType
     description: string | null
+    tags?: string[]
+    folder?: string | null
     draft: WorkflowGraph
     targetUrl: string | null
     loginMode: LoginMode
@@ -122,15 +126,16 @@ export const workflowDao = {
     getDb()
       .prepare(
         `INSERT INTO workflow
-          (id, name, type, description, tags_json, draft_json, target_url, login_mode, credential_id, env_json, archived, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+          (id, name, type, description, tags_json, folder, draft_json, target_url, login_mode, credential_id, env_json, archived, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
       )
       .run(
         id,
         input.name,
         input.type,
         input.description,
-        JSON.stringify([]),
+        JSON.stringify(input.tags ?? []),
+        input.folder ?? null,
         JSON.stringify(input.draft),
         input.targetUrl,
         input.loginMode,
@@ -150,6 +155,7 @@ export const workflowDao = {
       name: string
       description: string | null
       tags: string[]
+      folder: string | null
       draft: WorkflowGraph
       targetUrl: string | null
       loginMode: LoginMode
@@ -168,6 +174,7 @@ export const workflowDao = {
     if (patch.name !== undefined) push('name', patch.name)
     if (patch.description !== undefined) push('description', patch.description)
     if (patch.tags !== undefined) push('tags_json', JSON.stringify(patch.tags))
+    if (patch.folder !== undefined) push('folder', patch.folder)
     if (patch.draft !== undefined) push('draft_json', JSON.stringify(patch.draft))
     if (patch.targetUrl !== undefined) push('target_url', patch.targetUrl)
     if (patch.loginMode !== undefined) push('login_mode', patch.loginMode)
@@ -304,6 +311,7 @@ export const workflowDao = {
         targetUrl: workflow.targetUrl,
         loginMode: workflow.loginMode,
         tags: workflow.tags,
+        folder: workflow.folder,
         archived: workflow.archived,
         nodeCount: workflow.draft.nodes.length,
         createdAt: workflow.createdAt,

@@ -1,4 +1,5 @@
 import type {
+  DailyRunStats,
   NodeStatus,
   RunNodeEvent,
   RunRecord,
@@ -437,5 +438,44 @@ export const runDao = {
       successRateToday: row.total ? (row.success ?? 0) / row.total : 0,
       runningCount: running
     }
+  },
+
+  /**
+   * 最近 N 天逐日统计（本地时区）。
+   * 逐日查而不是 `GROUP BY date(started_at)`：SQLite 的 date() 按 UTC 切日，
+   * 东八区会把 08:00 前的运行算到前一天。7 次索引范围查询代价可以忽略。
+   */
+  daily(days: number): DailyRunStats[] {
+    const db = getDb()
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+
+    const out: DailyRunStats[] = []
+    for (let offset = days - 1; offset >= 0; offset -= 1) {
+      const start = new Date(today)
+      start.setDate(start.getDate() - offset)
+      const end = new Date(start)
+      end.setDate(end.getDate() + 1)
+
+      const row = db
+        .prepare<[string, string], { total: number; success: number; failed: number }>(
+          `SELECT COUNT(*) AS total,
+                  SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS success,
+                  SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+             FROM run_record
+            WHERE started_at >= ? AND started_at < ? AND is_test = 0`
+        )
+        .get(start.toISOString(), end.toISOString()) ?? { total: 0, success: 0, failed: 0 }
+
+      const month = String(start.getMonth() + 1).padStart(2, '0')
+      const day = String(start.getDate()).padStart(2, '0')
+      out.push({
+        date: `${start.getFullYear()}-${month}-${day}`,
+        total: row.total ?? 0,
+        success: row.success ?? 0,
+        failed: row.failed ?? 0
+      })
+    }
+    return out
   }
 }

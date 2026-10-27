@@ -12,38 +12,15 @@ withDefaults(defineProps<{ text?: string; compact?: boolean }>(), { text: '' })
 </script>
 
 <template>
-  <div class="ui-loading" :class="{ compact }" role="status" aria-live="polite">
-    <UiIcon name="spinner" class="spin" />
+  <div
+    class="flex items-center gap-[8px] text-3"
+    :class="compact
+      ? 'flex-none justify-start py-[10px] px-[var(--pad-panel)] text-[11px]'
+      : 'flex-1 justify-center py-[32px] px-[16px] text-[12px]'"
+    role="status"
+    aria-live="polite"
+  >
+    <UiIcon name="spinner" class="animate-spin" />
     <span v-if="text">{{ text }}</span>
   </div>
 </template>
-
-<style scoped>
-.ui-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  flex: 1;
-  padding: 32px 16px;
-  font-size: 12px;
-  color: var(--text-tertiary);
-}
-
-.ui-loading.compact {
-  flex: none;
-  justify-content: flex-start;
-  padding: 10px var(--pad-panel);
-  font-size: 11px;
-}
-
-.spin {
-  animation: ui-loading-spin 0.9s linear infinite;
-}
-
-@keyframes ui-loading-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-</style>

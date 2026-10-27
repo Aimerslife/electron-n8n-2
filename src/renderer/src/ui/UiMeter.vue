@@ -2,6 +2,8 @@
 /**
  * 细进度条：资源占用 / 任务进度。
  * Aura 规范：轨道 4px、999px 圆角、填充用 Ink；只有进入 warning / danger 时才换成状态色。
+ *
+ * 宽度/高度/底色都是运行时数据，走内联样式；形状与过渡交给 UnoCSS。
  */
 import type { Tone } from './types'
 
@@ -42,23 +44,12 @@ const color = computed(() => {
 
 <template>
   <div
-    class="ui-meter"
+    class="w-full overflow-hidden rounded-full"
     :style="{ height: `${height}px`, background: showTrack ? 'var(--surface-chip)' : 'transparent' }"
   >
-    <div class="fill" :style="{ width: `${pct}%`, background: color }" />
+    <div
+      class="h-full rounded-full transition-all duration-[var(--t-base)] ease-[var(--ease)]"
+      :style="{ width: `${pct}%`, background: color }"
+    />
   </div>
 </template>
-
-<style scoped>
-.ui-meter {
-  width: 100%;
-  border-radius: var(--r-pill);
-  overflow: hidden;
-}
-
-.fill {
-  height: 100%;
-  border-radius: var(--r-pill);
-  transition: width var(--t-base) var(--ease), background var(--t-base) var(--ease);
-}
-</style>

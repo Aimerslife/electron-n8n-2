@@ -2,7 +2,7 @@
  * 节点执行器注册表 —— 引擎的插件化入口。
  * 新增节点类型只需注册执行器，引擎与状态机无需改动。
  */
-import type { WorkflowNode } from '@shared/types'
+import type { NodeRetryPolicy, WorkflowNode } from '@shared/types'
 
 export interface RunContext {
   runId: string
@@ -37,6 +37,11 @@ export interface RunContext {
   maxBrowsers?: number
   /** 本次运行的页面数上限（项目配额 maxPages 与设置项 maxPagesPerProject 取小） */
   maxPages?: number
+  /**
+   * 项目级默认重试（M6）：嵌套运行时由 flow.workflow 执行器继续往里转发，
+   * 让内层节点也能吃到项目里配置的重试策略。
+   */
+  defaultRetry?: NodeRetryPolicy
   /**
    * 当前生效的环境变量（M5 P1）。
    * 执行器里的 `{{env.KEY}}` 就查这张表；编排嵌套时由内层工作流自己的环境填充。

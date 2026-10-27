@@ -3,6 +3,7 @@ import { scriptExecutor } from './script'
 import { browserExecutors } from './browser'
 import { httpExecutor } from './http'
 import { workflowRefExecutor } from './workflow'
+import { projectRefExecutor } from './project'
 import { dataSourceReadExecutor } from './datasource'
 import { branchExecutor, loopExecutor } from './flow'
 
@@ -17,6 +18,7 @@ export function registerBuiltinExecutors(): void {
   registry.register(scriptExecutor)
   registry.register(httpExecutor)
   registry.register(workflowRefExecutor)
+  registry.register(projectRefExecutor)
   registry.register(dataSourceReadExecutor)
   registry.register(branchExecutor)
   registry.register(loopExecutor)

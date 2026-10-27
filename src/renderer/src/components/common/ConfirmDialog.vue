@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 确认对话框：8/12px 圆角 + 反色主按钮，危险操作使用红色文字按钮。 */
+/** 确认对话框：16px 圆角 + 反色主按钮，危险操作使用红色文字按钮。 */
 import UiButton from '@/ui/UiButton.vue'
 import { useI18n } from 'vue-i18n'
 
@@ -25,12 +25,20 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>()
 <template>
   <Teleport to="body">
     <Transition name="fade">
-      <div v-if="open" class="scrim" @click.self="emit('cancel')">
-        <div class="dialog shadow-2" role="dialog" aria-modal="true">
-          <h3 class="title">{{ title }}</h3>
-          <p v-if="description" class="desc">{{ description }}</p>
-          <div v-if="$slots.default" class="extra"><slot /></div>
-          <div class="actions">
+      <div
+        v-if="open"
+        class="fixed inset-0 z-[var(--z-dialog)] flex items-center justify-center bg-[var(--surface-scrim)]"
+        @click.self="emit('cancel')"
+      >
+        <div
+          class="w-[420px] max-w-[calc(100vw-48px)] border border-hairline rounded-[var(--r-feature)] bg-surface p-[20px] shadow-[var(--shadow-2)]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <h3 class="text-[15px] font-600 text-1">{{ title }}</h3>
+          <p v-if="description" class="mt-[8px] text-[12px] leading-[1.6] text-2">{{ description }}</p>
+          <div v-if="$slots.default" class="mt-[12px]"><slot /></div>
+          <div class="mt-[20px] flex justify-end gap-[8px]">
             <UiButton variant="secondary" :disabled="busy" @click="emit('cancel')">
               {{ cancelLabel }}
             </UiButton>
@@ -43,48 +51,3 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>()
     </Transition>
   </Teleport>
 </template>
-
-<style scoped>
-.scrim {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-dialog);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--surface-scrim);
-}
-
-.dialog {
-  width: 420px;
-  max-width: calc(100vw - 48px);
-  padding: 20px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-feature);
-  background: var(--surface-panel);
-}
-
-.title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.desc {
-  margin: 8px 0 0;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-}
-
-.extra {
-  margin-top: 12px;
-}
-
-.actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 20px;
-}
-</style>

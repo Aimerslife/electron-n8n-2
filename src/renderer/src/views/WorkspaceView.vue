@@ -16,12 +16,14 @@ import UiIcon from '@/ui/UiIcon.vue'
 import type { IconName } from '@/ui/icons'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import RenameWorkflowDialog from '@/components/workflow/RenameWorkflowDialog.vue'
+import RenameProjectDialog from '@/components/project/RenameProjectDialog.vue'
+import WorkflowDetailDialog from '@/components/workflow/WorkflowDetailDialog.vue'
 import { useI18n } from 'vue-i18n'
 import { useWorkflowStore } from '@/stores/workflow'
 import { useUiStore } from '@/stores/ui'
 import { api } from '@/lib/api'
 import { formatDuration, formatPercent, formatRelative, formatTime } from '@/lib/format'
-import type { WorkflowSummary, WorkflowType } from '@shared/types'
+import type { Project, WorkflowSummary, WorkflowType } from '@shared/types'
 
 const router = useRouter()
 const store = useWorkflowStore()
@@ -29,6 +31,8 @@ const ui = useUiStore()
 const { t } = useI18n()
 
 const keyword = ref('')
+/** 详情对话框：存 id 而不是对象，关闭时详情组件自行释放 */
+const detailId = ref<string | null>(null)
 
 const TYPE_META = computed<Record<WorkflowType, { label: string; icon: IconName; hint: string }>>(
   () => ({
@@ -69,16 +73,41 @@ function runStatusLabel(status: string): string {
   return t(key) === key ? status : t(key)
 }
 
+/** 目录筛选（M3）：'all' = 全部，'__none__' = 未分类，其余为目录名 */
+const activeFolder = ref('all')
+
+/** 目录选项直接从已加载的工作流里推导，不需要额外的「目录表」接口 */
+const folderOptions = computed(() => {
+  const counts = new Map<string, number>()
+  let uncategorized = 0
+  for (const item of store.summaries) {
+    if (item.folder) counts.set(item.folder, (counts.get(item.folder) ?? 0) + 1)
+    else uncategorized += 1
+  }
+  const options = [
+    { value: 'all', label: t('workspace.folders.all'), count: store.summaries.length },
+    ...[...counts.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'))
+      .map(([name, count]) => ({ value: name, label: name, count }))
+  ]
+  if (uncategorized) {
+    options.push({ value: '__none__', label: t('workspace.folders.uncategorized'), count: uncategorized })
+  }
+  return options
+})
+
 const rows = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
   return store.summaries.filter((item) => {
     if (!store.includeArchived && item.archived) return false
     if (store.filter !== 'all' && item.type !== store.filter) return false
+    if (activeFolder.value !== 'all' && (item.folder ?? '__none__') !== activeFolder.value) return false
     if (!kw) return true
     return (
       item.name.toLowerCase().includes(kw) ||
       (item.targetUrl ?? '').toLowerCase().includes(kw) ||
-      item.tags.some((tag) => tag.toLowerCase().includes(kw))
+      item.tags.some((tag) => tag.toLowerCase().includes(kw)) ||
+      (item.folder ?? '').toLowerCase().includes(kw)
     )
   })
 })
@@ -86,15 +115,25 @@ const rows = computed(() => {
 /* ---------------- 新建工作流（M3） ---------------- */
 const createOpen = ref(false)
 const creating = ref(false)
-const form = ref<{ name: string; type: WorkflowType; description: string }>({
+const form = ref<{ name: string; type: WorkflowType; description: string; tags: string; folder: string }>({
   name: '',
   type: 'page',
-  description: ''
+  description: '',
+  tags: '',
+  folder: ''
 })
 
 function openCreate(type: WorkflowType = 'page'): void {
-  form.value = { name: '', type, description: '' }
+  form.value = { name: '', type, description: '', tags: '', folder: '' }
   createOpen.value = true
+}
+
+/** 逗号 / 中文逗号 / 空格分隔；去重与截断由主进程统一归一化 */
+function parseTags(raw: string): string[] {
+  return raw
+    .split(/[,，\s]+/)
+    .map((tag) => tag.trim())
+    .filter(Boolean)
 }
 
 async function submitCreate(): Promise<void> {
@@ -107,7 +146,9 @@ async function submitCreate(): Promise<void> {
     const created = await store.create({
       name: form.value.name.trim(),
       type: form.value.type,
-      description: form.value.description.trim() || null
+      description: form.value.description.trim() || null,
+      tags: parseTags(form.value.tags),
+      folder: form.value.folder.trim() || null
     })
     createOpen.value = false
     ui.toast(t('workspace.toast.created', { name: created.name }), 'success')
@@ -163,6 +204,30 @@ async function submitProject(): Promise<void> {
   }
 }
 
+/* ---------------- 项目删除 / 重命名 ---------------- */
+const deleteProjectTarget = ref<{ id: string; name: string } | null>(null)
+const renameProjectTarget = ref<Project | null>(null)
+
+function askDeleteProject(id: string, name: string): void {
+  deleteProjectTarget.value = { id, name }
+}
+
+async function confirmDeleteProject(): Promise<void> {
+  if (!deleteProjectTarget.value) return
+  try {
+    await api.project.remove(deleteProjectTarget.value.id)
+    await store.refresh()
+    ui.toast(t('workspace.toast.deleted'), 'neutral')
+    deleteProjectTarget.value = null
+  } catch (error) {
+    ui.toast(
+      t('workspace.toast.deleteFailed'),
+      'danger',
+      error instanceof Error ? error.message : String(error)
+    )
+  }
+}
+
 /* ---------------- 行操作 ---------------- */
 const confirmTarget = ref<{ id: string; name: string } | null>(null)
 const blocking = ref<string[]>([])
@@ -207,15 +272,15 @@ function setFilter(value: WorkflowType | 'all'): void {
 </script>
 
 <template>
-  <div class="page">
+  <div class="flex flex-1 min-h-0 flex-col">
     <ContextBar :title="t('workspace.title')" :breadcrumb="[{ label: t('workspace.breadcrumb') }]">
-      <div class="filters">
+      <div class="flex items-center gap-[6px]">
         <UiChip v-for="item in filters" :key="item.value" clickable :active="store.filter === item.value"
           @click="setFilter(item.value)">
           {{ item.label }}
-          <span class="chip-count">{{ item.count }}</span>
+          <span class="font-[var(--font-mono)] text-[11px] opacity-[0.65]">{{ item.count }}</span>
         </UiChip>
-        <span class="divider" />
+        <span class="mx-[4px] h-[16px] w-px bg-[var(--border-default)]" />
         <UiInput v-model="keyword" size="sm" prefix-icon="search" :placeholder="t('workspace.searchPlaceholder')"
           clearable style="width: 240px" />
       </div>
@@ -229,39 +294,52 @@ function setFilter(value: WorkflowType | 'all'): void {
       </template>
     </ContextBar>
 
-    <div class="content scroll-area">
+    <div class="flex-1 min-h-0 bg-[var(--surface-sunken)] px-[20px] pb-[28px] pt-[18px] scroll-area">
       <!-- 项目 -->
-      <section class="section">
-        <header class="section-head">
-          <h2 class="section-title">{{ t('workspace.projects.title') }}</h2>
-          <span class="section-count">{{ store.projects.length }}</span>
-          <span class="section-hint">{{ t('workspace.projects.hint') }}</span>
-          <span class="spacer" />
+      <section>
+        <header class="mb-[10px] flex items-baseline gap-[8px]">
+          <h2 class="text-[18px] font-600 text-1">{{ t('workspace.projects.title') }}</h2>
+          <span class="font-[var(--font-mono)] text-[11px] text-3">{{ store.projects.length }}</span>
+          <span class="text-[11px] text-3">{{ t('workspace.projects.hint') }}</span>
+          <span class="flex-1" />
           <UiButton variant="secondary" size="sm" icon="plus" @click="openProject()">
             {{ t('workspace.projects.newProject') }}
           </UiButton>
         </header>
 
-        <div v-if="store.projects.length" class="project-grid">
-          <button v-for="project in store.projects" :key="project.id" class="project-card"
-            @click="router.push(`/project/${project.id}`)">
-            <div class="project-top">
-              <span class="project-name">{{ project.name }}</span>
-              <UiBadge :tone="project.status === 'published' ? 'inverse' : 'muted'" size="sm">
-                {{ projectStatusLabel(project.status) }}
-              </UiBadge>
+        <div v-if="store.projects.length" class="grid gap-[12px] grid-cols-[repeat(auto-fill,minmax(260px,1fr))]">
+          <div
+            v-for="project in store.projects"
+            :key="project.id"
+            class="group relative flex cursor-pointer flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)] text-left transition-all duration-[var(--t-base)] hover:-translate-y-[2px] hover:shadow-[var(--shadow-1)]"
+            @click="router.push(`/project/${project.id}`)"
+          >
+            <div class="flex items-center justify-between gap-[8px]">
+              <span class="text-[14px] font-700 text-1">{{ project.name }}</span>
+              <div class="flex items-center gap-[4px]">
+                <span
+                  class="flex items-center gap-[2px] opacity-0 transition-opacity duration-[var(--t-fast)] group-hover:opacity-100 group-focus-within:opacity-100">
+                  <UiIconButton icon="pencil" size="sm" :iconSize="13" :title="t('common.rename')"
+                    @click.stop="renameProjectTarget = project" />
+                  <UiIconButton icon="trash" size="sm" :iconSize="13" :title="t('common.delete')"
+                    @click.stop="askDeleteProject(project.id, project.name)" />
+                </span>
+                <UiBadge :tone="project.status === 'published' ? 'inverse' : 'muted'" size="sm">
+                  {{ projectStatusLabel(project.status) }}
+                </UiBadge>
+              </div>
             </div>
-            <div class="project-canvas">
-              <span class="canvas-hint">
+            <div class="flex h-[72px] flex-col items-center justify-center gap-[4px] rounded-[var(--r-inner)] bg-subtle">
+              <span class="text-[12px] tabular text-2">
                 {{ t('workspace.projects.workflowCount', { count: project.canvas.nodes.length }) }}
               </span>
-              <span class="canvas-open">
+              <span class="inline-flex items-center gap-[5px] text-[11px] text-3 group-hover:text-1">
                 <UiIcon name="sitemap" />
                 {{ t('workspace.projects.openCanvas') }}
               </span>
             </div>
-            <div class="project-foot">
-              <span class="mono">
+            <div class="flex items-center justify-between text-[11px] text-3">
+              <span class="font-[var(--font-mono)]">
                 <template v-if="project.triggerType === 'cron'">
                   {{
                     project.nextRunAt
@@ -273,12 +351,12 @@ function setFilter(value: WorkflowType | 'all'): void {
                 </template>
                 <template v-else>{{ t('workspace.projects.manual') }}</template>
               </span>
-              <span class="mono">{{ formatRelative(project.updatedAt) }}</span>
+              <span class="font-[var(--font-mono)]">{{ formatRelative(project.updatedAt) }}</span>
             </div>
-          </button>
+          </div>
         </div>
 
-        <div v-else class="project-empty">
+        <div v-else class="rounded-[var(--r-card)] border border-transparent bg-subtle">
           <UiEmpty compact icon="th-large" :title="t('workspace.projects.emptyTitle')"
             :description="t('workspace.projects.emptyDesc')">
             <UiButton variant="primary" size="sm" icon="plus" @click="openProject()">
@@ -289,30 +367,51 @@ function setFilter(value: WorkflowType | 'all'): void {
       </section>
 
       <!-- 工作流 -->
-      <section class="section">
-        <header class="section-head">
-          <h2 class="section-title">{{ t('workspace.workflows.title') }}</h2>
-          <span class="section-count">{{ rows.length }}</span>
+      <section class="mt-[26px]">
+        <header class="mb-[10px] flex items-baseline gap-[8px]">
+          <h2 class="text-[18px] font-600 text-1">{{ t('workspace.workflows.title') }}</h2>
+          <span class="font-[var(--font-mono)] text-[11px] text-3">{{ rows.length }}</span>
         </header>
 
-        <div v-if="rows.length" class="wf-list">
-          <div v-for="item in rows" :key="item.id" class="wf-row" :class="{ archived: item.archived }">
-            <span class="type-chip" :title="TYPE_META[item.type].hint">
-              <span :class="TYPE_META[item.type].icon" />
+        <!-- 目录筛选：只有存在目录时才出现，未分类单独一档 -->
+        <div v-if="folderOptions.length > 1" class="mb-[10px] flex flex-wrap items-center gap-[6px]">
+          <span class="text-[11px] text-3">{{ t('workspace.folders.label') }}</span>
+          <UiChip
+            v-for="option in folderOptions"
+            :key="option.value"
+            clickable
+            :active="activeFolder === option.value"
+            @click="activeFolder = option.value"
+          >
+            {{ option.label }}
+            <span class="font-[var(--font-mono)] text-[11px] opacity-[0.65]">{{ option.count }}</span>
+          </UiChip>
+        </div>
+
+        <div v-if="rows.length" class="overflow-hidden border border-hairline rounded-[var(--r-card)] bg-surface">
+          <div
+            v-for="item in rows"
+            :key="item.id"
+            class="grid grid-cols-[132px_minmax(0,1fr)_130px_150px_156px] items-center gap-[12px] min-h-[52px] border-b px-[12px] py-[8px] transition-colors duration-[var(--t-fast)] [border-bottom-color:var(--border-subtle)] hover:bg-subtle last:border-b-0"
+            :class="item.archived && 'opacity-[0.55]'"
+          >
+            <span class="inline-flex h-[24px] w-fit items-center whitespace-nowrap rounded-[var(--r-chip)] bg-subtle px-[10px] text-[12px] font-500 text-2" :title="TYPE_META[item.type].hint">
+              <UiIcon :name="TYPE_META[item.type].icon" class="mr-[4px]" />
               {{ TYPE_META[item.type].label }}
             </span>
 
-            <div class="wf-title-cell">
-              <div class="wf-name-row">
-                <button
-                  class="wf-name-btn"
+            <div class="flex min-w-0 flex-col gap-[2px]">
+              <div class="group flex min-w-0 items-center gap-[2px]">
+                <UiButton
+                  variant="bare"
+                  class="min-w-0 max-w-full cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap p-0 text-left text-[13px] font-500 text-1 hover:underline hover:[text-underline-offset:2px]"
                   :title="item.name"
                   @click="router.push(`/workflow/${item.id}`)"
                 >
                   {{ item.name }}
-                </button>
+                </UiButton>
                 <UiIconButton
-                  class="wf-rename"
+                  class="opacity-0 transition-opacity duration-[var(--t-fast)] !text-3 group-hover:opacity-100 group-focus-within:opacity-100 hover:!text-1"
                   icon="pencil"
                   size="sm"
                   :title="t('common.rename')"
@@ -320,17 +419,31 @@ function setFilter(value: WorkflowType | 'all'): void {
                   @click="renameTarget = item"
                 />
               </div>
-              <button class="wf-sub" @click="router.push(`/workflow/${item.id}`)">
+              <span v-if="item.folder" class="inline-flex items-center gap-[4px] text-[11px] text-3">
+                <UiIcon name="folder" />
+                {{ item.folder }}
+              </span>
+              <UiButton
+                variant="bare"
+                class="block w-full cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap p-0 text-left text-[11px] text-3"
+                :title="item.tags.length ? item.tags.map((tag) => `#${tag}`).join(' ') : undefined"
+                @click="router.push(`/workflow/${item.id}`)"
+              >
                 <template v-if="item.targetUrl">{{ item.targetUrl }}</template>
                 <template v-else>
                   {{ t('workspace.workflows.noTarget', { count: item.nodeCount }) }}
                 </template>
-              </button>
+                <span v-if="item.tags.length" class="ml-[6px] text-3">
+                  · {{ item.tags.slice(0, 3).map((tag) => `#${tag}`).join(' ') }}<template
+                    v-if="item.tags.length > 3"
+                  > +{{ item.tags.length - 3 }}</template>
+                </span>
+              </UiButton>
             </div>
 
-            <div class="wf-stat">
-              <span class="stat-value">{{ formatPercent(item.stat.successRate) }}</span>
-              <span class="stat-label">
+            <div class="flex min-w-0 flex-col gap-[3px]">
+              <span class="text-[13px] font-700 text-1">{{ formatPercent(item.stat.successRate) }}</span>
+              <span class="whitespace-nowrap text-[11px] text-3">
                 {{
                   t('workspace.workflows.runStats', {
                     count: item.stat.runCount,
@@ -340,18 +453,20 @@ function setFilter(value: WorkflowType | 'all'): void {
               </span>
             </div>
 
-            <div class="wf-last">
+            <div class="flex min-w-0 flex-row items-center gap-[6px]">
               <template v-if="item.lastRun">
                 <UiBadge size="sm"
                   :tone="item.lastRun.status === 'success' ? 'success' : item.lastRun.status === 'failed' ? 'danger' : 'neutral'">
                   {{ runStatusLabel(item.lastRun.status) }}
                 </UiBadge>
-                <span class="last-time mono">{{ formatRelative(item.lastRun.startedAt) }}</span>
+                <span class="whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">{{ formatRelative(item.lastRun.startedAt) }}</span>
               </template>
-              <span v-else class="last-time mono t3">{{ t('workspace.workflows.neverRun') }}</span>
+              <span v-else class="whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">{{ t('workspace.workflows.neverRun') }}</span>
             </div>
 
-            <div class="wf-ops">
+            <div class="flex items-center justify-end gap-[2px]">
+              <UiIconButton icon="info" :title="t('workspace.detail.title')"
+                @click="detailId = item.id" />
               <UiIconButton icon="pen-line" :title="t('common.edit')"
                 @click="router.push(`/workflow/${item.id}`)" />
               <UiIconButton icon="copy" :title="t('common.duplicate')" @click="duplicate(item.id)" />
@@ -365,7 +480,7 @@ function setFilter(value: WorkflowType | 'all'): void {
 
         <UiEmpty v-else icon="file-plus" :title="t('workspace.workflows.emptyTitle')"
           :description="t('workspace.workflows.emptyDesc')">
-          <div class="empty-actions">
+          <div class="flex flex-wrap justify-center gap-[8px]">
             <UiButton variant="primary" icon="globe" @click="openCreate('page')">
               {{ t('workspace.types.page.label') }}
             </UiButton>
@@ -383,20 +498,26 @@ function setFilter(value: WorkflowType | 'all'): void {
     <!-- 新建工作流 -->
     <UiDialog :open="createOpen" :title="t('workspace.dialogs.createTitle')"
       :description="t('workspace.dialogs.createDesc')" @close="createOpen = false">
-      <div class="form">
+      <div class="flex flex-col gap-[16px]">
         <UiField :label="t('workspace.dialogs.name')" required>
           <UiInput v-model="form.name" block :placeholder="t('workspace.dialogs.namePlaceholder')"
             @enter="submitCreate" />
         </UiField>
 
         <UiField :label="t('workspace.dialogs.type')">
-          <div class="type-grid">
-            <button v-for="(meta, key) in TYPE_META" :key="key" class="type-option"
-              :class="{ active: form.type === key }" @click="form.type = key as WorkflowType">
-              <span :class="meta.icon" class="type-icon" />
-              <span class="type-label">{{ meta.label }}</span>
-              <span class="type-hint">{{ meta.hint }}</span>
-            </button>
+          <div class="grid grid-cols-3 gap-[8px]">
+            <UiButton
+              v-for="(meta, key) in TYPE_META"
+              :key="key"
+              variant="bare"
+              class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[10px] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)]"
+              :class="form.type === key && '!border-[var(--surface-inverse)] text-1 [box-shadow:0_0_0_1px_var(--surface-inverse)]'"
+              @click="form.type = key as WorkflowType"
+            >
+              <UiIcon :name="meta.icon" class="text-[var(--icon-lg)]" />
+              <span class="text-[12px] font-700">{{ meta.label }}</span>
+              <span class="text-[11px] leading-[1.4] opacity-[0.65]">{{ meta.hint }}</span>
+            </UiButton>
           </div>
         </UiField>
 
@@ -404,6 +525,14 @@ function setFilter(value: WorkflowType | 'all'): void {
           :hint="t('workspace.dialogs.descriptionHint')">
           <UiInput v-model="form.description" block
             :placeholder="t('workspace.dialogs.descriptionPlaceholder')" />
+        </UiField>
+
+        <UiField :label="t('workspace.dialogs.tags')" :hint="t('workspace.dialogs.tagsHint')">
+          <UiInput v-model="form.tags" block :placeholder="t('workspace.dialogs.tagsPlaceholder')" />
+        </UiField>
+
+        <UiField :label="t('workspace.dialogs.folder')" :hint="t('workspace.dialogs.folderHint')">
+          <UiInput v-model="form.folder" block :placeholder="t('workspace.dialogs.folderPlaceholder')" />
         </UiField>
       </div>
 
@@ -418,7 +547,7 @@ function setFilter(value: WorkflowType | 'all'): void {
     <!-- 新建项目（进入 M6 编排画布） -->
     <UiDialog :open="projectOpen" :title="t('workspace.dialogs.projectTitle')"
       :description="t('workspace.dialogs.projectDesc')" @close="projectOpen = false">
-      <div class="form">
+      <div class="flex flex-col gap-[16px]">
         <UiField :label="t('workspace.dialogs.name')" required>
           <UiInput v-model="projectForm.name" block
             :placeholder="t('workspace.dialogs.projectNamePlaceholder')" @enter="submitProject" />
@@ -449,371 +578,24 @@ function setFilter(value: WorkflowType | 'all'): void {
       :workflow="renameTarget"
       @update:open="renameTarget = null"
     />
+
+    <ConfirmDialog :open="!!deleteProjectTarget" danger :title="t('workspace.dialogs.deleteProjectTitle')"
+      :description="t('workspace.dialogs.deleteProjectDesc', { name: deleteProjectTarget?.name ?? '' })"
+      :confirm-text="t('common.delete')" @cancel="deleteProjectTarget = null"
+      @confirm="confirmDeleteProject" />
+
+    <RenameProjectDialog
+      :open="!!renameProjectTarget"
+      :project="renameProjectTarget"
+      @update:open="renameProjectTarget = null"
+      @renamed="store.refresh()"
+    />
+
+    <WorkflowDetailDialog
+      :open="!!detailId"
+      :workflow-id="detailId"
+      @update:open="!$event && (detailId = null)"
+      @changed="store.refresh()"
+    />
   </div>
 </template>
-
-<style scoped>
-.page {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
-.filters {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.chip-count {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  opacity: 0.65;
-}
-
-.divider {
-  width: 1px;
-  height: 16px;
-  margin: 0 4px;
-  background: var(--border-default);
-}
-
-.content {
-  flex: 1;
-  min-height: 0;
-  padding: 18px 20px 28px;
-  background: var(--surface-sunken);
-}
-
-.section+.section {
-  margin-top: 26px;
-}
-
-.section-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.section-title {
-  font-size: 18px;
-  /* 700 只留给页面标题与 KPI 数字，分节标题统一 600 */
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.section-count {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.section-hint {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.spacer {
-  flex: 1;
-}
-
-/* ---- 项目卡 ---- */
-.project-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 12px;
-}
-
-.project-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: var(--pad-panel);
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: transform var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease);
-}
-
-.project-card:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-1);
-}
-
-.project-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.project-name {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-/* 缩略区：Aura 的凹陷填充是一块平的 #f1f5f9，不放点阵等装饰图形 */
-.project-canvas {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 72px;
-  border-radius: var(--r-inner);
-  background-color: var(--surface-chip);
-}
-
-.canvas-hint {
-  font-size: 12px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.canvas-open {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.project-card:hover .canvas-open {
-  color: var(--text-primary);
-}
-
-.project-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-/* Aura 的拖放/新建位用「凹陷填充」表达，不用虚线描边 */
-.project-empty {
-  border: 1px solid transparent;
-  border-radius: var(--r-card);
-  background: var(--surface-chip);
-}
-
-/* ---- 工作流行 ---- */
-.wf-list {
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-  overflow: hidden;
-}
-
-.wf-row {
-  display: grid;
-  grid-template-columns: 132px minmax(0, 1fr) 130px 150px 128px;
-  align-items: center;
-  gap: 12px;
-  min-height: 52px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  transition: background var(--t-fast) var(--ease);
-}
-
-.wf-row:last-child {
-  border-bottom: none;
-}
-
-/* hover 一律用 chip 色阶：亮色下是浅灰、暗色下是提亮，两个主题都保证「hover 更亮」 */
-.wf-row:hover {
-  background: var(--surface-chip);
-}
-
-.wf-row.archived {
-  opacity: 0.55;
-}
-
-.type-chip {
-  width:fit-content;
-  display: inline-flex;
-  align-items: center;
-  height: 24px;
-  padding: 0 10px;
-  /* Aura：分类标签 6px —— 分类永不按颜色或形状区分 */
-  border-radius: var(--r-chip);
-  background: var(--surface-chip);
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-/* 名字单元格：名字行（紧贴文字的重命名铅笔）+ 副标题行，两行均可点入编辑器 */
-.wf-title-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.wf-name-row {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-}
-
-.wf-name-btn {
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  border: none;
-  background: transparent;
-  padding: 0;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-}
-
-.wf-name-btn:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.wf-rename {
-  opacity: 0;
-  transition: opacity var(--t-fast) var(--ease);
-}
-
-.wf-name-row:hover .wf-rename,
-.wf-name-row:focus-within .wf-rename {
-  opacity: 1;
-}
-
-/* 浅色铅笔：默认灰阶三级，hover 才回到 Ink */
-.wf-name-row .wf-rename.p-button {
-  color: var(--text-tertiary);
-}
-
-.wf-name-row .wf-rename.p-button:hover {
-  color: var(--text-primary);
-}
-
-.wf-sub {
-  border: none;
-  background: transparent;
-  padding: 0;
-  font-family: inherit;
-  font-size: 11px;
-  color: var(--text-tertiary);
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.wf-stat,
-.wf-last {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.wf-last {
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-}
-
-.stat-value {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.stat-label,
-.last-time {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-}
-
-.wf-ops {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 2px;
-}
-
-.empty-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  justify-content: center;
-}
-
-/* ---- 新建表单 ---- */
-.form {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.type-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-}
-
-.type-option {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 10px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
-}
-
-.type-option:hover {
-  border-color: var(--text-tertiary);
-}
-
-/* 选项卡片的选中态：Aura 的卡片式单选用「白底 + Ink 描边环」，而不是染实心 */
-.type-option.active {
-  border-color: var(--surface-inverse);
-  background: var(--surface-panel);
-  color: var(--text-primary);
-  box-shadow: 0 0 0 1px var(--surface-inverse);
-}
-
-.type-icon {
-  font-size: var(--icon-lg);
-  color: inherit;
-}
-
-.type-label {
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.type-hint {
-  font-size: 11px;
-  line-height: 1.4;
-  opacity: 0.65;
-}
-</style>

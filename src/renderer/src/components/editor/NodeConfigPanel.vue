@@ -16,6 +16,7 @@ import UiBadge from '@/ui/UiBadge.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiMeter from '@/ui/UiMeter.vue'
 import UiMono from '@/ui/UiMono.vue'
+import UiIcon from '@/ui/UiIcon.vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@/lib/api'
 
@@ -168,12 +169,12 @@ function resetAdvanced(): void {
 </script>
 
 <template>
-  <div v-if="node && spec" class="node-config scroll-area">
-    <header class="head hairline-b">
-      <span :class="spec.icon" class="icon" />
-      <div class="titles">
-        <span class="name">{{ node.name }}</span>
-        <span class="type mono">{{ node.type }}</span>
+  <div v-if="node && spec" class="flex h-full min-h-0 flex-col scroll-area">
+    <header class="flex flex-none items-center gap-[8px] border-b border-hairline p-[10px]">
+      <UiIcon :name="spec.icon" class="text-[15px] text-2" />
+      <div class="flex min-w-0 flex-1 flex-col">
+        <span class="text-[12px] font-500 text-1">{{ node.name }}</span>
+        <span class="font-[var(--font-mono)] text-[11px] text-3">{{ node.type }}</span>
       </div>
       <UiButton
         variant="secondary"
@@ -189,11 +190,11 @@ function resetAdvanced(): void {
       </UiButton>
     </header>
 
-    <div class="fields">
+    <div class="flex flex-col gap-[14px] px-[10px] pb-[24px] pt-[12px]">
       <template v-for="field in fields" :key="field.key">
         <!-- 选择器：附候选列表与置信度 -->
         <UiField v-if="field.kind === 'selector'" :label="field.label" :hint="field.hint">
-          <div class="selector-row">
+          <div class="flex items-center gap-[6px]">
             <UiInput
               :model-value="asString(field)"
               mono
@@ -211,7 +212,7 @@ function resetAdvanced(): void {
               {{ t('editor.config.pick') }}
             </UiButton>
           </div>
-          <UiMono v-if="asString(field)" :text="asString(field)" copyable class="selector-echo" />
+          <UiMono v-if="asString(field)" :text="asString(field)" copyable class="mt-[5px] block" />
         </UiField>
 
         <UiField v-else-if="field.kind === 'select'" :label="field.label" :hint="field.hint">
@@ -232,14 +233,14 @@ function resetAdvanced(): void {
             :placeholder="t('editor.config.selectDatasource')"
             @update:model-value="setValue(field, $event)"
           />
-          <p v-if="!dataSourceOptions.length" class="ds-empty">
+          <p v-if="!dataSourceOptions.length" class="m-0 mt-[4px] text-[11px] leading-[1.5] text-3">
             {{ t('editor.config.dsEmpty') }}
           </p>
         </UiField>
 
         <!-- 本地文件：路径 + 系统文件对话框 -->
         <UiField v-else-if="field.kind === 'file'" :label="field.label" :hint="field.hint">
-          <div class="selector-row">
+          <div class="flex items-center gap-[6px]">
             <UiInput
               :model-value="asString(field)"
               mono
@@ -251,7 +252,7 @@ function resetAdvanced(): void {
               {{ t('editor.config.browse') }}
             </UiButton>
           </div>
-          <UiMono v-if="asString(field)" :text="asString(field)" copyable class="selector-echo" />
+          <UiMono v-if="asString(field)" :text="asString(field)" copyable class="mt-[5px] block" />
         </UiField>
 
         <UiField v-else-if="field.kind === 'boolean'" :label="field.label" :hint="field.hint">
@@ -307,37 +308,42 @@ function resetAdvanced(): void {
       </template>
 
       <!-- 选择器候选 -->
-      <section v-if="candidates.length" class="candidates">
-        <h4 class="block-title">{{ t('editor.config.candidatesTitle') }}</h4>
-        <button
+      <section v-if="candidates.length" class="flex flex-col gap-[4px]">
+        <h4 class="mb-[6px] text-[11px] font-500 text-3">{{ t('editor.config.candidatesTitle') }}</h4>
+        <UiButton
           v-for="(candidate, index) in candidates"
           :key="candidate.selector"
-          class="candidate"
-          :class="{ chosen: candidate.selector === node.config.selector }"
+          variant="bare"
+          class="flex cursor-pointer items-center gap-[8px] border rounded-[var(--r-btn)] bg-surface px-[8px] py-[6px] text-left transition-colors duration-[var(--t-fast)] [border-color:var(--border-subtle)] hover:border-[var(--text-tertiary)]"
+          :class="candidate.selector === node.config.selector && '!border-[var(--border-strong)] bg-subtle'"
           @click="applyCandidate(candidate)"
         >
-          <span class="rank mono">{{ index + 1 }}</span>
-          <span class="cand-main">
-            <span class="cand-selector mono">{{ candidate.selector }}</span>
+          <span class="w-[14px] flex-none font-[var(--font-mono)] text-[11px] text-3">{{ index + 1 }}</span>
+          <span class="flex min-w-0 flex-1 flex-col gap-[4px]">
+            <span class="overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-2">{{ candidate.selector }}</span>
             <UiMeter :value="candidate.score * 100" :max="100" :height="2" :tone="toneOf(candidate.score)" />
           </span>
           <UiBadge size="sm" :tone="candidate.unique ? 'success' : 'warning'">
             {{ candidate.unique ? t('editor.config.unique') : t('editor.config.notUnique') }}
           </UiBadge>
-          <span class="mono score">{{ (candidate.score * 100).toFixed(0) }}%</span>
-        </button>
-        <p class="footnote">
+          <span class="flex-none font-[var(--font-mono)] text-[11px] text-3">{{ (candidate.score * 100).toFixed(0) }}%</span>
+        </UiButton>
+        <p class="m-0 mt-[4px] text-[11px] leading-[1.6] text-3">
           {{ t('editor.config.strategyNote') }}
         </p>
       </section>
 
-      <section class="advanced">
-        <button type="button" class="advanced-toggle" @click="advancedOpen = !advancedOpen">
-          <span class="advanced-caret" :class="{ open: advancedOpen }">▸</span>
+      <section class="border-t pt-[4px] [border-top-color:var(--border-subtle)]">
+        <UiButton
+          variant="bare"
+          class="flex w-full cursor-pointer items-center gap-[6px] px-0 py-[2px] text-[11px] font-600 text-2 hover:text-[var(--text-heading)]"
+          @click="advancedOpen = !advancedOpen"
+        >
+          <span class="inline-block text-[11px] text-3 transition-transform duration-150" :class="advancedOpen && 'rotate-90'">▸</span>
           {{ t('editor.config.advancedTitle') }}
           <UiBadge v-if="advancedSummary" size="sm" tone="neutral">{{ advancedSummary }}</UiBadge>
-        </button>
-        <div v-if="advancedOpen" class="advanced-body">
+        </UiButton>
+        <div v-if="advancedOpen" class="flex flex-col gap-[10px] px-0 pb-[4px] pt-[8px]">
           <UiField :label="t('editor.config.timeoutLabel')" :hint="t('editor.config.timeoutHint')">
             <UiInput
               type="number"
@@ -346,7 +352,7 @@ function resetAdvanced(): void {
               @update:model-value="setTimeoutMs($event)"
             />
           </UiField>
-          <div class="advanced-row">
+          <div class="grid grid-cols-2 gap-[12px]">
             <UiField :label="t('editor.config.retryCountLabel')" :hint="t('editor.config.retryCountHint')">
               <UiInput
                 type="number"
@@ -365,8 +371,8 @@ function resetAdvanced(): void {
               />
             </UiField>
           </div>
-          <div class="advanced-foot">
-            <p class="footnote">
+          <div class="flex items-start justify-between gap-[12px]">
+            <p class="m-0 mt-[4px] flex-1 text-[11px] leading-[1.6] text-3">
               {{ t('editor.config.engineNote') }}
             </p>
             <UiButton variant="ghost" size="sm" @click="resetAdvanced()">{{ t('editor.config.resetDefaults') }}</UiButton>
@@ -383,199 +389,3 @@ function resetAdvanced(): void {
     :description="t('editor.config.noneSelectedDesc')"
   />
 </template>
-
-<style scoped>
-.node-config {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-
-.head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  padding: 10px;
-}
-
-.icon {
-  font-size: 15px;
-  color: var(--text-secondary);
-}
-
-.titles {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-}
-
-.name {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.type {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.fields {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 12px 10px 24px;
-}
-
-.selector-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.selector-echo {
-  margin-top: 5px;
-  display: block;
-}
-
-.candidates {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.block-title {
-  margin: 0 0 6px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-tertiary);
-}
-
-.candidate {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-btn);
-  background: var(--surface-panel);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
-}
-
-.candidate:hover {
-  border-color: var(--text-tertiary);
-}
-
-.candidate.chosen {
-  border-color: var(--border-strong);
-  background: var(--surface-chip);
-}
-
-.rank {
-  flex: none;
-  width: 14px;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.cand-main {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1;
-  min-width: 0;
-}
-
-.cand-selector {
-  font-size: 11px;
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.score {
-  flex: none;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.footnote {
-  margin: 4px 0 0;
-  font-size: 11px;
-  line-height: 1.6;
-  color: var(--text-tertiary);
-}
-
-.advanced {
-  padding-top: 4px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.advanced-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 2px 0;
-  border: none;
-  background: none;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.advanced-toggle:hover {
-  color: var(--text-heading);
-}
-
-.advanced-caret {
-  display: inline-block;
-  font-size: 11px;
-  color: var(--text-tertiary);
-  transition: transform 0.15s ease;
-}
-
-.advanced-caret.open {
-  transform: rotate(90deg);
-}
-
-.advanced-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 8px 0 4px;
-}
-
-.advanced-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-.advanced-foot {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.advanced-foot .footnote {
-  flex: 1;
-  margin: 4px 0 0;
-}
-
-.ds-empty {
-  margin: 4px 0 0;
-  color: var(--text-tertiary);
-  font-size: 11px;
-  line-height: 1.5;
-}
-</style>

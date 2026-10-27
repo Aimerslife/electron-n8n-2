@@ -2,6 +2,7 @@ import type {
   Project,
   ProjectCanvas,
   ProjectResourceQuota,
+  ProjectRetryPolicy,
   ProjectStatus,
   TriggerType
 } from '@shared/types'
@@ -17,6 +18,8 @@ interface ProjectRow {
   cron_expr: string | null
   timezone: string | null
   resource_json: string | null
+  retry_json: string | null
+  min_interval_ms: number | null
   status: string
   last_test_run_id: string | null
   next_run_at: string | null
@@ -26,6 +29,8 @@ interface ProjectRow {
 }
 
 const DEFAULT_QUOTA: ProjectResourceQuota = { maxMemoryMB: 1024, maxBrowsers: 1, maxPages: 4 }
+/** 默认不重试、不限频：老项目升级后行为保持不变 */
+const DEFAULT_RETRY: ProjectRetryPolicy = { count: 0, intervalMs: 0 }
 
 function safeParse<T>(raw: string | null, fallback: T): T {
   if (!raw) return fallback
@@ -36,16 +41,35 @@ function safeParse<T>(raw: string | null, fallback: T): T {
   }
 }
 
+/**
+ * 画布归一化：历史数据没有 `kind`，按「有没有 projectId」推断。
+ * 读路径（dao）与写路径（保存画布）共用，避免两处推断规则漂移。
+ */
+export function normalizeCanvas(canvas: ProjectCanvas): ProjectCanvas {
+  return {
+    nodes: (canvas.nodes ?? []).map((node) => ({
+      ...node,
+      kind: node.kind ?? (node.projectId ? 'project' : 'workflow'),
+      workflowId: node.workflowId ?? null,
+      projectId: node.projectId ?? null,
+      versionId: node.versionId ?? null
+    })),
+    edges: canvas.edges ?? []
+  }
+}
+
 function mapProject(row: ProjectRow): Project {
   return {
     id: row.id,
     name: row.name,
     description: row.description,
-    canvas: safeParse<ProjectCanvas>(row.canvas_json, { nodes: [], edges: [] }),
+    canvas: normalizeCanvas(safeParse<ProjectCanvas>(row.canvas_json, { nodes: [], edges: [] })),
     triggerType: (row.trigger_type as TriggerType) ?? 'manual',
     cronExpr: row.cron_expr,
     timezone: row.timezone,
     resource: safeParse<ProjectResourceQuota>(row.resource_json, DEFAULT_QUOTA),
+    retryPolicy: safeParse<ProjectRetryPolicy>(row.retry_json, DEFAULT_RETRY),
+    minIntervalMs: row.min_interval_ms ?? 0,
     status: (row.status as ProjectStatus) ?? 'draft',
     lastTestRunId: row.last_test_run_id ?? null,
     nextRunAt: row.next_run_at ?? null,
@@ -76,8 +100,9 @@ export const projectDao = {
     getDb()
       .prepare(
         `INSERT INTO project
-           (id, name, description, canvas_json, trigger_type, cron_expr, timezone, resource_json, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'manual', NULL, NULL, ?, 'draft', ?, ?)`
+           (id, name, description, canvas_json, trigger_type, cron_expr, timezone, resource_json,
+            retry_json, min_interval_ms, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'manual', NULL, NULL, ?, ?, 0, 'draft', ?, ?)`
       )
       .run(
         id,
@@ -85,6 +110,7 @@ export const projectDao = {
         description ?? null,
         JSON.stringify({ nodes: [], edges: [] }),
         JSON.stringify(DEFAULT_QUOTA),
+        JSON.stringify(DEFAULT_RETRY),
         ts,
         ts
       )
@@ -108,6 +134,8 @@ export const projectDao = {
     if (patch.cronExpr !== undefined) push('cron_expr', patch.cronExpr)
     if (patch.timezone !== undefined) push('timezone', patch.timezone)
     if (patch.resource !== undefined) push('resource_json', JSON.stringify(patch.resource))
+    if (patch.retryPolicy !== undefined) push('retry_json', JSON.stringify(patch.retryPolicy))
+    if (patch.minIntervalMs !== undefined) push('min_interval_ms', Math.max(0, Math.round(patch.minIntervalMs)))
     if (patch.status !== undefined) push('status', patch.status)
     if (patch.lastTestRunId !== undefined) push('last_test_run_id', patch.lastTestRunId)
     if (patch.nextRunAt !== undefined) push('next_run_at', patch.nextRunAt)

@@ -9,6 +9,27 @@ import { browserPool } from '../playwright/pool'
 import { removeStorageState } from '../playwright/storage-state'
 import { getSettings } from './config.service'
 
+/** 目录归一（M3）：去空白、截断 60 字，空串 → null（未分类） */
+function normalizeFolder(raw: string | null | undefined): string | null {
+  const text = (raw ?? '').trim().slice(0, 60)
+  return text || null
+}
+
+/**
+ * 标签归一化（M3）：去空白、去重、单条截断 32 字、最多 20 个。
+ * undefined 表示「不修改」——与 update 的字段缺省语义保持一致。
+ */
+function normalizeTags(raw: string[] | undefined): string[] | undefined {
+  if (!raw) return undefined
+  const out: string[] = []
+  for (const item of raw) {
+    const tag = item.trim().slice(0, 32)
+    if (tag && !out.includes(tag)) out.push(tag)
+    if (out.length >= 20) break
+  }
+  return out
+}
+
 /** 新建工作流时给一个可立即运行的最小图，避免用户面对空画布 */
 const STARTER_GRAPH: Record<WorkflowType, () => WorkflowGraph> = {
   script: () => ({ nodes: [createNodeFromSpec('script.js', { x: 60, y: 60 })], edges: [] }),
@@ -36,6 +57,8 @@ export const workflowService = {
       name,
       type: payload.type,
       description: payload.description ?? null,
+      tags: normalizeTags(payload.tags),
+      folder: normalizeFolder(payload.folder),
       draft: STARTER_GRAPH[payload.type](),
       targetUrl: payload.targetUrl ?? null,
       loginMode: payload.loginMode ?? 'guest',
@@ -49,7 +72,8 @@ export const workflowService = {
     const next = workflowDao.update(payload.id, {
       name: payload.name,
       description: payload.description,
-      tags: payload.tags,
+      tags: normalizeTags(payload.tags),
+      folder: payload.folder === undefined ? undefined : normalizeFolder(payload.folder),
       draft: payload.draft,
       targetUrl: payload.targetUrl,
       loginMode: payload.loginMode,
@@ -111,6 +135,9 @@ export const workflowService = {
       name: `${source.name} 副本`,
       type: source.type,
       description: source.description,
+      // 复制是「再来一份同样的东西」：标签与目录都该跟着走
+      tags: [...source.tags],
+      folder: source.folder,
       draft: cloned,
       targetUrl: source.targetUrl,
       loginMode: source.loginMode,

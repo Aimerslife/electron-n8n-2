@@ -29,7 +29,9 @@ function defaultSettings(): AppSettings {
     headless: true,
     defaultTimeoutMs: 30_000,
     logRetentionDays: 30,
-    logRetentionCount: 5000
+    logRetentionCount: 5000,
+    // 没有分发渠道时的正确默认值：留空 → 设置页显示「未配置更新源」
+    updateFeedUrl: ''
   }
 }
 

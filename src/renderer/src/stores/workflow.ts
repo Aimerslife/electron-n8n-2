@@ -9,6 +9,7 @@ import type {
 } from '@shared/types'
 import type { CreateWorkflowPayload, UpdateWorkflowPayload } from '@shared/api'
 import { api, onEvent, ev } from '@/lib/api'
+import { deepClone } from '@/lib/clone'
 
 export const useWorkflowStore = defineStore('workflow', () => {
   const summaries = ref<WorkflowSummary[]>([])
@@ -58,7 +59,10 @@ export const useWorkflowStore = defineStore('workflow', () => {
   async function saveGraph(id: string, graph: WorkflowGraph): Promise<void> {
     saving.value = true
     try {
-      const next = await api.workflow.saveGraph(id, graph)
+      // deepClone（JSON 往返）脱壳：调用方传入的 graph 可能是 ref() 包装的响应式 Proxy，
+      // Proxy 直接过 contextBridge/IPC 会抛 "An object could not be cloned"
+      // （项目 store 的 saveCanvas 已用同一手法）。图数据严格是 JSON，往返无损。
+      const next = await api.workflow.saveGraph(id, deepClone(graph))
       current.value = next
       const index = summaries.value.findIndex((s) => s.id === id)
       if (index >= 0) {

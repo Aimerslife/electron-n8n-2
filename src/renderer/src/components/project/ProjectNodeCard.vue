@@ -3,10 +3,14 @@
  * 编排画布节点卡：一个节点 = 一条被引用的工作流。
  *
  * 卡片只保留「身份 + 摘要 + 状态」三段，端口不写文字行：
- *  - 左右各一个连线锚点（n8n 式单点形态）：左点贴边、带荧光呼吸；右点取第一个输出端口；
- *  - 多输出口时连线固定走首口（引擎对 sourceHandle 缺省同样回退首键），明细看右侧检查器。
+ *  - 左右各一个连线锚点（n8n 式单点形态）：左点贴边、带荧光呼吸；右点挂在第一个输出端口上；
+ *  - 连线传递上游**完整输出**（全部端口），引擎装配时剥离锚点标签（见 composeProjectGraph），
+ *    端口明细看右侧检查器。
  *
  * 失败态是硬性验收项：**1px 红描边 + 红色感叹号徽标 + 卡片内直接给出失败原因**。
+ *
+ * 左缘状态色走内联的 --edge 变量（5 种状态各写一条 CSS 类在 UnoCSS 里没有意义），
+ * 边缘内阴影 + 向左发散的荧光都由同一个变量消费；动画 keyframes 在 base.css 的全局层。
  */
 import { computed, inject } from 'vue'
 import { Handle, Position, type NodeProps } from '@vue-flow/core'
@@ -16,6 +20,7 @@ import type { ProjectNodeState } from '@/stores/project'
 import { nodeRunKey } from '@/lib/project-run'
 import UiMono from '@/ui/UiMono.vue'
 import UiIcon from '@/ui/UiIcon.vue'
+import UiIconButton from '@/ui/UiIconButton.vue'
 import type { IconName } from '@/ui/icons'
 
 /** 必须用 Vue Flow 的 NodeProps（而非自定义 props），否则 node-types 的类型对不上 */
@@ -46,6 +51,40 @@ const STATUS_LABEL: Record<NodeStatus, string> = {
   paused: '已暂停'
 }
 
+/** 左缘状态色：边缘内阴影与荧光都消费这个变量 */
+const EDGE: Record<NodeStatus, string> = {
+  pending: '#94a3b8',
+  running: 'var(--state-running)',
+  success: 'var(--state-success)',
+  failed: 'var(--state-danger)',
+  paused: 'var(--state-warning)',
+  skipped: 'var(--text-tertiary)'
+}
+
+const BORDER_CLASS: Partial<Record<NodeStatus, string>> = {
+  running: '!border-[var(--state-running)]',
+  success: '!border-[var(--state-success)]',
+  failed: '!border-[var(--state-danger)]'
+}
+
+/** 失败态要额外一圈红环；其余状态是「边缘色带 + 向外荧光」，skipped 只有基础阴影 */
+const FAILED_SHADOW =
+  '[box-shadow:0_0_0_1px_var(--state-danger),inset_3px_0_0_var(--edge),-6px_0_14px_-3px_color-mix(in_srgb,var(--edge)_55%,transparent)]'
+const EDGE_SHADOW =
+  '[box-shadow:var(--shadow-1),inset_3px_0_0_var(--edge),-6px_0_14px_-3px_color-mix(in_srgb,var(--edge)_50%,transparent)]'
+
+const SNAP_TONE_CLASS: Record<'ok' | 'warn' | 'danger', string> = {
+  ok: 'bg-subtle text-2',
+  warn: 'bg-[var(--state-warning-tint)] text-[var(--state-warning-text)]',
+  danger: 'bg-[var(--state-danger-tint)] text-[var(--state-danger-text)]'
+}
+
+const STATUS_TEXT_CLASS: Partial<Record<NodeStatus, string>> = {
+  failed: 'text-[var(--state-danger)]',
+  success: 'text-[var(--state-success)]',
+  running: 'text-[var(--state-running)]'
+}
+
 const state = computed(() => props.data.state)
 const failed = computed(() => props.data.status === 'failed')
 const runProject = inject(nodeRunKey, null)
@@ -62,13 +101,19 @@ const outTitle = computed(() => {
   return `${ports.length} 个输出口，默认从「${outPort.value?.label}」连线；全部端口见右侧检查器`
 })
 
-const typeMeta = computed(() =>
-  state.value.type
+const typeMeta = computed(() => {
+  if (state.value.kind === 'project') {
+    return { label: '子项目', icon: 'sitemap' as IconName }
+  }
+  return state.value.type
     ? TYPE_META[state.value.type]
     : { label: '缺失', icon: 'exclamation-triangle' as IconName }
-)
+})
 
 const summary = computed(() => {
+  if (state.value.kind === 'project') {
+    return state.value.projectId ? '整体编排 · 嵌套执行' : '子项目引用已丢失'
+  }
   const workflow = state.value.workflow
   if (!workflow) return '工作流已被删除，请移除该节点'
   if (workflow.targetUrl) return workflow.targetUrl
@@ -78,10 +123,10 @@ const summary = computed(() => {
   return `${workflow.draft.nodes.length} 个步骤`
 })
 
-/** 快照状态：已锁定版本 / 跟随草稿 / 快照失效 */
+/** 快照状态：已锁定版本 / 跟随草稿 / 快照失效（子项目没有快照概念） */
 const snapshot = computed(() => {
   const current = state.value
-  if (!current.workflow) return null
+  if (current.kind === 'project' || !current.workflow) return null
   if (!current.versionId) {
     return { text: '跟随草稿', tone: 'warn' as const, hint: '测试运行用草稿；发布项目时会锁定发布快照' }
   }
@@ -97,44 +142,73 @@ const snapshot = computed(() => {
 </script>
 
 <template>
-  <div class="node" :class="[`st-${data.status}`, { missing: !state.workflow, active: data.active }]">
+  <div
+    class="group relative flex w-[236px] flex-col gap-[6px] border border-hairline rounded-[var(--r-card)] bg-surface pb-[9px] pl-[13px] pr-[10px] pt-[9px]"
+    :class="[
+      BORDER_CLASS[data.status],
+      failed ? FAILED_SHADOW : data.status === 'skipped' ? 'shadow-[var(--shadow-1)]' : EDGE_SHADOW,
+      data.status === 'running' && '[animation:fp-edge-glow_1.6s_ease-in-out_infinite]',
+      state.kind === 'workflow' && !state.workflow && '!border-[var(--state-warning)]',
+      state.kind === 'project' && !state.projectId && '!border-[var(--state-warning)]',
+      data.active && 'outline-2 outline-[var(--ring-contrast)] [outline-offset:-2px]'
+    ]"
+    :style="{ '--edge': EDGE[data.status] }"
+  >
     <!-- 输入锚点：单点贴左缘，荧光呼吸提示「数据从这里进来」 -->
-    <Handle id="input" type="target" :position="Position.Left" class="port-handle in-root" />
+    <Handle
+      id="input"
+      type="target"
+      :position="Position.Left"
+      class="!left-[-5px] !h-[10px] !w-[10px] !border-[var(--surface-panel)] !rounded-full !bg-[var(--state-running)] after:pointer-events-none after:absolute after:inset-[-3px] after:rounded-full after:bg-[var(--state-running)] after:opacity-30 after:content-[''] after:[animation:fp-port-glow_2.2s_ease-in-out_infinite] hover:!bg-[var(--state-running)] hover:![box-shadow:0_0_10px_2px_color-mix(in_srgb,var(--state-running)_55%,transparent)]"
+    />
 
-    <header class="head">
-      <span class="index mono">{{ data.index + 1 }}</span>
-      <span :class="typeMeta.icon" class="type-icon" />
-      <span class="name" :title="state.name">{{ state.name }}</span>
-      <span class="type-chip">{{ typeMeta.label }}</span>
-      <button
-        class="run-btn"
-        :class="{ running: data.status === 'running' }"
+    <header class="flex items-center gap-[6px]">
+      <span class="font-[var(--font-mono)] text-[10px] text-3">{{ data.index + 1 }}</span>
+      <UiIcon :name="typeMeta.icon" class="text-[12px] text-2" />
+      <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[12.5px] font-600 text-1" :title="state.name">{{ state.name }}</span>
+      <span class="inline-flex h-[18px] flex-none items-center rounded-[var(--r-chip)] bg-subtle px-[6px] text-[10.5px] font-500 leading-[18px] text-2">{{ typeMeta.label }}</span>
+      <!-- 运行按钮：悬浮卡片时出现，运行中常显转圈 -->
+      <UiIconButton
+        :icon="data.status === 'running' ? 'spinner' : 'play'"
+        size="sm"
+        variant="ghost"
+        :icon-class="data.status === 'running' ? 'animate-spin' : ''"
+        class="opacity-0 transition-opacity duration-[var(--t-fast)] focus-visible:opacity-100 group-hover:opacity-100"
+        :class="data.status === 'running' && '!text-[var(--state-running)] opacity-100'"
         :disabled="data.status === 'running' || !runProject"
         title="执行到此节点为止（含全部上游），下游不执行"
         @click.stop="runProject?.(state.nodeKey)"
-      >
-        <UiIcon :name="data.status === 'running' ? 'spinner' : 'play'" :class="{ spin: data.status === 'running' }" />
-      </button>
+      />
     </header>
 
-    <div class="summary">
+    <div class="min-w-0 overflow-hidden">
       <UiMono :text="summary" :size="10.5" />
     </div>
 
-    <div class="meta">
-      <span v-if="snapshot" class="snap" :class="`tone-${snapshot.tone}`" :title="snapshot.hint">
+    <div class="flex items-center justify-between gap-[6px]">
+      <span
+        v-if="snapshot"
+        class="inline-flex h-[17px] items-center rounded-[var(--r-chip)] px-[6px] text-[10px] font-500"
+        :class="SNAP_TONE_CLASS[snapshot.tone]"
+        :title="snapshot.hint"
+      >
         {{ snapshot.text }}
       </span>
-      <span class="status mono">{{ STATUS_LABEL[data.status] }}</span>
+      <span
+        class="font-[var(--font-mono)] text-[9.5px]"
+        :class="STATUS_TEXT_CLASS[data.status] ?? 'text-3'"
+      >{{ STATUS_LABEL[data.status] }}</span>
     </div>
 
     <!-- 失败：红框 + 红色感叹号徽标 + 原因（验收硬性要求） -->
-    <div v-if="failed" class="fail">
-      <span class="fail-badge">
+    <div v-if="failed" class="flex flex-col gap-[4px] rounded-[var(--r-inner)] bg-[var(--state-danger-soft)] px-[7px] py-[6px]">
+      <span class="inline-flex h-[18px] items-center gap-[4px] self-start rounded-full bg-[var(--state-danger)] px-[6px] text-[10.5px] font-600 text-white">
         <UiIcon name="exclamation-circle" />
         失败
       </span>
-      <span class="fail-msg">{{ data.error || '执行失败，点击查看错误堆栈与上下文快照' }}</span>
+      <span
+        class="overflow-hidden text-[10px] leading-[1.45] break-words text-[var(--state-danger-text)] [display:-webkit-box] [-webkit-line-clamp:3] [-webkit-box-orient:vertical]"
+      >{{ data.error || '执行失败，点击查看错误堆栈与上下文快照' }}</span>
     </div>
 
     <!-- 输出锚点：单点（第一个输出端口），悬浮可看端口概况 -->
@@ -143,336 +217,9 @@ const snapshot = computed(() => {
       :id="outPort.key"
       type="source"
       :position="Position.Right"
-      class="port-handle out-root"
+      class="!right-[-5px] !h-[9px] !w-[9px] !border-[var(--surface-panel)] !rounded-full !bg-[var(--text-tertiary)] hover:!bg-[var(--surface-inverse)]"
+      :class="data.status === 'running' && '!bg-[var(--state-running)]'"
       :title="outTitle"
     />
   </div>
 </template>
-
-<style scoped>
-.node {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: 236px;
-  padding: 9px 10px 9px 13px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-card);
-  background: var(--surface-panel);
-  box-shadow: var(--shadow-1);
-}
-
-/*
- * 左缘状态色：inset 内阴影色带直接画在卡片边缘上（不是独立竖线，圆角处严丝合缝贴合），
- * 并叠加一团向左发散的同色荧光（负 x 偏移的外阴影）——「边缘贴合 + 荧光」。
- * 颜色经 --edge 由各状态类下发。
- */
-.st-pending,
-.st-running,
-.st-success,
-.st-paused {
-  box-shadow:
-    var(--shadow-1),
-    inset 3px 0 0 var(--edge),
-    -6px 0 14px -3px color-mix(in srgb, var(--edge) 50%, transparent);
-}
-
-.st-pending {
-  --edge: #94a3b8;
-}
-
-.st-running {
-  --edge: var(--state-running);
-  border-color: var(--state-running);
-}
-
-.st-success {
-  --edge: var(--state-success);
-  border-color: var(--state-success);
-}
-
-.st-paused {
-  --edge: var(--state-warning);
-}
-
-/* 运行中：荧光呼吸，光晕一明一暗 */
-.st-running {
-  animation: edge-glow 1.6s ease-in-out infinite;
-}
-
-@keyframes edge-glow {
-  0%,
-  100% {
-    box-shadow:
-      var(--shadow-1),
-      inset 3px 0 0 var(--edge),
-      -4px 0 8px -3px color-mix(in srgb, var(--edge) 40%, transparent);
-  }
-  50% {
-    box-shadow:
-      var(--shadow-1),
-      inset 3px 0 0 var(--edge),
-      -9px 0 20px -2px color-mix(in srgb, var(--edge) 85%, transparent);
-  }
-}
-
-/* 失败节点：1px 红描边（验收要求「红框」而不是染色底）+ 红色荧光 */
-.st-failed {
-  --edge: var(--state-danger);
-  border-color: var(--state-danger);
-  box-shadow:
-    0 0 0 1px var(--state-danger),
-    inset 3px 0 0 var(--edge),
-    -6px 0 14px -3px color-mix(in srgb, var(--edge) 55%, transparent);
-}
-
-.node.missing {
-  border-color: var(--state-warning);
-}
-
-/* 选中态用环形描边（Aura 的 focus ring 语义），不改底色、不覆盖状态色 */
-.node.active {
-  outline: 2px solid var(--ring-contrast);
-  outline-offset: -2px;
-}
-
-.head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.index {
-  font-size: 10px;
-  color: var(--text-tertiary);
-}
-
-.type-icon {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.name {
-  flex: 1;
-  min-width: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.type-chip {
-  flex: none;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: var(--r-chip);
-  background: var(--surface-chip);
-  color: var(--text-secondary);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 18px;
-}
-
-/* 运行按钮：悬浮卡片时出现，运行中常显转圈 */
-.run-btn {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  margin-right: -4px;
-  border: none;
-  border-radius: var(--r-chip);
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: 11px;
-  cursor: pointer;
-  opacity: 0;
-  transition:
-    opacity var(--t-fast) var(--ease),
-    color var(--t-fast) var(--ease),
-    background var(--t-fast) var(--ease);
-}
-
-.node:hover .run-btn,
-.run-btn:focus-visible,
-.run-btn.running {
-  opacity: 1;
-}
-
-.run-btn:hover:not(:disabled) {
-  background: var(--surface-chip);
-  color: var(--text-primary);
-}
-
-.run-btn:disabled {
-  cursor: default;
-}
-
-.run-btn.running {
-  color: var(--state-running);
-}
-
-.spin {
-  animation: spin 0.9s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.summary {
-  min-width: 0;
-  overflow: hidden;
-}
-
-.meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.snap {
-  display: inline-flex;
-  align-items: center;
-  height: 17px;
-  padding: 0 6px;
-  border-radius: var(--r-chip);
-  font-size: 10px;
-  font-weight: 500;
-}
-
-.snap.tone-ok {
-  background: var(--surface-chip);
-  color: var(--text-secondary);
-}
-
-/* 快照落后 / 未锁定：用警告对色提示，但不抢失败态的视觉优先级 */
-.snap.tone-warn {
-  background: var(--state-warning-tint);
-  color: var(--state-warning-text);
-}
-
-.snap.tone-danger {
-  background: var(--state-danger-tint);
-  color: var(--state-danger-text);
-}
-
-.status {
-  font-size: 9.5px;
-  color: var(--text-tertiary);
-}
-
-.st-failed .status {
-  color: var(--state-danger);
-}
-.st-success .status {
-  color: var(--state-success);
-}
-.st-running .status {
-  color: var(--state-running);
-}
-
-.fail {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px 7px;
-  border-radius: var(--r-inner);
-  background: var(--state-danger-soft);
-}
-
-.fail-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  align-self: flex-start;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: var(--r-pill);
-  background: var(--state-danger);
-  color: #ffffff;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.fail-msg {
-  font-size: 10px;
-  line-height: 1.45;
-  color: var(--state-danger-text);
-  word-break: break-word;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-/* Handle 锚点：贴卡片左右两缘，端口信息不占卡内空间 */
-.port-handle {
-  width: 9px;
-  height: 9px;
-  border: 1px solid var(--surface-panel);
-  background: var(--text-tertiary);
-  border-radius: var(--r-circle);
-}
-
-/*
- * 左侧输入锚点：中心压在卡片边线上（外径 10px，左右各突出一半），
- * 常驻蓝色 + 光晕呼吸 —— 「数据从这里进来」的入口暗示。
- */
-.port-handle.in-root {
-  left: -5px;
-  width: 10px;
-  height: 10px;
-  background: var(--state-running);
-}
-
-.port-handle.in-root::after {
-  content: '';
-  position: absolute;
-  inset: -3px;
-  border-radius: var(--r-circle);
-  background: var(--state-running);
-  opacity: 0.3;
-  animation: port-glow 2.2s ease-in-out infinite;
-  pointer-events: none;
-}
-
-@keyframes port-glow {
-  0%,
-  100% {
-    opacity: 0.22;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.55;
-    transform: scale(1.4);
-  }
-}
-
-/* 右侧输出锚点：单点贴右缘、垂直居中（Vue Flow 对 Right 位置默认做 translateY 居中） */
-.port-handle.out-root {
-  right: -5px;
-}
-
-.st-running :deep(.port-handle) {
-  background: var(--state-running);
-}
-
-.node :deep(.port-handle:hover) {
-  background: var(--surface-inverse);
-}
-
-/* 左点 hover 保持蓝色、光晕增强（荧光入口不该 hover 变灰） */
-.node :deep(.port-handle.in-root:hover) {
-  background: var(--state-running);
-  box-shadow: 0 0 10px 2px color-mix(in srgb, var(--state-running) 55%, transparent);
-}
-</style>

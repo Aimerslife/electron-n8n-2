@@ -17,74 +17,18 @@ withDefaults(
 </script>
 
 <template>
-  <div class="ui-field" :class="{ inline }">
-    <div v-if="label || $slots.label" class="head">
-      <label class="label">
+  <div class="flex min-w-0 gap-[8px]" :class="inline ? 'flex-row items-center gap-[12px]' : 'flex-col'">
+    <div v-if="label || $slots.label" class="flex min-h-[18px] items-center justify-between gap-[8px]">
+      <label class="text-[var(--fs-control-sm)] font-500 text-2 text-[11px] mt-1">
         <slot name="label">{{ label }}</slot>
-        <span v-if="required" class="req">*</span>
+        <span v-if="required" class="ml-[2px] text-[var(--state-danger)]">*</span>
       </label>
-      <div v-if="$slots.action" class="action"><slot name="action" /></div>
+      <div v-if="$slots.action"><slot name="action" /></div>
     </div>
-    <div class="body"><slot /></div>
-    <p v-if="error" class="error">{{ error }}</p>
-    <p v-else-if="hint" class="hint">{{ hint }}</p>
+    <!-- ui-field-body：给需要「字段内控件撑满剩余高度」的调用方一个稳定钩子
+         （UnoCSS 的 [&_.ui-field-body]:flex-1 依赖它，替代原来的 :deep(.body)） -->
+    <div class="ui-field-body min-w-0" :class="inline && 'flex-1'"><slot /></div>
+    <p v-if="error" class="m-0 text-[11px] leading-[1.45] text-[var(--state-danger)]">{{ error }}</p>
+    <p v-else-if="hint" class="m-0 text-[11px] leading-[1.45] text-3">{{ hint }}</p>
   </div>
 </template>
-
-<style scoped>
-.ui-field {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
-.ui-field.inline {
-  flex-direction: row;
-  align-items: center;
-  gap: 12px;
-}
-
-.ui-field.inline .body {
-  flex: 1;
-  min-width: 0;
-}
-
-.head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 18px;
-}
-
-.label {
-  font-size: var(--fs-control-sm);
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.req {
-  color: var(--state-danger);
-  margin-left: 2px;
-}
-
-.body {
-  min-width: 0;
-}
-
-.hint,
-.error {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.45;
-}
-
-.hint {
-  color: var(--text-tertiary);
-}
-
-.error {
-  color: var(--state-danger);
-}
-</style>

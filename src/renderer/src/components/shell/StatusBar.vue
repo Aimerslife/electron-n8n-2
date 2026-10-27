@@ -36,74 +36,37 @@ const memoryText = computed(() => {
 </script>
 
 <template>
-  <footer class="statusbar">
-    <div class="side">
-      <span class="item">
+  <footer class="flex flex-none items-center justify-between h-[var(--h-statusbar)] border-t border-hairline bg-rail px-[16px] text-[11px] text-2">
+    <div class="flex min-w-0 items-center gap-[16px]">
+      <span class="inline-flex items-center gap-[6px] whitespace-nowrap">
         <UiStatusDot :status="engineStatus" :size="7" />
-        <span class="strong">{{ engineText }}</span>
+        <span class="font-500 text-body">{{ engineText }}</span>
       </span>
-      <span v-if="run.instances.length" class="item">
+      <span v-if="run.instances.length" class="inline-flex items-center gap-[6px] whitespace-nowrap">
         <UiIcon name="server" />
-        <span class="num">{{ memoryText }}</span>
+        <span class="tabular">{{ memoryText }}</span>
       </span>
-      <span v-if="run.browserCount > 0" class="item">
+      <span v-if="run.browserCount > 0" class="inline-flex items-center gap-[6px] whitespace-nowrap">
         <UiIcon name="globe" />
-        <span class="num">{{ t('status.browsers', { count: run.browserCount }) }}</span>
+        <span class="tabular">{{ t('status.browsers', { count: run.browserCount }) }}</span>
       </span>
     </div>
 
-    <div class="side">
-      <span v-if="settings.settings && !settings.appInfo?.encryptionAvailable" class="item warn">
+    <div class="flex min-w-0 items-center gap-[16px]">
+      <span
+        v-if="settings.settings && !settings.appInfo?.encryptionAvailable"
+        class="inline-flex items-center gap-[6px] whitespace-nowrap text-[var(--state-warning-text)]"
+      >
         <UiIcon name="shield" />
         <span>{{ t('status.noKeychain') }}</span>
       </span>
-      <span class="item">
+      <span class="inline-flex items-center gap-[6px] whitespace-nowrap">
         <UiIcon name="microchip" />
-        <span class="num">Electron {{ settings.appInfo?.electronVersion ?? '—' }}</span>
+        <span class="tabular">Electron {{ settings.appInfo?.electronVersion ?? '—' }}</span>
       </span>
-      <span class="item num">Playwright {{ settings.appInfo?.playwrightVersion ?? '—' }}</span>
+      <span class="inline-flex items-center gap-[6px] whitespace-nowrap tabular">
+        Playwright {{ settings.appInfo?.playwrightVersion ?? '—' }}
+      </span>
     </div>
   </footer>
 </template>
-
-<style scoped>
-.statusbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex: none;
-  height: var(--h-statusbar);
-  padding: 0 16px;
-  background: var(--surface-rail);
-  border-top: 1px solid var(--border-default);
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.side {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  min-width: 0;
-}
-
-.item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.num {
-  font-variant-numeric: tabular-nums;
-}
-
-.item.warn {
-  color: var(--state-warning-text);
-}
-
-.strong {
-  color: var(--text-body);
-  font-weight: 500;
-}
-</style>
