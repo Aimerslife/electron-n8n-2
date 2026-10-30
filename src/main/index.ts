@@ -5,12 +5,25 @@ import { runDao } from './store/dao/run.dao'
 import { getSettings } from './services/config.service'
 import { runService } from './services/run.service'
 import { schedulerService } from './services/scheduler.service'
+import { startDataSourcePolling } from './services/datasource.service'
 import { browserPool } from './playwright/pool'
 import { createMainWindow, focusExistingWindow } from './window'
 import { mainLog } from './utils/logger'
 import { bootMark } from './utils/boot'
 
 app.setAppUserModelId('com.flowpilot.app')
+
+/**
+ * 主进程异常兜底（文档第 9 章「工作流执行崩溃不得导致主进程退出」）。
+ * 桌面应用的未捕获异常只记日志不退出：宁可带着错误活着，也不要把用户正在
+ * 编辑的草稿、正在跑的运行和已打开的浏览器会话一起带走。退出时机交给用户。
+ */
+process.on('uncaughtException', (error) => {
+  mainLog.error('主进程未捕获异常', error)
+})
+process.on('unhandledRejection', (reason) => {
+  mainLog.error('主进程未处理的 Promise 拒绝', reason instanceof Error ? reason : String(reason))
+})
 
 /**
  * 单实例锁：桌面应用多开会造成 SQLite 写冲突与浏览器进程泄漏。
@@ -50,6 +63,8 @@ if (!app.requestSingleInstanceLock()) {
       registerAllIpc()
       // 调度器在窗口创建前启动：计划到点的项目不必等用户打开界面
       schedulerService.start()
+      // 开了轮询的 API 数据源随应用启动拉起（运行时直接吃缓存）
+      startDataSourcePolling()
       createMainWindow()
 
       app.on('activate', () => {

@@ -24,6 +24,8 @@ function defaultSettings(): AppSettings {
     browserDir: join(app.getPath('userData'), 'browsers'),
     maxConcurrentRuns: 3,
     maxPagesPerProject: 4,
+    /** 节点并行度默认串行：行为与 v1.0 完全一致，想要提速的用户显式打开 */
+    maxNodeConcurrency: 1,
     memoryLimitMb: 2048,
     memoryPolicy: 'warn',
     headless: true,
@@ -31,7 +33,9 @@ function defaultSettings(): AppSettings {
     logRetentionDays: 30,
     logRetentionCount: 5000,
     // 没有分发渠道时的正确默认值：留空 → 设置页显示「未配置更新源」
-    updateFeedUrl: ''
+    updateFeedUrl: '',
+    /** 下载单文件上限默认 512MB（R7）：0 = 不限制 */
+    maxDownloadSizeMb: 512
   }
 }
 

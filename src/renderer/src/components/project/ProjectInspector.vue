@@ -5,7 +5,7 @@
  * 失败详情按验收要求做到「可查」：错误信息 + 堆栈 + **进入该节点时的上下文快照**，
  * 三者都在同一屏内，不用来回跳界面。
  */
-import type { NodeStatus, Project, ProjectIssue, SchedulePreview } from '@shared/types'
+import type { NodeStatus, Project, ProjectFailurePolicy, ProjectIssue, SchedulePreview } from '@shared/types'
 import { useI18n } from 'vue-i18n'
 import { useProjectStore } from '@/stores/project'
 import type { StepRunState } from '@/lib/project-run'
@@ -16,6 +16,7 @@ import { useUiStore } from '@/stores/ui'
 import UiBadge from '@/ui/UiBadge.vue'
 import UiButton from '@/ui/UiButton.vue'
 import UiField from '@/ui/UiField.vue'
+import UiCronBuilder from '@/ui/UiCronBuilder.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import UiInput from '@/ui/UiInput.vue'
 import UiIcon from '@/ui/UiIcon.vue'
@@ -154,6 +155,22 @@ async function setRetryIntervalMs(value: number): Promise<void> {
   await store.patchProject({
     retryPolicy: { count: retryPolicy.value.count, intervalMs: clamp(value, 0, 600_000) }
   })
+}
+
+/* ---------------- 失败策略（M6 6.2）：失败即停 / 继续无依赖分支 ---------------- */
+
+const failurePolicy = computed<ProjectFailurePolicy>(
+  () => store.project?.failurePolicy ?? 'continue-independent'
+)
+
+const failurePolicyOptions = [
+  { value: 'continue-independent', label: t('project.inspector.fpContinue') },
+  { value: 'fail-fast', label: t('project.inspector.fpFailFast') }
+]
+
+async function setFailurePolicy(policy: string): Promise<void> {
+  if (policy !== 'continue-independent' && policy !== 'fail-fast') return
+  await store.patchProject({ failurePolicy: policy })
 }
 
 async function setMinIntervalSec(value: number): Promise<void> {
@@ -430,7 +447,10 @@ const OUTPUT_EMPTY_CLASS =
             >
               <span class="text-[11px] text-3">{{ t('project.inspector.portOut') }}</span>
               <span class="overflow-hidden text-ellipsis whitespace-nowrap text-1">{{ port.label }}</span>
-              <span class="font-[var(--font-mono)] text-[11px] text-3">{{ PORT_TYPE_LABEL[port.dataType] }}</span>
+              <span class="flex flex-none items-center gap-[4px]">
+                <UiBadge v-if="port.custom" tone="warning" size="sm">{{ t('project.inspector.portCustom') }}</UiBadge>
+                <span class="font-[var(--font-mono)] text-[11px] text-3">{{ PORT_TYPE_LABEL[port.dataType] }}</span>
+              </span>
             </div>
           </div>
           <p :class="[MUTED_CLASS, 'leading-[1.5]']">
@@ -505,6 +525,11 @@ const OUTPUT_EMPTY_CLASS =
           <p v-if="scheduleHint" :class="[MUTED_CLASS, 'leading-[1.5]']">{{ scheduleHint }}</p>
 
           <template v-if="trigger === 'cron'">
+            <!-- 可视化生成器：分/时/日/月/周 逐项配置，产出的仍是标准 5 段表达式 -->
+            <UiField :label="t('project.inspector.cronBuilderLabel')" :hint="t('project.inspector.cronBuilderHint')">
+              <UiCronBuilder :model-value="cronDraft" @update:model-value="onCronInput" />
+            </UiField>
+
             <UiField :label="t('project.inspector.cronExprLabel')" :hint="t('project.inspector.cronExprHint')">
               <UiInput
                 :model-value="cronDraft"
@@ -634,7 +659,16 @@ const OUTPUT_EMPTY_CLASS =
                 @update:model-value="setMinIntervalSec(Number($event))"
               />
             </UiField>
+            <UiField :label="t('project.inspector.failurePolicyLabel')" inline>
+              <UiSegmented
+                size="sm"
+                :model-value="failurePolicy"
+                :items="failurePolicyOptions"
+                @update:model-value="setFailurePolicy(String($event))"
+              />
+            </UiField>
           </div>
+          <p :class="[MUTED_CLASS, 'leading-[1.5]']">{{ t('project.inspector.failurePolicyNote') }}</p>
           <p :class="[MUTED_CLASS, 'leading-[1.5]']">{{ t('project.inspector.retryNote') }}</p>
         </section>
 

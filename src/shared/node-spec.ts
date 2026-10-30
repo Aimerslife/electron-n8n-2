@@ -169,7 +169,9 @@ export const NODE_SPECS: NodeSpec[] = [
       { key: 'body', label: '响应体', dataType: 'any' },
       { key: 'headers', label: '响应头', dataType: 'object' },
       { key: 'cookies', label: 'Cookie', dataType: 'array' },
-      { key: 'raw', label: '原始文本', dataType: 'string' }
+      { key: 'raw', label: '原始文本', dataType: 'string' },
+      // file 输出仅在节点配置开启「保存到文件」时有值：{ path, fileName, sizeBytes }
+      { key: 'file', label: '保存的文件', dataType: 'file' }
     ],
     defaultConfig: {
       method: 'GET',
@@ -185,9 +187,8 @@ export const NODE_SPECS: NodeSpec[] = [
       outputMappings: [],
       preRequestScript: '',
       postResponseScript: '',
-      cacheEnabled: false,
-      cacheTtlSec: 300,
-      cacheKey: ''
+      saveToFile: false,
+      saveFileName: ''
     },
     // 注意：headers / query / outputMappings 是数组型配置，通用字段渲染器只能表达标量，
     // 硬塞进 fields 会渲染成 [object Object]。它们由 M5 请求编辑器的行编辑器承载。

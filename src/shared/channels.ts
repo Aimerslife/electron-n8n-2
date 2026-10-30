@@ -106,7 +106,10 @@ export const CH = {
     htmlTree: 'browser:htmlTree',
     highlight: 'browser:highlight',
     selectorFor: 'browser:selectorFor',
-    elementAt: 'browser:elementAt'
+    elementAt: 'browser:elementAt',
+    /** 应用内下载/更新 Chromium 到浏览器目录（M9 / 文档 7.1） */
+    download: 'browser:download',
+    downloadStatus: 'browser:downloadStatus'
   }
 } as const
 
@@ -121,5 +124,7 @@ export const EVENT_CH = {
   browserEvent: 'browser:event',
   workflowChanged: 'workflow:changed',
   /** 调度器提示：错过计划、被并发挡住、运行未能启动 */
-  scheduleNotice: 'schedule:notice'
+  scheduleNotice: 'schedule:notice',
+  /** 浏览器内核下载进度（设置页 Playwright 区块） */
+  browserDownload: 'browser:download:event'
 } as const

@@ -143,6 +143,22 @@ a {
   text-align: inherit;
 }
 
+/* ---- 卡片（UiCard 包装 PrimeVue Card） ----
+   Aura 的 Card 自带白底、内边距与阴影；这里统一收回到设计令牌：
+   hairline 描边 + --r-card 圆角 + 无阴影，内容内边距交给使用方。 */
+.ui-card.p-card {
+  background: var(--surface-panel);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-card);
+  box-shadow: none;
+  overflow: hidden;
+}
+
+.ui-card .ui-card-body.p-card-body,
+.ui-card .ui-card-content.p-card-content {
+  padding: 0;
+}
+
 /* ---- 窗口拖动区（自绘标题栏） ---- */
 .drag-region {
   -webkit-app-region: drag;
@@ -192,6 +208,26 @@ a {
 .dot-grid {
   background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
   background-size: 16px 16px;
+}
+
+/* ------------------------------------------------------------------ */
+/* 画布光标                                                            */
+/*                                                                     */
+/* Windows 上 Chromium 把 `grab` / `grabbing` 画成白色手形位图：浅色/暖 */
+/* 灰画布上几乎看不见，指针像是「消失」了。Vue Flow 默认给 pane、可拖拽 */
+/* 节点与框选矩形都挂了 grab，这里在非深色主题下换成系统箭头（黑），拖拽 */
+/* 过程中换成四向移动光标；深色主题保留白色手形（深底上反而更清楚）。    */
+/* ------------------------------------------------------------------ */
+html:not([data-theme='dark']) .vue-flow__pane,
+html:not([data-theme='dark']) .vue-flow__node.draggable,
+html:not([data-theme='dark']) .vue-flow__nodesselection-rect {
+  cursor: default;
+}
+
+html:not([data-theme='dark']) .vue-flow__pane.dragging,
+html:not([data-theme='dark']) .vue-flow__node.draggable.dragging,
+html:not([data-theme='dark']) .vue-flow__nodesselection-rect.dragging {
+  cursor: move;
 }
 
 /* ------------------------------------------------------------------ */

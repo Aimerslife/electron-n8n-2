@@ -301,7 +301,7 @@ function autoLayout(): void {
 
 <template>
   <section
-    class="flex flex-1 min-w-0 min-h-0 flex-col bg-[var(--surface-sunken)]"
+    class="flex flex-1 min-w-0 min-h-0 flex-col"
     @pointerdown.capture="trackCanvasPointer"
     @dragover="onDragOver"
     @drop="onDrop"
@@ -341,6 +341,7 @@ function autoLayout(): void {
         :elements-selectable="false"
         :delete-key-code="null"
         :is-valid-connection="isValidConnection"
+        only-render-visible-elements
         fit-view-on-init
         @connect="onConnect"
         @connect-start="clearRejection"

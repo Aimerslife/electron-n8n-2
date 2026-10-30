@@ -115,16 +115,15 @@ const rows = computed(() => {
 /* ---------------- 新建工作流（M3） ---------------- */
 const createOpen = ref(false)
 const creating = ref(false)
-const form = ref<{ name: string; type: WorkflowType; description: string; tags: string; folder: string }>({
+const form = ref<{ name: string; type: WorkflowType; description: string; tags: string }>({
   name: '',
   type: 'page',
   description: '',
-  tags: '',
-  folder: ''
+  tags: ''
 })
 
 function openCreate(type: WorkflowType = 'page'): void {
-  form.value = { name: '', type, description: '', tags: '', folder: '' }
+  form.value = { name: '', type, description: '', tags: '' }
   createOpen.value = true
 }
 
@@ -147,8 +146,7 @@ async function submitCreate(): Promise<void> {
       name: form.value.name.trim(),
       type: form.value.type,
       description: form.value.description.trim() || null,
-      tags: parseTags(form.value.tags),
-      folder: form.value.folder.trim() || null
+      tags: parseTags(form.value.tags)
     })
     createOpen.value = false
     ui.toast(t('workspace.toast.created', { name: created.name }), 'success')
@@ -241,6 +239,90 @@ function askDelete(id: string, name: string): void {
 
 const renameTarget = ref<WorkflowSummary | null>(null)
 
+/* ---------------- 工作流批量管理（多选 → 删除 / 归档） ---------------- */
+
+const manageMode = ref(false)
+const selectedIds = ref<string[]>([])
+const batchDeleteOpen = ref(false)
+const batchBusy = ref(false)
+
+function toggleManage(): void {
+  manageMode.value = !manageMode.value
+  selectedIds.value = []
+}
+
+const allSelected = computed(
+  () => rows.value.length > 0 && rows.value.every((item) => selectedIds.value.includes(item.id))
+)
+
+function toggleSelect(id: string): void {
+  selectedIds.value = selectedIds.value.includes(id)
+    ? selectedIds.value.filter((value) => value !== id)
+    : [...selectedIds.value, id]
+}
+
+function toggleSelectAll(): void {
+  selectedIds.value = allSelected.value ? [] : rows.value.map((item) => item.id)
+}
+
+/** 清掉已不存在的选择（删除成功后对应 id 会从列表消失） */
+function pruneSelection(): void {
+  selectedIds.value = selectedIds.value.filter((id) => store.summaries.some((s) => s.id === id))
+}
+
+/**
+ * 批量删除：与单个删除同一条服务端防线——被项目实例引用的工作流返回 blockedBy。
+ * 单个失败不阻断其余，最后统一汇总提示。
+ */
+async function confirmBatchDelete(): Promise<void> {
+  batchBusy.value = true
+  try {
+    const ids = [...selectedIds.value]
+    const blocked: string[] = []
+    let removed = 0
+    for (const id of ids) {
+      const item = store.summaries.find((s) => s.id === id)
+      const result = await store.remove(id)
+      if (result.removed) removed += 1
+      else blocked.push(item?.name ?? id)
+    }
+    batchDeleteOpen.value = false
+    pruneSelection()
+    if (removed) ui.toast(t('workspace.toast.batchDeleted', { count: removed }), 'neutral')
+    if (blocked.length) {
+      ui.toast(t('workspace.toast.batchBlocked', { count: blocked.length }), 'warning', blocked.join('、'))
+    }
+  } finally {
+    batchBusy.value = false
+  }
+}
+
+/** 批量归档：服务端对「被项目实例引用」的归档会抛错（与删除同口径），逐个捕获后汇总 */
+async function batchArchive(): Promise<void> {
+  batchBusy.value = true
+  try {
+    const ids = [...selectedIds.value]
+    const blocked: string[] = []
+    let archived = 0
+    for (const id of ids) {
+      const item = store.summaries.find((s) => s.id === id)
+      try {
+        await store.archive(id, true)
+        archived += 1
+      } catch {
+        blocked.push(item?.name ?? id)
+      }
+    }
+    pruneSelection()
+    if (archived) ui.toast(t('workspace.toast.batchArchived', { count: archived }), 'neutral')
+    if (blocked.length) {
+      ui.toast(t('workspace.toast.archiveBlocked', { count: blocked.length }), 'danger', blocked.join('、'))
+    }
+  } finally {
+    batchBusy.value = false
+  }
+}
+
 async function confirmDelete(): Promise<void> {
   if (!confirmTarget.value) return
   const result = await store.remove(confirmTarget.value.id)
@@ -285,6 +367,8 @@ function setFilter(value: WorkflowType | 'all'): void {
           clearable style="width: 240px" />
       </div>
       <template #actions>
+        <UiIconButton icon="check-square" :title="t('workspace.manage.title')"
+          @click="toggleManage" />
         <UiIconButton :icon="store.includeArchived ? 'eye' : 'eye-slash'"
           :title="store.includeArchived ? t('workspace.hideArchived') : t('workspace.showArchived')"
           @click="store.includeArchived = !store.includeArchived" />
@@ -294,11 +378,11 @@ function setFilter(value: WorkflowType | 'all'): void {
       </template>
     </ContextBar>
 
-    <div class="flex-1 min-h-0 bg-[var(--surface-sunken)] px-[20px] pb-[28px] pt-[18px] scroll-area">
+    <div class="flex-1 min-h-0 px-[20px] pb-[28px] pt-[18px] scroll-area">
       <!-- 项目 -->
       <section>
         <header class="mb-[10px] flex items-baseline gap-[8px]">
-          <h2 class="text-[18px] font-600 text-1">{{ t('workspace.projects.title') }}</h2>
+          <h2 class="text-[14px] font-600 text-1">{{ t('workspace.projects.title') }}</h2>
           <span class="font-[var(--font-mono)] text-[11px] text-3">{{ store.projects.length }}</span>
           <span class="text-[11px] text-3">{{ t('workspace.projects.hint') }}</span>
           <span class="flex-1" />
@@ -311,11 +395,11 @@ function setFilter(value: WorkflowType | 'all'): void {
           <div
             v-for="project in store.projects"
             :key="project.id"
-            class="group relative flex cursor-pointer flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)] text-left transition-all duration-[var(--t-base)] hover:-translate-y-[2px] hover:shadow-[var(--shadow-1)]"
+            class="group relative flex cursor-pointer flex-col gap-[10px] rounded-[var(--r-card)] bg-subtle p-[var(--pad-panel)] text-left transition-colors duration-[var(--t-fast)] hover:bg-[var(--surface-hover)]"
             @click="router.push(`/project/${project.id}`)"
           >
             <div class="flex items-center justify-between gap-[8px]">
-              <span class="text-[14px] font-700 text-1">{{ project.name }}</span>
+              <span class="text-[13px] font-600 text-1">{{ project.name }}</span>
               <div class="flex items-center gap-[4px]">
                 <span
                   class="flex items-center gap-[2px] opacity-0 transition-opacity duration-[var(--t-fast)] group-hover:opacity-100 group-focus-within:opacity-100">
@@ -329,12 +413,13 @@ function setFilter(value: WorkflowType | 'all'): void {
                 </UiBadge>
               </div>
             </div>
-            <div class="flex h-[72px] flex-col items-center justify-center gap-[4px] rounded-[var(--r-inner)] bg-subtle">
+            <div
+              class="flex h-[72px] flex-col items-center justify-center gap-[4px] rounded-[var(--r-inner)] bg-subtle transition-colors duration-[var(--t-fast)] group-hover:bg-[var(--surface-chip)]">
               <span class="text-[12px] tabular text-2">
                 {{ t('workspace.projects.workflowCount', { count: project.canvas.nodes.length }) }}
               </span>
               <span class="inline-flex items-center gap-[5px] text-[11px] text-3 group-hover:text-1">
-                <UiIcon name="sitemap" />
+                <UiIcon name="sitemap" class="transition-colors duration-[var(--t-fast)] group-hover:text-[var(--surface-inverse)]" />
                 {{ t('workspace.projects.openCanvas') }}
               </span>
             </div>
@@ -373,28 +458,50 @@ function setFilter(value: WorkflowType | 'all'): void {
           <span class="font-[var(--font-mono)] text-[11px] text-3">{{ rows.length }}</span>
         </header>
 
-        <!-- 目录筛选：只有存在目录时才出现，未分类单独一档 -->
-        <div v-if="folderOptions.length > 1" class="mb-[10px] flex flex-wrap items-center gap-[6px]">
-          <span class="text-[11px] text-3">{{ t('workspace.folders.label') }}</span>
-          <UiChip
-            v-for="option in folderOptions"
-            :key="option.value"
-            clickable
-            :active="activeFolder === option.value"
-            @click="activeFolder = option.value"
-          >
-            {{ option.label }}
-            <span class="font-[var(--font-mono)] text-[11px] opacity-[0.65]">{{ option.count }}</span>
-          </UiChip>
+        <!-- 批量管理工具条：管理模式下出现，全选 / 已选计数 / 归档 / 删除 / 退出 -->
+        <div v-if="manageMode"
+          class="mb-[10px] flex items-center gap-[10px] rounded-[var(--r-card)] border border-hairline bg-subtle px-[12px] py-[8px]">
+          <label class="flex cursor-pointer items-center gap-[6px] text-[12px] text-1"
+            @click.prevent="toggleSelectAll">
+            <input type="checkbox" class="h-[14px] w-[14px] cursor-pointer accent-[var(--surface-inverse)]"
+              :checked="allSelected" />
+            {{ t('workspace.manage.selectAll') }}
+          </label>
+          <span class="font-[var(--font-mono)] text-[11px] text-3">
+            {{ t('workspace.manage.selected', { count: selectedIds.length }) }}
+          </span>
+          <span class="flex-1" />
+          <UiButton variant="secondary" size="sm" icon="box" :disabled="!selectedIds.length || batchBusy"
+            @click="batchArchive">
+            {{ t('common.archive') }}
+          </UiButton>
+          <UiButton variant="danger" size="sm" icon="trash" :disabled="!selectedIds.length || batchBusy"
+            @click="batchDeleteOpen = true">
+            {{ t('common.delete') }}
+          </UiButton>
+          <UiButton variant="ghost" size="sm" :disabled="batchBusy" @click="toggleManage">
+            {{ t('common.cancel') }}
+          </UiButton>
         </div>
 
-        <div v-if="rows.length" class="overflow-hidden border border-hairline rounded-[var(--r-card)] bg-surface">
+        <div v-if="rows.length" class="overflow-hidden  rounded-[var(--r-card)] bg-surface">
           <div
             v-for="item in rows"
             :key="item.id"
-            class="grid grid-cols-[132px_minmax(0,1fr)_130px_150px_156px] items-center gap-[12px] min-h-[52px] border-b px-[12px] py-[8px] transition-colors duration-[var(--t-fast)] [border-bottom-color:var(--border-subtle)] hover:bg-subtle last:border-b-0"
-            :class="item.archived && 'opacity-[0.55]'"
+            class="grid items-center gap-[12px] min-h-[52px] border-b px-[12px] py-[8px] transition-colors duration-[var(--t-fast)] [border-bottom-color:var(--border-subtle)] hover:bg-subtle last:border-b-0"
+            :class="[
+              item.archived && 'opacity-[0.55]',
+              manageMode
+                ? 'grid-cols-[28px_132px_minmax(0,1fr)_130px_150px_156px]'
+                : 'grid-cols-[132px_minmax(0,1fr)_130px_150px_156px]'
+            ]"
           >
+            <span v-if="manageMode" class="flex items-center">
+              <input type="checkbox"
+                class="h-[14px] w-[14px] cursor-pointer accent-[var(--surface-inverse)]"
+                :checked="selectedIds.includes(item.id)"
+                @change="toggleSelect(item.id)" />
+            </span>
             <span class="inline-flex h-[24px] w-fit items-center whitespace-nowrap rounded-[var(--r-chip)] bg-subtle px-[10px] text-[12px] font-500 text-2" :title="TYPE_META[item.type].hint">
               <UiIcon :name="TYPE_META[item.type].icon" class="mr-[4px]" />
               {{ TYPE_META[item.type].label }}
@@ -419,10 +526,6 @@ function setFilter(value: WorkflowType | 'all'): void {
                   @click="renameTarget = item"
                 />
               </div>
-              <span v-if="item.folder" class="inline-flex items-center gap-[4px] text-[11px] text-3">
-                <UiIcon name="folder" />
-                {{ item.folder }}
-              </span>
               <UiButton
                 variant="bare"
                 class="block w-full cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap p-0 text-left text-[11px] text-3"
@@ -530,10 +633,6 @@ function setFilter(value: WorkflowType | 'all'): void {
         <UiField :label="t('workspace.dialogs.tags')" :hint="t('workspace.dialogs.tagsHint')">
           <UiInput v-model="form.tags" block :placeholder="t('workspace.dialogs.tagsPlaceholder')" />
         </UiField>
-
-        <UiField :label="t('workspace.dialogs.folder')" :hint="t('workspace.dialogs.folderHint')">
-          <UiInput v-model="form.folder" block :placeholder="t('workspace.dialogs.folderPlaceholder')" />
-        </UiField>
       </div>
 
       <template #footer>
@@ -572,6 +671,12 @@ function setFilter(value: WorkflowType | 'all'): void {
       :description="t('workspace.dialogs.deleteDesc', { name: confirmTarget?.name ?? '' })"
       :confirm-text="t('common.delete')" @cancel="confirmTarget = null"
       @confirm="confirmDelete" />
+
+    <!-- 批量删除确认：被项目实例引用的项会被服务端拦截，逐项跳过并汇总提示 -->
+    <ConfirmDialog :open="batchDeleteOpen" danger :title="t('workspace.manage.deleteTitle')"
+      :description="t('workspace.manage.deleteDesc', { count: selectedIds.length })"
+      :confirm-text="t('common.delete')" :busy="batchBusy"
+      @cancel="batchDeleteOpen = false" @confirm="confirmBatchDelete" />
 
     <RenameWorkflowDialog
       :open="!!renameTarget"

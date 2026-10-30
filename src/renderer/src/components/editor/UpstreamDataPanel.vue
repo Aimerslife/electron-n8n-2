@@ -25,12 +25,34 @@ interface UpstreamNode {
   name: string
   output: unknown
   hasRun: boolean
+  /** 该上游工作流「自定义输出映射」的键：字段列表据此区分映射字段与自动字段 */
+  mappedKeys: Set<string>
 }
 
 const loading = ref(true)
 const upstreams = ref<UpstreamNode[]>([])
 const noUpstream = ref(false)
 const showRaw = ref<Record<string, boolean>>({})
+
+/** 上游工作流的自定义输出映射键（http.request 节点的 outputMappings），打「映射」标识用 */
+function mappingKeysOf(workflow: Workflow | null): Set<string> {
+  const keys = new Set<string>()
+  for (const node of workflow?.draft.nodes ?? []) {
+    if (node.type !== 'http.request') continue
+    const mappings = node.config?.outputMappings
+    if (!Array.isArray(mappings)) continue
+    for (const item of mappings) {
+      const key = (item as { key?: unknown } | null)?.key
+      if (typeof key === 'string' && key.trim()) keys.add(key.trim())
+    }
+  }
+  return keys
+}
+
+/** 字段是否来自上游的自定义输出映射（映射键都在输出顶层） */
+function isMapped(node: UpstreamNode, field: UpstreamField): boolean {
+  return node.mappedKeys.has(field.path.split('.')[0])
+}
 
 const fieldsOf = computed(() => {
   const map = new Map<string, UpstreamField[]>()
@@ -59,19 +81,19 @@ async function load(): Promise<void> {
       return
     }
 
-    // 上游名字取被引用工作流 / 子项目名（面板独立于项目 store，这里自己拉详情）
-    const names = await Promise.all(
+    // 上游名字 + 自定义映射键：被引用工作流 / 子项目详情（面板独立于项目 store，这里自己拉）
+    const infos = await Promise.all(
       nodes.map(async (node) => {
         if (node.kind === 'project') {
           const nested = node.projectId
             ? await api.project.get(node.projectId).catch(() => null)
             : null
-          return nested?.name ?? '已删除的项目'
+          return { name: nested?.name ?? '已删除的项目', mappedKeys: new Set<string>() }
         }
-        return api.workflow
+        const workflow = await api.workflow
           .get(node.workflowId ?? '')
-          .then((workflow: Workflow | null) => workflow?.name ?? '已删除的工作流')
-          .catch(() => '已删除的工作流')
+          .catch(() => null)
+        return { name: workflow?.name ?? '已删除的工作流', mappedKeys: mappingKeysOf(workflow) }
       })
     )
 
@@ -86,9 +108,10 @@ async function load(): Promise<void> {
       const raw = outputs[node.nodeKey]
       return {
         nodeKey: node.nodeKey,
-        name: names[index],
+        name: infos[index].name,
         output: stripSidecar(raw),
-        hasRun: node.nodeKey in outputs
+        hasRun: node.nodeKey in outputs,
+        mappedKeys: infos[index].mappedKeys
       }
     })
   } finally {
@@ -141,6 +164,7 @@ watch(
     <div class="flex-1 min-h-0 p-[10px] scroll-area">
       <p class="mb-[10px] text-[10.5px] leading-[1.55] text-3">
         把字段拖到左侧输入框，插入 <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{input.x}}</code> 引用；脚本里拖入为 <code class="font-[var(--font-mono)] text-[10px] text-2">input.x</code>。
+        <span class="text-[var(--state-running-text)]">「映射」</span>= 上游自定义输出映射产生的字段；<span class="text-2">「自动」</span>= 状态 / 响应体等自动输出。
       </p>
 
       <template v-if="!loading && noUpstream">
@@ -177,7 +201,16 @@ watch(
             :title="`拖到输入框引用 ${field.path}`"
             @dragstart="onDragStart($event, field.path)"
           >
-            <span class="max-w-[55%] flex-none overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-1">{{ field.path }}</span>
+            <span
+              class="flex-none rounded-[3px] px-[4px] py-[1px] text-[9px] font-600 leading-none"
+              :class="isMapped(node, field)
+                ? 'bg-[var(--state-running-tint)] text-[var(--state-running-text)]'
+                : 'bg-subtle text-3'"
+              :title="isMapped(node, field) ? '来自上游的自定义输出映射' : '自动输出字段'"
+            >
+              {{ isMapped(node, field) ? '映射' : '自动' }}
+            </span>
+            <span class="max-w-[45%] flex-none overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-1">{{ field.path }}</span>
             <span class="flex-none text-[9px] text-3">{{ field.typeLabel }}</span>
             <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-right text-[9.5px] text-3" :title="field.preview">{{ field.preview }}</span>
           </div>

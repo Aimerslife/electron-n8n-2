@@ -342,7 +342,7 @@ const ui = useUiStore()
 </script>
 
 <template>
-  <section class="flex flex-1 min-w-0 min-h-0 flex-col bg-[var(--surface-sunken)]">
+  <section class="flex flex-1 min-w-0 min-h-0 flex-col">
     <!-- 工具条 -->
     <header class="flex h-[40px] flex-none items-center gap-[6px] border-b border-hairline bg-surface px-[10px]">
       <UiIconButton

@@ -14,27 +14,26 @@ export const useRunStore = defineStore('run', () => {
   const nodeOutputs = reactive<Record<string, unknown>>({})
   const currentNodes = reactive<Record<string, string>>({})
 
-
-
   /**
-   * 节点过程快照（测试运行）。
-   * 每张是 base64 JPEG，条数必须设上限：长流程（几十个页面节点）不做裁剪会一直涨，
-   * 编辑器开着一下午就是几百 MB。
-   */
-  const MAX_SHOTS = 60
-  const shots = ref<RunNodeShot[]>([])
-  function pushShot(shot: RunNodeShot): void {
-    shots.value = [...shots.value.slice(-(MAX_SHOTS - 1)), shot]
-  }
-
-  /**
-   * 成功后「常驻」的运行卡片。
+   * 成功后常驻的运行卡片。
    *
-   * 语义：点过运行、正常跑完（success）的实例会一直留在运行实例墙里，
+   * 语义：点过运行、正常跑完（success）的实例会一直留在「运行实例」墙里；
    * 只有三种情况会离开：人为停止、发生异常（failed/stopped），或该项目又跑了一次。
-   * 与「发布的实例」是互斥状态 —— 有卡片的项目不会同时出现在下方的已发布列表。
+   * 与下方「发布的实例」列表不是互斥关系——列表是项目管理视图，墙是运行状态视图。
    */
   const finished = ref<RunInstance[]>([])
+
+  /**
+   * 正在启动中的 runId。
+   *
+   * 一次运行往往不到 1 秒，而实例列表（activeRuns 投影）是按采样节拍广播的：
+   * 很可能「开始了」还没广播出实例、「结束了」的 run:end 就已经到了。
+   * 这段空窗期里 UI 会显示成「已完成」（因为墙上有常驻卡片），但用户体验上它就是在跑。
+   * 用事件流补上这个窗口：run:start 记上、run:end 摘掉。
+   */
+  const pendingRuns = ref<string[]>([])
+
+  const pendingCount = computed(() => pendingRuns.value.length)
 
   function cardKey(instance: RunInstance): string {
     return instance.projectId ?? instance.runId
@@ -50,6 +49,17 @@ export const useRunStore = defineStore('run', () => {
       if (runId && item.runId === runId) return false
       return !projectId || item.projectId !== projectId
     })
+  }
+
+  /**
+   * 节点过程快照（测试运行）。
+   * 每张是 base64 JPEG，条数必须设上限：长流程（几十个页面节点）不做裁剪会一直涨，
+   * 编辑器开着一下午就是几百 MB。
+   */
+  const MAX_SHOTS = 60
+  const shots = ref<RunNodeShot[]>([])
+  function pushShot(shot: RunNodeShot): void {
+    shots.value = [...shots.value.slice(-(MAX_SHOTS - 1)), shot]
   }
 
   const runningCount = computed(() => instances.value.filter((i) => i.status === 'running').length)
@@ -70,9 +80,6 @@ export const useRunStore = defineStore('run', () => {
     Object.keys(nodeStatus)
       .filter((key) => key.startsWith(`${runId}:`))
       .forEach((key) => delete nodeStatus[key])
-    Object.keys(nodeOutputs)
-      .filter((key) => key.startsWith(`${runId}:`))
-      .forEach((key) => delete nodeOutputs[key])
     shots.value = shots.value.filter((shot) => shot.runId !== runId)
   }
 
@@ -134,9 +141,6 @@ export const useRunStore = defineStore('run', () => {
     if (event.type === 'node:start' && event.nodeKey) {
       currentNodes[event.runId] = event.nodeName ?? event.nodeKey
     }
-    if (event.type === 'node:success' && event.nodeKey) {
-      nodeOutputs[`${event.runId}:${event.nodeKey}`] = event.payload ?? null
-    }
     /**
      * 常驻逻辑：
      *  - 新一轮开始：清掉该项目上一次的结束态卡片（实时卡片接手）；
@@ -144,17 +148,34 @@ export const useRunStore = defineStore('run', () => {
      *  - 停止 / 失败：不留卡片，项目回到「发布的实例」。
      */
     if (event.type === 'run:start') {
+      if (!pendingRuns.value.includes(event.runId)) {
+        pendingRuns.value = [...pendingRuns.value, event.runId]
+        // 兜底：万一 run:end 丢失（进程崩溃等），60s 后自动摘掉，避免状态灯永远停在「运行中」
+        window.setTimeout(() => {
+          pendingRuns.value = pendingRuns.value.filter((id) => id !== event.runId)
+        }, 60_000)
+      }
       const live = instances.value.find((item) => item.runId === event.runId)
-      dropFinished(live?.projectId ?? event.projectId ?? null)
+      dropFinished(live?.projectId ?? event.projectId)
     }
     if (event.type === 'run:end') {
+      pendingRuns.value = pendingRuns.value.filter((id) => id !== event.runId)
       const snapshot = instances.value.find((item) => item.runId === event.runId)
-      if (snapshot) {
-        if (event.status === 'success') {
-          upsertFinished({ ...snapshot, status: 'success', elapsedMs: event.durationMs ?? snapshot.elapsedMs })
-        } else {
-          dropFinished(snapshot.projectId, snapshot.runId)
+      if (snapshot && event.status === 'success') {
+        /**
+         * 只有点击运行（manual）的实例才常驻运行墙：
+         * 计划触发（cron）/ 上游触发（upstream）跑完即回「发布的实例」列表待命，
+         * 不在墙上占位 —— 发布的实例待命不等于在运行。
+         */
+        if (snapshot.trigger === 'manual') {
+          upsertFinished({
+            ...snapshot,
+            status: 'success',
+            elapsedMs: event.durationMs ?? snapshot.elapsedMs
+          })
         }
+      } else if (snapshot) {
+        dropFinished(snapshot.projectId, snapshot.runId)
       }
     }
     timeline.value = [...timeline.value.slice(-299), event]
@@ -182,7 +203,7 @@ export const useRunStore = defineStore('run', () => {
     timeline,
     shots,
     finished,
-    upsertFinished,
+    pendingCount,
     nodeStatus,
     currentNodes,
     runningCount,
@@ -190,7 +211,6 @@ export const useRunStore = defineStore('run', () => {
     pausedCount,
     totalMemoryMb,
     browserCount,
-    nodeOutputs,
     statusOf,
     resetRunNodeStates,
     refresh,

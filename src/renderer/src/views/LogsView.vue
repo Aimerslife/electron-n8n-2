@@ -364,7 +364,7 @@ async function confirmClear(): Promise<void> {
     <div class="flex flex-1 min-h-0">
       <!-- 列表 -->
       <div class="flex flex-1 min-w-0 flex-col bg-surface">
-        <div class="grid grid-cols-[104px_minmax(0,1fr)_72px_148px_84px_96px_40px] items-center gap-[10px] h-[40px] border-b border-hairline px-[var(--pad-panel)] text-[11px] font-500 text-2">
+        <div class="grid grid-cols-[104px_minmax(0,1fr)_72px_148px_84px_96px_40px] items-center gap-[10px] h-[40px] [border-bottom:0.5px_solid_var(--border-subtle)] px-[var(--pad-panel)] text-[11px] font-500 text-2">
           <span>{{ t('logs.table.status') }}</span>
           <span>{{ t('logs.table.name') }}</span>
           <span>{{ t('logs.table.trigger') }}</span>
@@ -381,7 +381,7 @@ async function confirmClear(): Promise<void> {
               v-for="entry in visibleRows"
               :key="entry.record.id"
               variant="bare"
-              class="absolute left-0 top-0 grid w-full grid-cols-[104px_minmax(0,1fr)_72px_148px_84px_96px_40px] cursor-pointer items-center gap-[10px] h-[48px] border-b px-[var(--pad-panel)] text-left text-[12px] tabular text-body transition-colors duration-[var(--t-fast)] will-change-transform [border-bottom-color:var(--border-default)] hover:bg-[var(--surface-hover)] last:border-b-0"
+              class="absolute left-0 top-0 grid w-full grid-cols-[104px_minmax(0,1fr)_72px_148px_84px_96px_40px] cursor-pointer items-center gap-[10px] h-[48px] px-[var(--pad-panel)] text-left text-[12px] tabular text-body transition-colors duration-[var(--t-fast)] will-change-transform [border-bottom:0.5px_solid_var(--border-subtle)] hover:bg-[var(--surface-hover)] last:border-b-0"
               :class="entry.record.id === log.selectedId && 'bg-[var(--surface-selected)]'"
               :style="{ transform: `translateY(${entry.top}px)` }"
               @click="log.open(entry.record.id)"
@@ -428,7 +428,7 @@ async function confirmClear(): Promise<void> {
           <UiLoading v-if="log.loadingMore" compact :text="t('logs.loadingMore')" />
         </div>
 
-        <footer class="flex h-[40px] items-center justify-between border-t border-hairline px-[var(--pad-panel)] text-[11px] text-2">
+        <footer class="flex h-[40px] items-center justify-between [border-top:0.5px_solid_var(--border-subtle)] px-[var(--pad-panel)] text-[11px] text-2">
           <span class="font-[var(--font-mono)]">
             {{ t('logs.footerLoaded', { total: log.total, loaded: log.items.length }) }}
           </span>
@@ -444,9 +444,9 @@ async function confirmClear(): Promise<void> {
         :class="!log.detail && 'items-center justify-center'"
       >
         <template v-if="log.detail">
-          <header class="flex h-[44px] flex-none items-center justify-between gap-[8px] border-b border-hairline px-[12px]">
+          <header class="flex h-[44px] flex-none items-center justify-between gap-[8px] [border-bottom:0.5px_solid_var(--border-subtle)] px-[12px]">
             <div class="flex min-w-0 items-center gap-[8px]">
-              <h3 class="overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-700">
+              <h3 class="overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-600">
                 {{
                   log.detail.record.workflowName ??
                   log.detail.record.projectName ??
@@ -499,7 +499,7 @@ async function confirmClear(): Promise<void> {
             />
 
             <section v-if="log.detail.record.error" class="mb-[18px]">
-              <h4 class="mb-[8px] text-[11px] font-700 text-1">{{ t('logs.detail.error') }}</h4>
+              <h4 class="mb-[8px] text-[11px] font-600 text-1">{{ t('logs.detail.error') }}</h4>
               <UiInlineError
                 icon="exclamation-circle"
                 :message="log.detail.record.error.message"
@@ -508,7 +508,7 @@ async function confirmClear(): Promise<void> {
             </section>
 
             <section v-if="screenshots.length || shotLoading" class="mb-[18px]">
-              <h4 class="mb-[8px] text-[11px] font-700 text-1">{{ t('logs.detail.screenshots') }}</h4>
+              <h4 class="mb-[8px] text-[11px] font-600 text-1">{{ t('logs.detail.screenshots') }}</h4>
               <p class="m-0 mb-[8px] text-[11px] leading-[1.5] text-3">{{ t('logs.detail.screenshotsHint') }}</p>
               <div
                 v-for="shot in screenshots"
@@ -522,7 +522,7 @@ async function confirmClear(): Promise<void> {
                   class="mx-auto block max-h-[320px] max-w-full object-contain"
                 />
                 <div v-else class="px-0 py-[18px] text-center text-[11px] text-3">{{ t('logs.detail.screenshotMissing') }}</div>
-                <div class="flex items-center gap-[8px] border-t border-hairline bg-surface px-[8px] py-[6px] pl-[10px]">
+                <div class="flex items-center gap-[8px] [border-top:0.5px_solid_var(--border-subtle)] bg-surface px-[8px] py-[6px] pl-[10px]">
                   <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3" :title="shot.path">{{ shortPath(shot.path, 46) }}</span>
                   <div class="flex flex-none gap-[2px]">
                     <UiIconButton
@@ -543,7 +543,7 @@ async function confirmClear(): Promise<void> {
             </section>
 
             <section v-if="errorInputSnapshot" class="mb-[18px]">
-              <h4 class="mb-[8px] text-[11px] font-700 text-1">{{ t('logs.detail.snapshot') }}</h4>
+              <h4 class="mb-[8px] text-[11px] font-600 text-1">{{ t('logs.detail.snapshot') }}</h4>
               <p class="m-0 mb-[8px] text-[11px] leading-[1.5] text-3">{{ t('logs.detail.snapshotHint') }}</p>
               <div class="max-h-[320px] overflow-auto rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[10px] py-[8px]">
                 <JsonTree :data="errorInputSnapshot" :expand-depth="2" />
@@ -551,7 +551,7 @@ async function confirmClear(): Promise<void> {
             </section>
 
             <section v-if="nodeOutputs.length" class="mb-[18px]">
-              <h4 class="mb-[8px] text-[11px] font-700 text-1">
+              <h4 class="mb-[8px] text-[11px] font-600 text-1">
                 {{ t('logs.detail.outputs', { count: nodeOutputs.length }) }}
               </h4>
               <p class="m-0 mb-[8px] text-[11px] leading-[1.5] text-3">{{ t('logs.detail.outputsHint') }}</p>
@@ -574,7 +574,7 @@ async function confirmClear(): Promise<void> {
             </section>
 
             <section>
-              <h4 class="mb-[8px] text-[11px] font-700 text-1">
+              <h4 class="mb-[8px] text-[11px] font-600 text-1">
                 {{ t('logs.detail.events', { count: detailEvents.length }) }}
               </h4>
               <ol class="m-0 list-none p-0 pl-[4px]">

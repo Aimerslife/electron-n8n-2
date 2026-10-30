@@ -15,19 +15,11 @@ import UiMeter from '@/ui/UiMeter.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import UiStatusDot from '@/ui/UiStatusDot.vue'
 import UiIcon from '@/ui/UiIcon.vue'
-import { formatDuration, formatMemory, formatTime } from '@/lib/format'
+import { formatDuration, formatMemory } from '@/lib/format'
 import { cnCron } from '@/lib/cron'
 
-const props = defineProps<{
-  instance: RunInstance
-  /** 该项目下次计划运行时间（来自 cron）；null = 无计划 */
-  nextRunAt?: string | null
-  /** 该项目累计正式运行次数 */
-  runCount?: number
-}>()
+const props = defineProps<{ instance: RunInstance }>()
 const emit = defineEmits<{ pause: []; resume: []; stop: []; logs: [] }>()
-
-const { t } = useI18n()
 
 const now = ref(Date.now())
 let timer: number | undefined
@@ -36,8 +28,14 @@ onMounted(() => {
 })
 onBeforeUnmount(() => window.clearInterval(timer))
 
-/** 状态词复用 dashboard.status.*，与面板其它位置保持同一套说法 */
-const statusLabel = computed(() => t(`dashboard.status.${props.instance.status}`))
+const STATUS_LABEL: Record<string, string> = {
+  running: '运行中',
+  paused: '已暂停',
+  queued: '排队中',
+  success: '成功',
+  failed: '失败',
+  stopped: '已停止'
+}
 
 const TONE: Record<string, 'running' | 'success' | 'warning' | 'danger' | 'neutral'> = {
   running: 'running',
@@ -65,14 +63,11 @@ const memTone = computed(() => {
 })
 
 const cronText = computed(() => (props.instance.cronExpr ? cnCron(props.instance.cronExpr) : null))
-const nextRunText = computed(() =>
-  props.nextRunAt ? formatTime(props.nextRunAt).slice(5, 16) : ''
-)
 </script>
 
 <template>
   <article
-    class="relative flex flex-col gap-[10px] overflow-hidden border border-hairline rounded-[var(--r-card)] bg-surface px-[14px] pb-[12px] pl-[16px] pt-[14px] shadow-[var(--shadow-1)] transition-all duration-[var(--t-base)] ease-[var(--ease)] hover:-translate-y-[2px] hover:shadow-[var(--shadow-2)]"
+    class="relative flex flex-col gap-[10px] overflow-hidden border border-hairline rounded-[var(--r-card)] bg-surface px-[14px] py-[12px] transition-colors duration-[var(--t-base)] hover:bg-[var(--surface-hover)]"
     :class="[
       instance.status === 'failed' && '!border-[var(--state-danger)]',
       instance.status === 'paused' && 'opacity-[0.82]',
@@ -95,31 +90,31 @@ const nextRunText = computed(() =>
 
       <div class="flex flex-none items-center gap-[5px]">
         <UiBadge v-if="instance.overQuota" tone="warning" icon="exclamation-triangle" size="sm">
-          {{ t('dashboard.card.overQuota') }}
+          超限
         </UiBadge>
         <UiBadge :tone="TONE[instance.status]" size="sm">
           <UiStatusDot :status="instance.status" :size="6" />
-          {{ statusLabel }}
+          {{ STATUS_LABEL[instance.status] }}
         </UiBadge>
       </div>
     </header>
 
-    <div class="flex min-w-0 items-center gap-[6px] rounded-[var(--r-btn)] bg-[var(--surface-sunken)] px-[8px] py-[6px]">
+    <!-- <div class="flex min-w-0 items-center gap-[6px] rounded-[var(--r-btn)] bg-[var(--surface-sunken)] px-[8px] py-[6px]">
       <UiIcon name="arrow-down-right" class="flex-none text-[12px] text-3" />
       <span
         class="overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px]"
         :class="instance.currentNodeName ? 'text-2' : 'text-3'"
-      >{{ instance.currentNodeName || t('dashboard.card.waiting') }}</span>
-    </div>
+      >{{ instance.currentNodeName || '等待开始' }}</span>
+    </div> -->
 
     <div class="flex flex-col gap-[7px]">
       <div class="grid grid-cols-[32px_1fr_62px] items-center gap-[8px]">
-        <span class="text-[11px] text-3">{{ t('dashboard.card.cpu') }}</span>
+        <span class="text-[11px] text-3">CPU</span>
         <UiMeter :value="instance.metric.cpu" :max="100" :tone="cpuTone" :height="3" />
         <span class="text-right font-[var(--font-mono)] text-[11px] text-2">{{ instance.metric.cpu.toFixed(0) }}%</span>
       </div>
       <div class="grid grid-cols-[32px_1fr_62px] items-center gap-[8px]">
-        <span class="text-[11px] text-3">{{ t('dashboard.card.memory') }}</span>
+        <span class="text-[11px] text-3">内存</span>
         <UiMeter
           :value="instance.metric.memoryMb"
           :max="instance.quota?.maxMemoryMB ?? Math.max(512, instance.metric.memoryMb)"
@@ -128,20 +123,6 @@ const nextRunText = computed(() =>
         />
         <span class="text-right font-[var(--font-mono)] text-[11px] text-2">{{ formatMemory(instance.metric.memoryMb) }}</span>
       </div>
-    </div>
-
-    <!-- 计划与累计次数：常驻卡片上的「下一次什么时候跑、已经跑过几次」 -->
-    <div class="flex items-center justify-between gap-[8px] text-[11px] text-3">
-      <span class="inline-flex min-w-0 items-center gap-[4px]">
-        <UiIcon name="calendar-clock" class="flex-none" />
-        <span class="overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)]">
-          {{ nextRunText ? t('dashboard.card.nextRun', { time: nextRunText }) : t('dashboard.card.noSchedule') }}
-        </span>
-      </span>
-      <span class="inline-flex flex-none items-center gap-[4px] font-[var(--font-mono)]">
-        <UiIcon name="refresh" />
-        {{ t('dashboard.card.runCount', { count: runCount ?? 0 }) }}
-      </span>
     </div>
 
     <footer class="flex items-center justify-between gap-[10px] border-t pt-[8px] [border-top-color:var(--border-subtle)]">
@@ -154,7 +135,7 @@ const nextRunText = computed(() =>
         <span
           v-if="instance.metric.browserCount"
           class="inline-flex items-center gap-[4px] whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3"
-          :title="t('dashboard.card.browserHint')"
+          title="该运行打开的浏览器进程数（内存为这些进程的合计）"
         >
           <UiIcon name="desktop" />
           {{ instance.metric.browserCount }}
@@ -174,14 +155,14 @@ const nextRunText = computed(() =>
           v-if="instance.status === 'running'"
           icon="pause"
           size="md"
-          :title="t('dashboard.card.pause')"
+          title="暂停"
           @click="emit('pause')"
         />
         <UiIconButton
           v-if="instance.status === 'paused'"
           icon="play"
           size="md"
-          :title="t('dashboard.card.resume')"
+          title="继续"
           @click="emit('resume')"
         />
         <!-- 已经结束（成功/失败/停止）的实例不再提供「停止」 -->
@@ -189,13 +170,13 @@ const nextRunText = computed(() =>
           v-if="instance.status !== 'success' && instance.status !== 'failed' && instance.status !== 'stopped'"
           icon="stop"
           size="md"
-          :title="t('dashboard.card.stop')"
+          title="停止"
           @click="emit('stop')"
         />
         <UiIconButton
           icon="align-left"
           size="md"
-          :title="t('dashboard.viewLogs')"
+          title="查看日志"
           @click="emit('logs')"
         />
       </div>

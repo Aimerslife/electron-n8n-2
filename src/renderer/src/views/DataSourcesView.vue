@@ -21,10 +21,11 @@ import UiButton from '@/ui/UiButton.vue'
 import UiBadge from '@/ui/UiBadge.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiIcon from '@/ui/UiIcon.vue'
-import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import { useConfirm } from 'primevue/useconfirm'
 
 const { t } = useI18n()
 const ui = useUiStore()
+const confirmService = useConfirm()
 
 /* ---------------- 列表 ---------------- */
 
@@ -93,6 +94,8 @@ interface DraftForm {
   method: 'GET' | 'POST'
   dataPath: string
   timeoutMs: string
+  poll: boolean
+  pollIntervalSec: string
   /** sqlite */
   sqliteFile: string
   /** mysql */
@@ -120,6 +123,8 @@ const form = reactive<DraftForm>({
   method: 'GET',
   dataPath: '',
   timeoutMs: '30000',
+  poll: false,
+  pollIntervalSec: '60',
   sqliteFile: '',
   host: '127.0.0.1',
   port: '3306',
@@ -161,6 +166,8 @@ function openCreate(): void {
     method: 'GET',
     dataPath: '',
     timeoutMs: '30000',
+    poll: false,
+    pollIntervalSec: '60',
     sqliteFile: '',
     host: '127.0.0.1',
     port: '3306',
@@ -188,6 +195,8 @@ function openEdit(item: DataSource): void {
     method: (text('method') || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET',
     dataPath: text('dataPath'),
     timeoutMs: String(Number(config.timeoutMs) || 30000),
+    poll: config.poll === true,
+    pollIntervalSec: String(Number(config.pollIntervalSec) || 60),
     sqliteFile: text('file'),
     host: text('host') || '127.0.0.1',
     port: String(Number(config.port) || 3306),
@@ -211,7 +220,10 @@ function buildConfig(): Record<string, unknown> {
         url: form.url,
         method: form.method,
         dataPath: form.dataPath,
-        timeoutMs: Math.max(1000, Number(form.timeoutMs) || 30000)
+        timeoutMs: Math.max(1000, Number(form.timeoutMs) || 30000),
+        // 轮询间隔主进程有 30s 下限校验，这里也挡一道
+        poll: form.poll,
+        pollIntervalSec: Math.max(30, Number(form.pollIntervalSec) || 60)
       }
     case 'sqlite':
       return { file: form.sqliteFile, query: form.query }
@@ -333,16 +345,23 @@ const previewColumns = computed(() => preview.value?.columns ?? [])
 
 /* ---------------- 删除 ---------------- */
 
-const removeTarget = ref<DataSource | null>(null)
 const removing = ref(false)
 
-async function confirmRemove(): Promise<void> {
-  if (!removeTarget.value) return
+function askRemove(item: DataSource): void {
+  confirmService.require({
+    header: t('datasource.remove.title'),
+    message: t('datasource.remove.description', { name: item.name }),
+    acceptProps: { label: t('datasource.remove.confirm'), severity: 'danger' },
+    rejectProps: { label: t('common.cancel'), severity: 'secondary', variant: 'text' },
+    accept: () => void confirmRemove(item.id)
+  })
+}
+
+async function confirmRemove(id: string): Promise<void> {
   removing.value = true
   try {
-    await api.datasource.remove(removeTarget.value.id)
+    await api.datasource.remove(id)
     ui.toast(t('datasource.toast.deleted'), 'neutral')
-    removeTarget.value = null
     await refresh()
   } catch (error) {
     ui.toast(t('datasource.toast.removeFailed'), 'danger', error instanceof Error ? error.message : String(error))
@@ -388,7 +407,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
     <div class="flex-1 overflow-auto px-[24px] pb-[24px] pt-[4px] scroll-area">
       <section class="max-w-[1080px]">
         <header class="mb-[12px] mt-[8px] flex items-baseline gap-[8px]">
-          <h2 class="m-0 text-[16px] font-600 text-[var(--text-heading)]">{{ t('datasource.connectors') }}</h2>
+          <h2 class="m-0 text-[14px] font-600 text-1">{{ t('datasource.connectors') }}</h2>
           <span class="text-[11px] text-3">{{ items.length }}</span>
           <span class="text-[11px] text-3">{{ t('datasource.connectorsHint') }}</span>
         </header>
@@ -397,7 +416,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
           <article
             v-for="item in items"
             :key="item.id"
-            class="flex flex-col gap-[8px] border border-hairline rounded-[var(--r-card)] bg-surface px-[16px] py-[14px]"
+            class="flex flex-col gap-[8px] rounded-[var(--r-card)] bg-subtle px-[16px] py-[14px]"
           >
             <div class="flex min-w-0 items-center gap-[8px]">
               <span class="inline-flex h-[28px] w-[28px] flex-none items-center justify-center rounded-[var(--r-field)] bg-recessed text-2"><UiIcon name="database" /></span>
@@ -412,7 +431,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
             <div class="mt-[2px] flex gap-[8px]">
               <UiButton variant="secondary" size="sm" @click="openPreview(item)">{{ t('datasource.actions.preview') }}</UiButton>
               <UiButton variant="secondary" size="sm" @click="openEdit(item)">{{ t('datasource.actions.edit') }}</UiButton>
-              <UiButton variant="ghost" size="sm" class="text-[var(--state-danger)]" @click="removeTarget = item">
+              <UiButton variant="ghost" size="sm" class="text-[var(--state-danger)]" @click="askRemove(item)">
                 {{ t('datasource.actions.delete') }}
               </UiButton>
             </div>
@@ -491,6 +510,14 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
           <UiField :label="t('datasource.form.dataPath')" :hint="t('datasource.form.dataPathHint')">
             <UiInput v-model="form.dataPath" block placeholder="$.data.items" />
           </UiField>
+          <div class="grid grid-cols-2 gap-[12px]">
+            <UiField :label="t('datasource.form.poll')" :hint="t('datasource.form.pollHint')">
+              <UiToggle v-model="form.poll" />
+            </UiField>
+            <UiField v-if="form.poll" :label="t('datasource.form.pollInterval')" :hint="t('datasource.form.pollIntervalHint')">
+              <UiInput v-model="form.pollIntervalSec" block type="number" />
+            </UiField>
+          </div>
         </template>
 
         <!-- sqlite -->
@@ -572,7 +599,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
         <p class="m-0 mb-[8px] text-[11px] text-2">
           {{ t('datasource.preview.total', { total: preview.total }) }}<template v-if="preview.truncated">{{ t('datasource.preview.truncated', { count: preview.rows.length }) }}</template>
         </p>
-        <DataTable :value="preview.rows" size="small" class="overflow-hidden border border-hairline rounded-[var(--r-field)]" scrollable scroll-height="380px">
+        <DataTable :value="preview.rows" size="small" class="overflow-hidden rounded-[var(--r-field)]" scrollable scroll-height="380px">
           <Column
             v-for="column in previewColumns"
             :key="column"
@@ -589,16 +616,5 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
       </template>
     </UiDialog>
 
-    <!-- 删除确认 -->
-    <ConfirmDialog
-      :open="Boolean(removeTarget)"
-      :title="t('datasource.remove.title')"
-      :description="t('datasource.remove.description', { name: removeTarget?.name ?? '' })"
-      :confirm-text="t('datasource.remove.confirm')"
-      danger
-      :busy="removing"
-      @confirm="confirmRemove()"
-      @cancel="removeTarget = null"
-    />
   </div>
 </template>

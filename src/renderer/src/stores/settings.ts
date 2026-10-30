@@ -20,11 +20,19 @@ export const useSettingsStore = defineStore('settings', () => {
     loading.value = true
     error.value = null
     try {
-      const [next, info] = await Promise.all([api.setting.get(), api.app.info()])
-      settings.value = next
-      appInfo.value = info
-      setThemeMode(next.theme)
-      applyLocale(next.locale)
+      // 用 allSettled 而不是 Promise.all：两项各自独立赋值，
+      // 「app.info 失败」不再连累 settings —— 否则设置页会整页空白
+      const [next, info] = await Promise.allSettled([api.setting.get(), api.app.info()])
+      if (next.status === 'fulfilled') {
+        settings.value = next.value
+        setThemeMode(next.value.theme)
+        applyLocale(next.value.locale)
+      }
+      if (info.status === 'fulfilled') appInfo.value = info.value
+      const failed = [next, info].find((r) => r.status === 'rejected')
+      if (failed && failed.status === 'rejected') {
+        error.value = failed.reason instanceof Error ? failed.reason.message : String(failed.reason)
+      }
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e)
     } finally {
@@ -46,9 +54,19 @@ export const useSettingsStore = defineStore('settings', () => {
     applyLocale(next.locale)
   }
 
-  /** 主进程广播设置变更（例如从菜单或其他窗口改动）后同步到本地 */
+  /** 只刷新应用信息（如内核下载完成后更新版本徽标），不动设置本体 */
+  async function refreshInfo(): Promise<void> {
+    try {
+      appInfo.value = await api.app.info()
+    } catch {
+      // 保持旧值：info 是展示性数据，失败不值得打扰用户
+    }
+  }
+
+  /** 主进程广播设置变更（例如从菜单或其他窗口改动）后同步到本地；空载荷直接忽略 */
   function bindEvents(): () => void {
     return onEvent(ev.settingChanged, (next) => {
+      if (!next) return
       settings.value = next
       setThemeMode(next.theme)
       applyLocale(next.locale)
@@ -65,6 +83,7 @@ export const useSettingsStore = defineStore('settings', () => {
     load,
     update,
     reset,
+    refreshInfo,
     bindEvents
   }
 })

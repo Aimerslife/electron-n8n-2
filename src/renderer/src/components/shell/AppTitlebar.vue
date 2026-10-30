@@ -16,6 +16,7 @@ import { api } from '@/lib/api'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import UiButton from '@/ui/UiButton.vue'
 import UiIcon from '@/ui/UiIcon.vue'
+import WindowControls from './WindowControls.vue'
 import { shortPath } from '@/lib/format'
 
 const settings = useSettingsStore()
@@ -71,23 +72,29 @@ async function openWorkspace(): Promise<void> {
 
 <template>
   <header
-    class="drag-region flex flex-none items-center justify-between h-[var(--h-titlebar)] bg-rail pl-[12px]"
+    class="hairline-b drag-region flex flex-none items-center justify-between gap-[8px] overflow-hidden h-[var(--h-titlebar)] bg-rail pl-[12px]"
     :class="isMac && 'pl-[76px]'"
   >
-    <div class="flex min-w-0 items-center gap-[6px]">
-      <!-- 次级控件：白底 + hairline + 12px 圆角（Aura 的 White Outline 语言） -->
-      <UiButton
-        variant="secondary"
-        size="sm"
-        class="!h-[28px] max-w-[380px] !gap-[8px] !px-[10px] !text-[12px]"
+    <div class="flex min-w-0 flex-none items-center gap-[6px]">
+      <!--
+        工作空间切换器：白底 + hairline + 10px 圆角（Aura 的 White Outline 语言）。
+        这里刻意用原生 <button>：PrimeVue Button 会把子节点包进 `.p-button-label`，
+        名称与路径在那个 span 里没有 flex 上下文，gap 不生效、路径也无法省略号截断，
+        表现就是「FlowPilotC:\Users\…」粘在一起。
+      -->
+      <button
+        type="button"
+        class="no-drag inline-flex h-[28px] max-w-[420px] min-w-0 cursor-pointer items-center gap-[8px] rounded-[var(--r-field)] border border-hairline bg-surface px-[10px] text-[12px] transition-colors duration-[var(--t-fast)] hover:bg-subtle"
         title="切换工作空间目录"
         @click="pickWorkspace"
       >
-        <UiIcon name="folder" class="flex-none text-[13px]" />
+        <UiIcon name="folder" class="flex-none text-[13px] text-2" />
         <span class="flex-none whitespace-nowrap font-600 text-1">{{ settings.workspaceName }}</span>
-        <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">{{ shortPath(settings.settings?.workspaceDir ?? '', 34) }}</span>
+        <span
+          class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3"
+        >{{ shortPath(settings.settings?.workspaceDir ?? '', 34) }}</span>
         <UiIcon name="sort-alt" class="flex-none text-[11px] text-3" />
-      </UiButton>
+      </button>
 
       <UiIconButton
         icon="folder-open"
@@ -115,27 +122,7 @@ async function openWorkspace(): Promise<void> {
       </UiButton>
     </div>
 
-    <div v-if="!isMac" class="flex flex-none items-stretch">
-      <button :class="WIN_BTN_CLASS" title="最小化" type="button" @click="api.window.minimize()">
-        <UiIcon name="minus" />
-      </button>
-      <button
-        :class="WIN_BTN_CLASS"
-        :title="ui.maximized ? '向下还原' : '最大化'"
-        type="button"
-        @click="api.window.toggleMaximize()"
-      >
-        <UiIcon :name="ui.maximized ? 'clone' : 'window-maximize'" />
-      </button>
-      <!-- 关闭：用 Ink 表达「最强反馈」，不破坏 chrome 无彩色的规则 -->
-      <button
-        :class="[WIN_BTN_CLASS, 'hover:!bg-[var(--surface-inverse)] hover:!text-[var(--text-inverse)]']"
-        title="关闭"
-        type="button"
-        @click="api.window.close()"
-      >
-        <UiIcon name="times" />
-      </button>
-    </div>
+    <!-- 与全屏页共用同一套窗口控制 -->
+    <WindowControls />
   </header>
 </template>

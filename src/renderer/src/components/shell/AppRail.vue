@@ -1,5 +1,5 @@
 <template>
-  <nav class="flex flex-none flex-col items-center w-[var(--w-rail)] bg-rail pt-[12px] pb-[16px]">
+  <nav class="hairline-r flex flex-none flex-col items-center w-[var(--w-rail)] bg-rail pt-[12px] pb-[16px]">
     <!-- 产品标记：白色方块 + hairline；同时是测试页入口（原 microchip 图标项已移除） -->
     <button
       class="mb-[20px] flex h-[40px] w-[40px] cursor-pointer items-center justify-center border border-hairline rounded-[var(--r-card)] bg-surface p-0 text-[18px] text-1 transition-colors duration-[var(--t-fast)] hover:bg-subtle focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
@@ -13,12 +13,13 @@
 
     <div class="flex flex-col items-center gap-[8px]">
       <!-- 原生 <button>：导航块的外观全部由工具类接管，PrimeVue Button 只会再叠一层
-           带 padding 与 999px 圆角的 .p-button，反而把方形导航块变成圆形 -->
+           带 padding 与 999px 圆角的 .p-button，反而把方形导航块变成圆形
+           激活态：Cursor 风格——浅灰填充 + 深字（不再是黑块），更简约淡雅 -->
       <button
         v-for="item in items"
         :key="item.key"
         class="flex h-[35px] w-[35px] cursor-pointer items-center justify-center border-0 rounded-[10px] bg-transparent text-[16px] text-body transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1 focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
-        :class="activeKey === item.key && '!bg-[var(--surface-inverse)] !text-[var(--text-inverse)] hover:!bg-[var(--surface-inverse)] hover:!text-[var(--text-inverse)]'"
+        :class="activeKey === item.key && '!bg-[var(--surface-selected)] !text-[var(--text-primary)] hover:!bg-[var(--surface-selected)] hover:!text-[var(--text-primary)]'"
         :title="item.label"
         :aria-label="item.label"
         type="button"
@@ -29,19 +30,20 @@
     </div>
 
     <div class="mt-auto flex flex-col items-center gap-[8px]">
+      <!-- 主题三态循环：明亮 → 暗色 → chip gray → 明亮（图标 = 下一个主题） -->
       <button
         class="flex h-[35px] w-[35px] cursor-pointer items-center justify-center border-0 rounded-[10px] bg-transparent text-[16px] text-body transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1 focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
-        :title="isDark ? '切换到明亮主题' : '切换到暗色主题'"
+        :title="themeMeta.label"
         aria-label="切换主题"
         type="button"
-        @click="toggleTheme"
+        @click="cycleTheme"
       >
-        <UiIcon :name="isDark ? 'sun' : 'moon'" size="14" />
+        <UiIcon :name="themeMeta.icon" size="14" />
       </button>
 
       <!-- 版本头像（32px 圆形）：Aura 轨道底部的收尾元素 -->
       <div
-        class="mt-[4px] flex h-[32px] w-[32px] cursor-default items-center justify-center rounded-full bg-recessed text-[11px] font-600 tabular text-2"
+        class="mt-[4px] flex h-[32px] w-[32px] cursor-default items-center justify-center text-[11px] font-600 tabular text-2"
         :title="`FlowPilot v${version}`"
       >
         {{ version.split('.').slice(0, 2).join('.') }}
@@ -57,7 +59,7 @@
  */
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { isDark, toggleTheme } from '@/design/theme'
+import { cycleTheme, nextTheme } from '@/design/theme'
 import { useSettingsStore } from '@/stores/settings'
 import UiIcon from '@/ui/UiIcon.vue'
 import type { IconName } from '@/ui/icons'
@@ -88,6 +90,18 @@ const activeKey = computed(
 )
 
 const version = computed(() => settings.appInfo?.appVersion ?? '0.0.0')
+
+/**
+ * 三态循环「下一个主题」的图标与提示：按钮表达的是「点下去会切到哪」，
+ * 所以文案/图标都跟着 nextTheme 走；三档之外（ocean 等彩色主题）回落到明亮。
+ */
+const THEME_META: Record<string, { label: string; icon: IconName }> = {
+  light: { label: '切换到明亮主题', icon: 'sun' },
+  dark: { label: '切换到暗黑主题', icon: 'moon' },
+  chipGray: { label: '切换到暖色调主题', icon: 'palette' }
+}
+
+const themeMeta = computed(() => THEME_META[nextTheme.value] ?? THEME_META.light)
 
 function go(item: RailItem): void {
   void router.push(item.to)

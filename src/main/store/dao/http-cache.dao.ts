@@ -18,6 +18,7 @@ export interface HttpCacheRecord {
   status: number
   output: unknown
   createdAt: string
+  /** 过期时间（毫秒时间戳）；0 = 永不过期（未设置超时，一直输出这份原始数据） */
   expiresAt: number
 }
 
@@ -49,13 +50,13 @@ function mapRow(row: HttpCacheRow): HttpCacheRecord | null {
 }
 
 export const httpCacheDao = {
-  /** 读取未过期的缓存；已过期顺手删掉 */
+  /** 读取未过期的缓存（expires_at = 0 永不过期）；已过期顺手删掉 */
   getValid(key: string, now = Date.now()): HttpCacheRecord | null {
     const row = getDb().prepare('select * from http_cache where key = ?').get(key) as
       | HttpCacheRow
       | undefined
     if (!row) return null
-    if (row.expires_at <= now) {
+    if (row.expires_at > 0 && row.expires_at <= now) {
       httpCacheDao.remove(key)
       return null
     }
@@ -86,8 +87,8 @@ export const httpCacheDao = {
     getDb().prepare('delete from http_cache where key = ?').run(key)
   },
 
-  /** 清理所有已过期记录（写入前调用，成本可控） */
+  /** 清理所有已过期记录（写入前调用，成本可控）；expires_at = 0 的永久缓存不清理 */
   prune(now = Date.now()): void {
-    getDb().prepare('delete from http_cache where expires_at <= ?').run(now)
+    getDb().prepare('delete from http_cache where expires_at > 0 and expires_at <= ?').run(now)
   }
 }

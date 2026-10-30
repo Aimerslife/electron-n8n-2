@@ -53,7 +53,7 @@ const STATUS_LABEL: Record<NodeStatus, string> = {
 
 /** 左缘状态色：边缘内阴影与荧光都消费这个变量 */
 const EDGE: Record<NodeStatus, string> = {
-  pending: '#94a3b8',
+  pending: 'var(--text-tertiary)',
   running: 'var(--state-running)',
   success: 'var(--state-success)',
   failed: 'var(--state-danger)',

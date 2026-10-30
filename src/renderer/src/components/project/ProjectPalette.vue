@@ -36,6 +36,9 @@ const nestedProjects = computed(() => {
 
 const keyword = ref('')
 
+/** 本项目文件夹：默认展开，可折叠收纳全部类型分组 */
+const folderOpen = ref(true)
+
 const TYPE_META: Record<WorkflowType, { label: string; icon: IconName }> = {
   page: { label: '页面工作流', icon: 'globe' },
   http: { label: '数据请求流', icon: 'arrow-right-arrow-left' },

@@ -12,6 +12,7 @@ import {
 import { handle } from './handle'
 import { getAppInfo, getWorkspaceStats } from '../services/info.service'
 import { getSettings, resetSettings, updateSettings } from '../services/config.service'
+import { nowIso } from '../utils/id'
 
 function currentWindow(): BrowserWindow | null {
   return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null
@@ -25,58 +26,9 @@ export function windowState(): WindowState {
   }
 }
 
-/**
- * 检查更新：读配置里的更新源（JSON: { version, url?, notes? }）并与当前版本比较。
- * 刻意不引入 electron-updater：本项目没有签名/发布渠道，自动下载安装会带来「装到一半失败」的
- * 更差体验；这里只做「有没有新版本 + 去哪下载」，把决定权留给用户。
- */
-async function checkUpdate(): Promise<UpdateCheckResult> {
-  const current = app.getVersion()
-  const feed = (getSettings().updateFeedUrl ?? '').trim()
-  const base: UpdateCheckResult = {
-    current,
-    latest: null,
-    hasUpdate: false,
-    url: null,
-    notes: null,
-    configured: Boolean(feed),
-    error: null,
-    checkedAt: new Date().toISOString()
-  }
-  if (!feed) return base
-
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 8000)
-  try {
-    const response = await net.fetch(feed, { signal: controller.signal })
-    if (!response.ok) throw new Error(`更新源返回 HTTP ${response.status}`)
-    const payload = (await response.json()) as { version?: unknown; url?: unknown; notes?: unknown }
-    const latest = typeof payload.version === 'string' ? payload.version.trim() : ''
-    if (!latest) throw new Error('更新源缺少 version 字段')
-    return {
-      ...base,
-      latest,
-      hasUpdate: compareVersions(latest, current) > 0,
-      url: typeof payload.url === 'string' && payload.url ? payload.url : null,
-      notes: typeof payload.notes === 'string' && payload.notes ? payload.notes : null
-    }
-  } catch (error) {
-    const message =
-      error instanceof Error
-        ? error.name === 'AbortError'
-          ? '请求更新源超时（8s）'
-          : error.message
-        : String(error)
-    return { ...base, error: message }
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 export function registerAppIpc(): void {
   handle(CH.app.info, () => getAppInfo())
   handle(CH.app.stats, () => getWorkspaceStats())
-  handle(CH.app.checkUpdate, () => checkUpdate())
   handle(CH.app.openExternal, async ({ url }) => {
     await shell.openExternal(url)
   }, zUrlPayload)
@@ -174,5 +126,48 @@ export function registerAppIpc(): void {
     const raw = await readFile(result.filePaths[0], 'utf8')
     const patch = zSettingPatch.parse(JSON.parse(raw))
     return updateSettings(patch)
+  })
+
+  /**
+   * M9「检查更新」断链收口：类型、设置项、通道、渲染层 api 早已就绪，唯独缺这个 handler。
+   * 更新源是返回 { version, url?, notes? } 的 JSON（url = 下载页，notes = 更新说明）。
+   * 主进程只做「取号 + 语义化版本比较」，不下载不安装；网络失败 / 格式不对都折叠进
+   * error 字段，渲染层永远拿到完整的 UpdateCheckResult，无需再 try/catch。
+   */
+  handle(CH.app.checkUpdate, async (): Promise<UpdateCheckResult> => {
+    const checkedAt = nowIso()
+    const current = app.getVersion()
+    const feedUrl = getSettings().updateFeedUrl.trim()
+    if (!feedUrl) {
+      return {
+        current, latest: null, hasUpdate: false, url: null, notes: null,
+        configured: false, error: null, checkedAt
+      }
+    }
+    try {
+      const response = await net.fetch(feedUrl, { signal: AbortSignal.timeout(10_000) })
+      if (!response.ok) throw new Error(`更新源返回 HTTP ${response.status}`)
+      const feed = (await response.json()) as Record<string, unknown>
+      const latest =
+        typeof feed.version === 'string' && feed.version.trim() ? feed.version.trim() : null
+      if (!latest) throw new Error('更新源数据缺少 version 字段')
+      return {
+        current,
+        latest,
+        hasUpdate: compareVersions(latest, current) > 0,
+        url: typeof feed.url === 'string' && feed.url.trim() ? feed.url.trim() : null,
+        notes: typeof feed.notes === 'string' && feed.notes.trim() ? feed.notes.trim() : null,
+        configured: true,
+        error: null,
+        checkedAt
+      }
+    } catch (error) {
+      return {
+        current, latest: null, hasUpdate: false, url: null, notes: null,
+        configured: true,
+        error: error instanceof Error ? error.message : String(error),
+        checkedAt
+      }
+    }
   })
 }

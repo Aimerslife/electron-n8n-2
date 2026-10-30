@@ -19,6 +19,8 @@ import type { DataSource, DataSourceType } from '@shared/types'
 import type { DataSourcePreviewResult, DataSourceTestResult } from '@shared/api'
 import { dataSourceDao, type DataSourceRow } from '../store/dao/datasource.dao'
 import { newId, nowIso } from '../utils/id'
+import { parseCsv } from './csv'
+import { mainLog } from '../utils/logger'
 
 /* ------------------------------------------------------------------ */
 /* 密码密文                                                            */
@@ -78,111 +80,10 @@ function assertReadOnlyQuery(sql: string): void {
 }
 
 /* ------------------------------------------------------------------ */
-/* CSV 解析（引号 / 转义 / CRLF / 字段内换行 / 分隔符探测）              */
+/* CSV 解析（实现在 ./csv，纯逻辑独立成模块便于单测）                    */
 /* ------------------------------------------------------------------ */
 
-function detectDelimiter(text: string): string {
-  const firstLine = text.split(/\r?\n/, 1)[0] ?? ''
-  const candidates = [',', ';', '\t']
-  let best = ','
-  let bestCount = -1
-  for (const sep of candidates) {
-    // 引号内的分隔符不算：粗略按「去掉引号段」统计
-    const cleaned = firstLine.replace(/"[^"]*"/g, '')
-    const count = cleaned.split(sep).length - 1
-    if (count > bestCount) {
-      best = sep
-      bestCount = count
-    }
-  }
-  return bestCount <= 0 ? ',' : best
-}
-
-export function parseCsv(
-  text: string,
-  options: { delimiter?: string; header?: boolean } = {}
-): { columns: string[]; rows: Row[] } {
-  const delimiter = options.delimiter && options.delimiter !== 'auto' ? options.delimiter : detectDelimiter(text)
-  const useHeader = options.header !== false
-
-  const records: string[][] = []
-  let field = ''
-  let record: string[] = []
-  let inQuotes = false
-  let started = false
-
-  const pushField = (): void => {
-    record.push(field)
-    field = ''
-  }
-  const pushRecord = (): void => {
-    pushField()
-    // 跳过完全空行（CRLF 尾部）
-    if (!(record.length === 1 && record[0] === '')) records.push(record)
-    record = []
-  }
-
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i]
-    if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          field += '"'
-          i += 1
-        } else {
-          inQuotes = false
-        }
-      } else {
-        field += ch
-      }
-      continue
-    }
-    if (ch === '"') {
-      inQuotes = true
-      started = true
-      continue
-    }
-    if (ch === delimiter) {
-      pushField()
-      started = true
-      continue
-    }
-    if (ch === '\n') {
-      if (started || field) pushRecord()
-      started = false
-      continue
-    }
-    if (ch === '\r') continue
-    field += ch
-    started = true
-  }
-  if (field || record.length || started) pushRecord()
-
-  if (!records.length) return { columns: [], rows: [] }
-
-  if (useHeader) {
-    const columns = records.shift()!.map((name, index) => name.trim() || `列${index + 1}`)
-    const rows = records.map((cells) => {
-      const row: Row = {}
-      columns.forEach((column, index) => {
-        row[column] = cells[index] ?? ''
-      })
-      return row
-    })
-    return { columns, rows }
-  }
-
-  const width = Math.max(...records.map((cells) => cells.length))
-  const columns = Array.from({ length: width }, (_, index) => `列${index + 1}`)
-  const rows = records.map((cells) => {
-    const row: Row = {}
-    columns.forEach((column, index) => {
-      row[column] = cells[index] ?? ''
-    })
-    return row
-  })
-  return { columns, rows }
-}
+export { parseCsv } from './csv'
 
 /* ------------------------------------------------------------------ */
 /* 各类型读取                                                          */
@@ -367,6 +268,84 @@ export async function readPayload(options: ReadPayloadOptions): Promise<ReadPayl
 }
 
 /* ------------------------------------------------------------------ */
+/* API 数据源轮询（M7）：定时拉取 → 内存缓存，运行时直接吃缓存零延迟      */
+/* ------------------------------------------------------------------ */
+
+interface PollCacheEntry {
+  value: unknown
+  /** 0 表示从未成功拉到过数据 */
+  fetchedAt: number
+  /** 最近一次刷新失败原因；已有旧值时失败不覆盖数据（运行不被单次抖动打断） */
+  error: string | null
+}
+
+const pollTimers = new Map<string, NodeJS.Timeout>()
+const pollCache = new Map<string, PollCacheEntry>()
+
+/** 轮询间隔下限：防止误配 1 秒把对端 API 打爆 */
+const POLL_INTERVAL_MIN_SEC = 30
+
+function pollConfigOf(config: Record<string, unknown>): { enabled: boolean; intervalMs: number } {
+  const sec = Number(config.pollIntervalSec)
+  const intervalMs = Number.isFinite(sec) && sec >= POLL_INTERVAL_MIN_SEC ? sec * 1000 : 0
+  return { enabled: config.poll === true && intervalMs > 0, intervalMs }
+}
+
+async function refreshPollCache(id: string): Promise<void> {
+  const row = dataSourceDao.get(id)
+  if (!row) return
+  let config: Record<string, unknown> = {}
+  try {
+    config = JSON.parse(row.configJson) as Record<string, unknown>
+  } catch {
+    return
+  }
+  const password = row.type === 'mysql' ? decryptSecret(row.secret) : ''
+  try {
+    const result = await readPayload({ type: row.type as DataSourceType, config, password, maxRows: 0 })
+    pollCache.set(id, { value: result.value, fetchedAt: Date.now(), error: null })
+  } catch (error) {
+    const prev = pollCache.get(id)
+    const message = error instanceof Error ? error.message : String(error)
+    pollCache.set(id, { value: prev?.value ?? null, fetchedAt: prev?.fetchedAt ?? 0, error: message })
+    mainLog.warn(`数据源轮询失败：${row.name}`, message)
+  }
+}
+
+export function stopPolling(id: string): void {
+  const timer = pollTimers.get(id)
+  if (timer) {
+    clearInterval(timer)
+    pollTimers.delete(id)
+  }
+  pollCache.delete(id)
+}
+
+function startPolling(id: string, config: Record<string, unknown>): void {
+  stopPolling(id)
+  const { enabled, intervalMs } = pollConfigOf(config)
+  if (!enabled) return
+  void refreshPollCache(id) // 先立即拉一次，不等第一个间隔
+  const timer = setInterval(() => void refreshPollCache(id), intervalMs)
+  timer.unref?.()
+  pollTimers.set(id, timer)
+}
+
+/** 应用启动时挂载所有开了轮询的 API 数据源 */
+export function startDataSourcePolling(): void {
+  for (const row of dataSourceDao.list()) {
+    if (row.type !== 'api') continue
+    let config: Record<string, unknown> = {}
+    try {
+      config = JSON.parse(row.configJson) as Record<string, unknown>
+    } catch {
+      continue
+    }
+    if (pollConfigOf(config).enabled) startPolling(row.id, config)
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* CRUD / 测试 / 预览                                                  */
 /* ------------------------------------------------------------------ */
 
@@ -399,8 +378,15 @@ export function getDataSource(id: string): DataSource | null {
   return row ? toDataSource(row) : null
 }
 
-/** 供引擎执行器调用：读数据 + 解密密码 */
+/** 供引擎执行器调用：读数据 + 解密密码；开了轮询的数据源直接吃缓存（零网络延迟） */
 export async function readDataSourceById(id: string, maxRows = 0): Promise<unknown> {
+  const cached = pollCache.get(id)
+  if (cached && cached.fetchedAt > 0) {
+    if (cached.value === null && cached.error) {
+      throw new Error(`轮询数据源暂无可用数据：${cached.error}`)
+    }
+    return cached.value
+  }
   const row = dataSourceDao.get(id)
   if (!row) throw new Error(`数据源不存在：${id}`)
   const config = JSON.parse(row.configJson) as Record<string, unknown>
@@ -431,6 +417,7 @@ export function createDataSource(input: {
     updatedAt: now
   }
   dataSourceDao.create(row)
+  if (input.type === 'api') startPolling(row.id, config)
   return toDataSource(row)
 }
 
@@ -457,12 +444,19 @@ export function updateDataSource(input: {
     else if (typeof input.password === 'string' && input.password) patch.secret = encryptSecret(input.password)
   }
   dataSourceDao.update(input.id, patch)
+  // 轮询配置可能变了：无论开关/间隔如何都重挂一次（startPolling 内部先停旧的）
+  if (existing.type === 'api') {
+    const next = dataSourceDao.get(input.id)!
+    const config = JSON.parse(next.configJson) as Record<string, unknown>
+    startPolling(input.id, config)
+  }
   return toDataSource(dataSourceDao.get(input.id)!)
 }
 
 export function removeDataSource(id: string): void {
   const existing = dataSourceDao.get(id)
   if (!existing) throw new Error(`数据源不存在：${id}`)
+  stopPolling(id)
   dataSourceDao.remove(id)
 }
 

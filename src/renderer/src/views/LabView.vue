@@ -17,8 +17,21 @@ import imgRobot0 from '@/assets/0.png'
 import imgRobot15 from '@/assets/15.png'
 import imgRobot30 from '@/assets/30.png'
 import imgRobot45 from '@/assets/45.png'
-
+import UiLaunchButton from '@/ui/UiLaunchButton.vue'
+import RunTimeline from '@/components/run/RunTimeline.vue'
+import { useRunStore } from '@/stores/run'
+import { useSettingsStore } from '@/stores/settings'
+import { useRobotStore } from '@/stores/robot'
 const router = useRouter()
+const robot = useRobotStore()
+
+/**
+ * 时序图里点横条：一行是一个实例，横条是窗口内「将触发」的时间点（尚无 run 记录），
+ * 因此跳编排画布而不是日志详情 —— 日志要从已发生的运行里进。
+ */
+function openProjectTimeline(payload: { projectId: string }): void {
+  void router.push(`/project/${payload.projectId}`)
+}
 
 function enterConsole(): void {
   void router.push('/')
@@ -74,6 +87,8 @@ function stepMatrix(): void {
 /* ---------------- 实时数据：整机指标 + 工作流运行 ---------------- */
 
 const stats = ref<WorkspaceStats | null>(null)
+const runStore = useRunStore()
+const settingsStore = useSettingsStore()
 let statsTimer: number | undefined
 
 async function refreshStats(): Promise<void> {
@@ -101,10 +116,31 @@ const runToday = computed(() => stats.value?.runCountToday ?? 0)
 const successText = computed(() =>
   stats.value?.runCountToday ? formatPercent(stats.value.successRateToday) : '—'
 )
-const runningCount = computed(() => stats.value?.runningCount ?? 0)
-const queuedCount = computed(() => stats.value?.queuedCount ?? 0)
+/**
+ * 运行实例：与运行面板同口径 —— 运行中/排队 + 成功后常驻卡片（按项目去重）。
+ * 暂停的项目不算「在跑」（它的卡片回落到已发布列表），所以这里也不计。
+ */
+const activeInstanceCount = computed(() => {
+  const live = runStore.instances.filter(
+    (item) => item.status === 'running' || item.status === 'queued'
+  )
+  const liveProjects = new Set(live.map((item) => item.projectId).filter(Boolean))
+  const pausedProjects = new Set(
+    runStore.instances
+      .filter((item) => item.status === 'paused')
+      .map((item) => item.projectId)
+      .filter(Boolean)
+  )
+  const cards = runStore.finished.filter(
+    (item) => !(item.projectId && (liveProjects.has(item.projectId) || pausedProjects.has(item.projectId)))
+  )
+  return live.length + cards.length
+})
+
 const workflowCount = computed(() => stats.value?.workflowCount ?? 0)
 const projectCount = computed(() => stats.value?.projectCount ?? 0)
+const appMemoryMb = computed(() => stats.value?.appMemoryMb ?? 0)
+const memoryLimitMb = computed(() => settingsStore.settings?.memoryLimitMb ?? 0)
 
 /* 60s 波形：30 点 × 2s 采样 */
 const WAVE_W = 260
@@ -155,11 +191,40 @@ function seedHistory(): void {
   memHistory.value = Array.from({ length: HISTORY_SIZE }, () => memoryPercent.value)
 }
 
+/* ---------------- 缩放舞台：内容等比缩放适配窗口，不出现滚动条 ---------------- */
+
+const stageEl = ref<HTMLElement | null>(null)
+const stageScale = ref(1)
+let stageObserver: ResizeObserver | null = null
+
+/** transform 不影响布局尺寸，所以 offsetHeight 始终是未缩放的自然高度，测量稳定无反馈 */
+function updateStageScale(): void {
+  const el = stageEl.value
+  const box = el?.parentElement
+  if (!el || !box) return
+  const w = el.offsetWidth
+  const h = el.offsetHeight
+  if (!w || !h) return
+  stageScale.value = Math.min(1, box.clientWidth / w, box.clientHeight / h)
+}
+
 onMounted(async () => {
   matrixTimer = window.setInterval(stepMatrix, 1600)
   seedRobotMotes()
   attachRobotParallax()
+  // 本地动画状态随上次卸载丢失：从全局点亮状态恢复（在其他页面点亮的机器人，回来仍是醒的）
+  if (robot.powerOn) {
+    robotState.value = 'awake'
+    robotLift.value = 3
+    robotLight.value = robot.light
+  }
   robotRender()
+
+  stageObserver = new ResizeObserver(updateStageScale)
+  if (stageEl.value) {
+    stageObserver.observe(stageEl.value)
+    if (stageEl.value.parentElement) stageObserver.observe(stageEl.value.parentElement)
+  }
 
   await refreshStats()
   seedHistory()
@@ -171,8 +236,19 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.clearInterval(statsTimer)
   window.clearInterval(matrixTimer)
+  // 动画随页面卸载中断，全局状态按「当前去向」落定，保证点亮在其他页面留存：
+  // 唤醒中离开 = 已点亮；休眠中离开 = 已熄灭（setPower(false) 的兜底会归零残留亮度）
+  if (robotState.value === 'waking') {
+    robot.setPower(true)
+    robot.setLight(1)
+  } else if (robotState.value === 'sleeping') {
+    robot.setPower(false)
+    robot.setLight(0)
+  }
   robotJob = null
   robotParallaxCleanup?.()
+  stageObserver?.disconnect()
+  stageObserver = null
 })
 
 const CARD_PT = {
@@ -183,6 +259,21 @@ const CARD_PT = {
   body: { class: '!h-full !p-0' },
   content: { class: '!h-full !p-0' }
 }
+
+/**
+ * 中段时序（RunTimeline）与下段运行矩阵：机器人点亮后同样被照亮。
+ * 白圈用 inset ring 而不是 border——不给这两个无边框区块增加 1px 布局跳动；
+ * 外泛光与暖色染色跟卡片同一套光语言，强度由 robotLight 逐帧驱动。
+ */
+const litPanel = computed(() => robotLight.value > 0.02)
+
+const litGlow = computed(() => {
+  const light = robotLight.value
+  return {
+    boxShadow: `inset 0 0 0 1px rgba(255,249,240,${(0.92 * light).toFixed(3)}), 0 0 ${Math.round(10 + 24 * light)}px rgba(255,178,102,${(0.32 * light).toFixed(3)}), 0 0 ${Math.round(80 * light)}px rgba(255,150,60,${(0.16 * light).toFixed(3)})`,
+    background: `rgba(255,180,107,${(0.07 * light).toFixed(3)})`
+  }
+})
 
 /* ---------------- 机器人：铁皮七号 · 芯核点亮 ---------------- */
 
@@ -274,6 +365,8 @@ function robotRun(step: RobotStep, done?: () => void): void {
     const s = step(now - job.t0)
     robotLift.value = s.lift
     robotLight.value = s.light
+    // 全局灯光逐帧同步：其他页面的橙色背光/角落光斑与本页动画同节奏渐亮渐暗
+    robot.setLight(s.light)
     robotRender()
     if (s.done) {
       robotJob = null
@@ -315,6 +408,8 @@ function robotFinishWake(): void {
   robotState.value = 'awake'
   robotLift.value = 3
   robotLight.value = 1
+  // 点亮是全局事实：其他页面据此持续显示背光（离开本页后留存）
+  robot.setPower(true)
   robotRender()
 }
 
@@ -339,6 +434,8 @@ function robotSleep(): void {
       robotState.value = 'idle'
       robotLift.value = 0
       robotLight.value = 0
+      // 熄灭同步为全局关灯：其他页面背光随之消失（setPower(false) 另有 2.5s 兜底归零）
+      robot.setPower(false)
       robotRender()
     }
   )
@@ -348,6 +445,16 @@ function toggleRobot(): void {
   if (robotState.value === 'awake' || robotState.value === 'waking') robotSleep()
   else robotWake()
 }
+
+/**
+ * 运行矩阵左侧的 LAUNCH 小圆钮：v-model 驱动机器人启动 / 关闭。
+ * getter 以机器人真实状态为准（唤醒中/清醒 = 点亮），setter 忽略传入值、
+ * 直接切换机器人动画——按钮亮灭始终跟随机器人实际状态，不会假亮。
+ */
+const robotLaunchActive = computed({
+  get: () => robotState.value === 'awake' || robotState.value === 'waking',
+  set: () => toggleRobot()
+})
 
 let robotParallaxCleanup: (() => void) | null = null
 
@@ -410,11 +517,12 @@ function attachRobotParallax(): void {
 
 <template>
   <div
-    class="flex-1 min-h-0 overflow-hidden bg-[var(--surface-app)] text-[13px] leading-[1.6] text-[var(--text-primary)] [font-family:var(--font-sans)]">
+    class="flex-1 min-h-0  overflow-hidden bg-[var(--surface-app)] text-[13px] leading-[1.6] text-[var(--text-primary)] [font-family:var(--font-sans)]">
     <div class="flex h-full flex-col">
       <!-- 导航（全屏页里兼作窗口拖拽区） -->
       <header class="h-[64px] flex-none [-webkit-app-region:drag]">
-        <div class="mx-auto flex h-full w-full max-w-[1440px] items-center gap-5 px-[80px]">
+        <!-- 左右留白随窗口收缩：宽屏 80px，小窗口最少 16px（clamp 中间按 5vw 过渡） -->
+        <div class="mx-auto flex h-full w-full max-w-[1440px] items-center gap-[clamp(10px,1.5vw,20px)] px-[clamp(16px,5vw,80px)]">
           <span
             class="[font-family:var(--font-mono)] text-[15px] font-600 tracking-[0.14em] text-[var(--text-primary)]">
             MANIFOLD
@@ -428,18 +536,20 @@ function attachRobotParallax(): void {
           </Button>
         </div>
       </header>
-
       <div class="h-px flex-none bg-[var(--border-default)]" />
-
-      <main class="mx-auto flex w-full min-h-0 flex-1 flex-col justify-center overflow-hidden px-[80px] pt-[20px] pb-[20px]">
-        <div class="grid grid-cols-1 gap-x-[32px] gap-y-[20px] lg:grid-cols-12">
+      <main
+        class="mx-auto flex w-full min-h-0 flex-1 flex-col overflow-hidden px-[clamp(16px,5vw,80px)] py-[clamp(40px,5vh,60px)]">
+        <!-- 缩放舞台：内容整体等比缩放适配窗口（transform 不影响布局尺寸，不会形成测量反馈循环） -->
+        <div class="flex min-h-0 flex-1 items-center justify-center">
+          <div ref="stageEl" class="w-full" :style="{ transform: `scale(${stageScale})` }">
+            <div
+              class="lab-lit-scope grid grid-cols-1 gap-x-[clamp(16px,2.5vw,32px)] gap-y-[clamp(12px,2vh,20px)] lg:grid-cols-12">
           <div class="lg:col-span-4">
             <div
               class="[font-family:var(--font-mono)] text-[10px] font-600 tracking-[0.18em] text-[var(--text-tertiary)]">
               WORKFLOW AUTOMATION
             </div>
-            <h1
-              class="m-0 mt-[10px] text-[30px] font-600 leading-[1.3] tracking-[-0.005em] text-[var(--text-primary)]">
+            <h1 class="m-0 mt-[10px] text-[30px] font-600 leading-[1.3] tracking-[-0.005em] text-[var(--text-primary)]">
               流程会自己往前走
             </h1>
             <p class="m-0 mt-[10px]  text-[13px] leading-[23px] text-[var(--text-secondary)]">
@@ -516,36 +626,42 @@ function attachRobotParallax(): void {
                         实时
                       </span>
                     </div>
+                    <!-- 四个面板状态：与运行面板的 KPI 卡片同口径 -->
                     <div class="mt-[10px] grid flex-1 grid-cols-2 gap-x-[12px] gap-y-[10px]">
                       <div>
                         <b
-                          class="block [font-family:var(--font-mono)] text-[22px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
+                          class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
+                            activeInstanceCount }}</b>
+                        <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">运行实例</span>
+                      </div>
+                      <div>
+                        <b
+                          class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
                             runToday }}</b>
-                        <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">今日运行</span>
+                        <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">
+                          今日运行 · {{ successText }}
+                        </span>
                       </div>
                       <div>
                         <b
-                          class="block [font-family:var(--font-mono)] text-[22px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
-                            successText }}</b>
-                        <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">今日成功率</span>
+                          class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">
+                          {{ workflowCount }}<small class="text-[12px] font-500 text-[var(--text-tertiary)]">/{{
+                            projectCount
+                          }}</small>
+                        </b>
+                        <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">工作流 / 项目</span>
                       </div>
                       <div>
                         <b
-                          class="block [font-family:var(--font-mono)] text-[22px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
-                            runningCount }}</b>
-                        <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">运行中</span>
-                      </div>
-                      <div>
-                        <b
-                          class="block [font-family:var(--font-mono)] text-[22px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
-                            queuedCount }}</b>
-                        <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">排队</span>
+                          class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
+                            formatMemory(appMemoryMb) }}</b>
+                        <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">内存水位</span>
                       </div>
                     </div>
 
                     <div
                       class="mt-[10px] border-t border-[var(--border-subtle)] pt-[8px] [font-family:var(--font-mono)] text-[9px] tracking-[0.08em] text-[var(--text-tertiary)]">
-                      {{ workflowCount }} FLOWS · {{ projectCount }} PROJECTS
+                      {{ memoryLimitMb ? `MEM LIMIT ${formatMemory(memoryLimitMb)}` : 'NO MEM LIMIT' }}
                     </div>
                   </div>
                 </template>
@@ -554,7 +670,7 @@ function attachRobotParallax(): void {
           </div>
 
           <!-- 机器人：铁皮七号 · 芯核点亮（点击抬头 / 低头） -->
-          <div class="lab-robot relative mx-auto w-[400px] lg:col-span-4 lg:row-start-2 lg:mx-0 lg:self-end">
+          <div class="lab-robot relative mx-auto lg:col-span-4 lg:row-start-2 lg:mx-0 lg:self-end">
             <div ref="robotRoot" class="robot-stage" role="button" tabindex="0" aria-label="点击机器人，让它抬起头或低下头"
               @click="toggleRobot" @keydown.enter.prevent="toggleRobot" @keydown.space.prevent="toggleRobot">
               <div class="robot-visual">
@@ -575,49 +691,6 @@ function attachRobotParallax(): void {
                 <div class="robot-lit robot-eye robot-eye--l" />
                 <div class="robot-lit robot-eye robot-eye--r" />
                 <div ref="robotMotesEl" class="robot-motes" :class="{ 'is-on': robotState === 'awake' }" />
-              </div>
-
-              <!-- 投影仪光路：从芯核（投影镜头）打向右侧成像区，内容只作为「被投出的光」存在 -->
-              <span class="rp-beam" aria-hidden="true" />
-
-              <div class="robot-projection" aria-hidden="true">
-                <div class="rp-screen">
-                  <header class="rp-head">
-                    <span class="rp-live" />
-                    <span class="rp-kicker">PROJECTION</span>
-                    <span class="rp-clock">09:41:02</span>
-                  </header>
-
-                  <div class="rp-metrics">
-                    <div class="rp-metric">
-                      <b>128</b>
-                      <span>今日运行</span>
-                    </div>
-                    <div class="rp-metric">
-                      <b>99.2<span class="rp-unit">%</span></b>
-                      <span>成功率</span>
-                    </div>
-                    <div class="rp-metric">
-                      <b>4</b>
-                      <span>运行中</span>
-                    </div>
-                  </div>
-
-                  <svg class="rp-wave" viewBox="0 0 220 34" preserveAspectRatio="none" aria-hidden="true">
-                    <path d="M0 24 H220 M0 12 H220" stroke="currentColor" stroke-opacity=".16" stroke-width=".6" />
-                    <path
-                      d="M0 22 C14 22 16 10 30 11 C44 12 46 26 60 24 C74 22 76 6 90 8 C104 10 106 20 120 18 C134 16 136 4 150 7 C164 10 166 24 180 21 C194 18 198 9 220 12"
-                      fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke" />
-                  </svg>
-
-                  <ul class="rp-list">
-                    <li><i class="rp-dot is-ok" /><span class="rp-name">数据采集</span><span class="rp-lead" /><em>2.4s</em></li>
-                    <li><i class="rp-dot is-run" /><span class="rp-name">AI 处理</span><span class="rp-lead" /><em>运行中</em></li>
-                    <li><i class="rp-dot is-warn" /><span class="rp-name">回写飞书</span><span class="rp-lead" /><em>重试 1</em></li>
-                  </ul>
-
-                  <footer class="rp-foot"><span class="rp-src">CORE_01</span> · 点击机器人收起投影</footer>
-                </div>
               </div>
             </div>
           </div>
@@ -673,11 +746,26 @@ function attachRobotParallax(): void {
               </div>
             </div>
           </div> -->
-
-          <!-- 运行矩阵（右下） -->
+          <!-- 实例运行时序（中部）：机器人右侧、运行矩阵左侧的中央带，点横条查看该次运行日志 -->
           <section
-            class="ml-auto w-full max-w-[560px] border-t border-[var(--border-default)] pt-[10px] lg:col-span-5 lg:col-start-8 lg:row-start-3 lg:self-end"
+            class="lab-lit-panel w-full lg:col-span-7 lg:col-start-5 lg:row-start-2 lg:self-center"
+            :class="{ 'is-lit': litPanel }"
+            :style="litPanel ? litGlow : undefined">
+            <RunTimeline @open="openProjectTimeline" />
+          </section>
+
+          <!-- 运行矩阵（右下）：左侧并排一颗缩小版启动按钮 -->
+          <section
+            class="lab-lit-panel ml-auto w-full lg:col-span-5 lg:col-start-8 lg:row-start-3 lg:self-end"
+            :class="{ 'is-lit': litPanel }"
+            :style="litPanel ? litGlow : undefined"
             aria-label="运行矩阵">
+            <div class="flex items-start gap-[clamp(12px,1.6vw,24px)]">
+              <!-- 缩小到 sm（96px）：只为呼应矩阵，不再做主视觉 -->
+              <UiLaunchButton v-model:active="robotLaunchActive" size="sm" class="mt-[2px] flex-none" />
+
+              <div class="min-w-0 flex-1">
+            <!-- 头部：标题在左、两个统计数字在右 -->
             <div class="flex items-start justify-between gap-[16px]">
               <div class="min-w-0">
                 <h3 class="m-0 text-[12.5px] font-500 text-[var(--text-primary)]">运行矩阵</h3>
@@ -700,7 +788,9 @@ function attachRobotParallax(): void {
               </div>
             </div>
 
-            <div class="mt-[10px] ml-auto grid w-[472px] max-w-full grid-cols-[repeat(24,minmax(0,1fr))] gap-[6px]"
+            <!-- 24 列状态格：作为独立块铺满整行，不再挤在右侧统计列里 -->
+            <div
+              class="mt-[10px] grid w-full grid-cols-[repeat(24,minmax(0,1fr))] gap-[6px]"
               aria-hidden="true">
               <span v-for="(status, index) in matrixCells" :key="index"
                 class="aspect-square w-full rounded-[3px] blur-[0.1px] transition-colors duration-500"
@@ -708,6 +798,7 @@ function attachRobotParallax(): void {
                 :style="{ animationDelay: `${(index % 2) * 650 + Math.floor(index / 24) * 180}ms` }" />
             </div>
 
+            <!-- 图例：与状态格左对齐 -->
             <div
               class="mt-[6px] flex flex-wrap items-center gap-x-[12px] gap-y-[6px] [font-family:var(--font-mono)] text-[9px] tracking-[0.06em] text-[var(--text-tertiary)]">
               <span v-for="item in MATRIX_LEGEND" :key="item.key" class="inline-flex items-center gap-[5px]">
@@ -715,7 +806,11 @@ function attachRobotParallax(): void {
                 {{ item.label }} {{ matrixCounts[item.key] }}
               </span>
             </div>
+              </div>
+            </div>
           </section>
+            </div>
+          </div>
         </div>
       </main>
     </div>
@@ -723,11 +818,61 @@ function attachRobotParallax(): void {
 </template>
 
 <style>
-/* ============================================================
-   机器人：铁皮七号 · 芯核点亮（照片帧溶解 + 芯核亮灯）
-   使用独立 class 前缀，避免与原子类 / 其他组件冲突；
-   浮尘由脚本动态生成，因此这里不使用 scoped。
-   ============================================================ */
+/*
+ * 机器人整体尺寸随窗口伸缩。
+ * 取 min(宽, 高) 两个视口维度：宽屏时受 30vw 限制，矮窗口时受 46vh 限制，
+ * clamp 再兜住上下限（200px 保证细节还看得清，440px 是原型的设计尺寸）。
+ * 组件内部（.robot-stage / 各光层 / 浮尘）全部是百分比 + aspect-ratio，
+ * 所以只改这一个宽度就够，不需要逐层缩放。
+ */
+.lab-robot {
+  --robot-w: clamp(200px, min(30vw, 46vh), 440px);
+  width: var(--robot-w);
+}
+
+/*
+ * 被机器人光照亮的面板（中段时序 / 下段运行矩阵）：
+ * 白圈、外泛光与暖色染色都由行内样式按 robotLight 强度给出；padding 常驻。
+ *
+ * 染色原理：面板覆盖 --text-* / --border-* / --surface-* 令牌，让范围内的
+ * 文字、按钮、分割线整体转暖。覆盖值里要引用令牌的「原始值」，而自定义属性
+ * 在同一元素上自引用会成环失效，所以先把原始令牌别存在父级 .lab-lit-scope 上，
+ * 面板只引用别名做 color-mix —— 任何主题下都成立。
+ */
+.lab-lit-scope {
+  --lit-src-text-primary: var(--text-primary);
+  --lit-src-text-secondary: var(--text-secondary);
+  --lit-src-text-tertiary: var(--text-tertiary);
+  --lit-src-text-inverse: var(--text-inverse);
+  --lit-src-border-default: var(--border-default);
+  --lit-src-border-subtle: var(--border-subtle);
+  --lit-src-border-strong: var(--border-strong);
+  --lit-src-surface-inverse: var(--surface-inverse);
+  --lit-src-surface-chip: var(--surface-chip);
+  --lit-src-surface-hover: var(--surface-hover);
+}
+
+.lab-lit-panel {
+  border-radius: 18px;
+  padding: 14px 18px 16px;
+  transition: box-shadow .45s ease, background-color .45s ease;
+}
+
+.lab-lit-panel.is-lit {
+  color: var(--text-primary);
+  --text-primary: color-mix(in srgb, var(--lit-src-text-primary) 58%, #ffb46b);
+  --text-secondary: color-mix(in srgb, var(--lit-src-text-secondary) 58%, #ffb46b);
+  --text-tertiary: color-mix(in srgb, var(--lit-src-text-tertiary) 40%, #ffb46b);
+  --text-inverse: color-mix(in srgb, var(--lit-src-text-inverse) 68%, #ffb46b);
+  --border-default: color-mix(in srgb, var(--lit-src-border-default) 55%, #ffb46b);
+  --border-subtle: color-mix(in srgb, var(--lit-src-border-subtle) 50%, #ffb46b);
+  --border-strong: color-mix(in srgb, var(--lit-src-border-strong) 45%, #ffb46b);
+  --surface-inverse: color-mix(in srgb, var(--lit-src-surface-inverse) 78%, #ffb46b);
+  --surface-chip: color-mix(in srgb, var(--lit-src-surface-chip) 85%, #ffb46b);
+  --surface-hover: color-mix(in srgb, var(--lit-src-surface-hover) 85%, #ffb46b);
+  transition: box-shadow .45s ease, background-color .45s ease, color .45s ease;
+}
+
 .robot-stage {
   --lift: 0;
   --light: 0;
@@ -979,263 +1124,17 @@ function attachRobotParallax(): void {
   }
 }
 
-/* ============================================================
-   投影：抬头点亮后打到右侧空白处的虚像
-   —— 内容保持扁平（不做透视倾斜），外面裹一圈荧光描边；
-   --light 由脚本逐帧写入，所以「起身」就是投影由虚焦到实焦的过程。
-   ============================================================ */
-/* 光路：以芯核为顶点、向右张开的锥形光束，落在成像区上 */
-.rp-beam {
-  position: absolute;
-  left: 51%;
-  top: 4%;
-  width: 49%;
-  height: 74%;
-  z-index: 3;
-  background: linear-gradient(90deg,
-      rgba(255, 214, 150, .40),
-      rgba(255, 198, 128, .16) 62%,
-      rgba(255, 190, 110, .04));
-  clip-path: polygon(0% 74%, 100% 0%, 100% 100%, 0% 80%);
-  filter: blur(9px);
-  /* 纸白背景上不能用 screen（会把光洗成白色），用暖色半透明叠色才看得出来 */
-  opacity: calc(var(--light) * .9);
-  pointer-events: none;
-}
-
-.robot-projection {
-  position: absolute;
-  left: 96%;
-  top: 7%;
-  z-index: 4;
-  width: min(360px, 28vw);
-  transform-origin: center;
-  transform: scale(calc(.97 + var(--light) * .03));
-  opacity: calc(var(--light) * .96);
-  filter: blur(calc((1 - var(--light)) * 6px));
-  pointer-events: none;
-  will-change: opacity, transform, filter;
-  color: #ffc37d;
-  text-shadow:
-    0 0 8px rgba(255, 176, 90, .85),
-    0 0 22px rgba(255, 128, 36, .55);
-}
-
-/* 扁平成像面：暗底 + 荧光描边，内容全部以「发光」呈现 */
-.rp-screen {
-  position: relative;
-  isolation: isolate;
-  padding: 13px 15px 11px;
-  border: 1px solid rgba(255, 178, 96, .78);
-  border-radius: 10px;
-  background:
-    radial-gradient(130% 110% at 16% -10%, rgba(255, 150, 60, .18), rgba(255, 150, 60, 0) 58%),
-    linear-gradient(180deg, rgba(28, 15, 6, .74), rgba(13, 7, 3, .64));
-  box-shadow:
-    0 0 0 1px rgba(255, 196, 130, .2),
-    0 0 18px rgba(255, 152, 60, .48),
-    0 0 46px rgba(255, 126, 36, .24),
-    inset 0 0 26px rgba(255, 148, 58, .2);
-}
-
-/* 一点弥散的光晕：没有边界，只让人觉得这块空气被照亮了 */
-.rp-screen::before {
-  content: '';
-  position: absolute;
-  inset: -16% -12%;
-  z-index: -1;
-  background: radial-gradient(ellipse at 34% 42%,
-      rgba(255, 186, 110, .22),
-      rgba(255, 170, 80, .07) 55%,
-      rgba(255, 170, 80, 0) 76%);
-  filter: blur(22px);
-  pointer-events: none;
-}
-
-.rp-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: .16em;
-  color: rgba(255, 184, 120, .86);
-}
-
-.rp-live {
-  flex: none;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #ffb02e;
-  box-shadow: 0 0 8px rgba(255, 176, 92, 1), 0 0 18px rgba(255, 140, 40, .8);
-  animation: rp-blink 2.2s ease-in-out infinite;
-}
-
-.rp-kicker {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.rp-clock {
-  flex: none;
-}
-
-.rp-metrics {
-  display: flex;
-  gap: 22px;
-  margin-top: 10px;
-}
-
-.rp-metric {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.rp-metric b {
-  font-family: var(--font-mono);
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 1.1;
-  color: #ffe2b8;
-  text-shadow:
-    0 0 10px rgba(255, 186, 110, .95),
-    0 0 26px rgba(255, 128, 36, .6);
-}
-
-.rp-unit {
-  margin-left: 1px;
-  font-size: 12px;
-}
-
-.rp-metric span {
-  font-size: 9.5px;
-  color: rgba(255, 178, 116, .68);
-}
-
-.rp-wave {
-  display: block;
-  width: 100%;
-  height: 32px;
-  margin-top: 9px;
-  color: #ffa94d;
-  filter: drop-shadow(0 0 6px rgba(255, 168, 82, .8)) drop-shadow(0 0 14px rgba(255, 130, 40, .45));
-}
-
-.rp-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 9px 0 0;
-  padding: 0;
-  list-style: none;
-  font-size: 11px;
-  color: rgba(255, 202, 152, .92);
-}
-
-.rp-list li {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.rp-name {
-  flex: none;
-}
-
-/* 引导线把名称和数值连起来：即便宽度有余，也不会像两段无关的文字 */
-.rp-lead {
-  flex: 1;
-  height: 1px;
-  background: repeating-linear-gradient(90deg,
-      rgba(255, 168, 92, .44) 0 2px,
-      rgba(255, 168, 92, 0) 2px 6px);
-}
-
-.rp-list em {
-  flex: none;
-  font-family: var(--font-mono);
-  font-style: normal;
-  font-size: 9.5px;
-  color: rgba(255, 186, 124, .76);
-}
-
-.rp-dot {
-  flex: none;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-}
-
-.rp-dot.is-ok {
-  background: #49e39a;
-  box-shadow: 0 0 6px rgba(73, 227, 154, .95), 0 0 14px rgba(46, 200, 130, .65);
-}
-
-.rp-dot.is-run {
-  background: #ffb02e;
-  box-shadow: 0 0 7px rgba(255, 176, 92, 1), 0 0 16px rgba(255, 140, 40, .7);
-}
-
-.rp-dot.is-warn {
-  background: #ffd45e;
-  box-shadow: 0 0 6px rgba(255, 212, 94, .95), 0 0 14px rgba(255, 180, 60, .6);
-}
-
-.rp-foot {
-  margin-top: 10px;
-  font-family: var(--font-mono);
-  font-size: 8.5px;
-  letter-spacing: .1em;
-  white-space: nowrap;
-  color: rgba(255, 170, 112, .6);
-}
-
-.rp-src {
-  color: rgba(255, 200, 134, .9);
-}
-
-@keyframes rp-blink {
-
-  0%,
-  100% {
-    opacity: 1;
-  }
-
-  50% {
-    opacity: .35;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
 
   .robot-c-bloom,
   .robot-c-halo,
-  .robot-mote,
-  .rp-live {
+  .robot-mote {
     animation: none !important;
   }
 
   .robot-stage,
   .robot-lights {
     transition: none;
-  }
-}
-
-/* 低窗口高度时进一步收敛，保证整页不出现纵向滚动条（机器人是最大的可变项） */
-@media (max-height: 840px) {
-  .lab-robot.lab-robot {
-    width: 250px;
-  }
-}
-
-@media (max-height: 720px) {
-  .lab-robot.lab-robot {
-    width: 200px;
   }
 }
 </style>

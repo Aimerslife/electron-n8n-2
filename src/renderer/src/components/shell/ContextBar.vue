@@ -68,7 +68,7 @@ const emit = defineEmits<{ back: [] }>()
         <div v-if="title || $slots['title-actions']" class="group flex min-w-0 items-center gap-[2px]">
           <h1
             class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-1"
-            :class="compact ? 'text-[13px] font-600 leading-[1.4]' : 'text-[26px] font-700 leading-[1.2]'"
+            :class="compact ? 'text-[13px] font-600 leading-[1.4]' : 'text-[26px] font-600 leading-[1.2]'"
           >{{ title }}</h1>
           <!-- 铅笔保持轻量：默认灰阶三级，hover 才回到 Ink -->
           <div

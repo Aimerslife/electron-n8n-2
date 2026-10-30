@@ -1,5 +1,6 @@
 import { CH } from '@shared/channels'
 import {
+  zBrowserDownload,
   zBrowserElementAt,
   zBrowserHighlight,
   zBrowserHtmlTree,
@@ -15,6 +16,7 @@ import {
 } from '@shared/schemas'
 import { handle } from './handle'
 import { browserPool } from '../playwright/pool'
+import { cancelDownload, downloadStatus, startDownload } from '../playwright/download'
 import { workflowDao } from '../store/dao/workflow.dao'
 import { getSettings } from '../services/config.service'
 
@@ -145,4 +147,8 @@ export function registerBrowserIpc(): void {
     },
     zBrowserSelectorFor
   )
+
+  // M9：应用内下载/更新内核。下载中重复 start 幂等返回当前状态；进度走事件推送
+  handle(CH.browser.download, ({ action }) => (action === 'start' ? startDownload() : cancelDownload()), zBrowserDownload)
+  handle(CH.browser.downloadStatus, () => downloadStatus())
 }

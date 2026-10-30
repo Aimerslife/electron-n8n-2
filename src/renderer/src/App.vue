@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { useRoute } from 'vue-router'
+import Toast from 'primevue/toast'
+import ConfirmDialog from 'primevue/confirmdialog'
 import AppTitlebar from '@/components/shell/AppTitlebar.vue'
 import AppRail from '@/components/shell/AppRail.vue'
 import StatusBar from '@/components/shell/StatusBar.vue'
-import ToastHost from '@/components/shell/ToastHost.vue'
-import UiIcon from '@/ui/UiIcon.vue'
-import { api } from '@/lib/api'
+import RobotGlow from '@/components/shell/RobotGlow.vue'
+import TooltipLayer from '@/components/shell/TooltipLayer.vue'
+import WindowControls from '@/components/shell/WindowControls.vue'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import { useRunStore } from '@/stores/run'
@@ -19,7 +21,6 @@ const browser = useBrowserStore()
 
 /** 全屏页面：隐藏标题栏 / 侧栏 / 状态栏，内容直接铺满窗口 */
 const fullscreen = computed(() => route.meta.fullscreen === true)
-const isMac = computed(() => settings.appInfo?.platform === 'darwin')
 
 let disposers: Array<() => void> = []
 
@@ -41,15 +42,8 @@ onBeforeUnmount(() => {
 
   <main class="flex flex-1 min-h-0" :class="!fullscreen && 'bg-rail'">
     <AppRail v-if="!fullscreen" />
-    <!-- 工作区表面：纸白 + 16px 圆角，浮在 Shell Gray 之上；全屏路由去掉圆角与留白 -->
-    <div
-      class="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden"
-      :class="
-        fullscreen
-          ? ''
-          : 'm-[0_12px_12px_0] border border-hairline rounded-[var(--r-feature)] bg-[var(--surface-app)]'
-      "
-    >
+    <!-- 工作区表面：通铺纸白（Cursor 式边到边），结构分隔交给轨道右 hairline 与标题栏/状态栏 -->
+    <div class="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden bg-[var(--surface-app)]">
       <RouterView v-slot="{ Component }">
         <Transition name="fade" mode="out-in">
           <component :is="Component" />
@@ -59,24 +53,13 @@ onBeforeUnmount(() => {
   </main>
 
   <StatusBar v-if="!fullscreen" />
-  <ToastHost />
-
-  <!-- 全屏页保留最小窗口控制（无边框窗口，否则没有关闭/最小化入口）。
-       尺寸 / 间距与标题栏共用同一份类，避免两处各写一套导致「看着没对齐」。 -->
-  <div
-    v-if="fullscreen && !isMac"
-    class="fixed right-4 top-5 z-[80] flex items-stretch [-webkit-app-region:no-drag] gap-6"
-  >
-    <button class="win-btn" title="最小化" type="button" @click="api.window.minimize()">
-      <UiIcon name="minus" />
-    </button>
-    <button class="win-btn" :title="ui.maximized ? '向下还原' : '最大化'" type="button"
-      @click="api.window.toggleMaximize()">
-      <UiIcon :name="ui.maximized ? 'clone' : 'window-maximize'" />
-    </button>
-    <button class="win-btn" title="关闭" type="button" @click="api.window.close()">
-      <UiIcon name="times" />
-    </button>
-  </div>
+  <RobotGlow />
+  <!-- PrimeVue 官方浮层：Toast 由 ui.toast 转发（stores/ui.ts 薄适配）；
+       ConfirmDialog 由各页 useConfirm() 驱动。两者都必须在根层挂载一次。 -->
+  <Toast position="bottom-right"
+    :pt="{ root: { style: { right: '16px', bottom: 'calc(var(--h-statusbar) + 16px)' } } }" />
+  <ConfirmDialog />
+  <!-- title 气泡统一由自制层显示：Chromium 原生气泡不可换肤，长文本还会撑成大片灰白 -->
+  <TooltipLayer />
+  <WindowControls v-if="fullscreen" class="fixed right-2 top-2 z-[80]" />
 </template>
-

@@ -1,6 +1,7 @@
 import type {
   Project,
   ProjectCanvas,
+  ProjectFailurePolicy,
   ProjectResourceQuota,
   ProjectRetryPolicy,
   ProjectStatus,
@@ -19,11 +20,13 @@ interface ProjectRow {
   timezone: string | null
   resource_json: string | null
   retry_json: string | null
+  failure_policy: string | null
   min_interval_ms: number | null
   status: string
   last_test_run_id: string | null
   next_run_at: string | null
   last_run_at: string | null
+  schedule_armed: number | null
   created_at: string
   updated_at: string
 }
@@ -31,6 +34,8 @@ interface ProjectRow {
 const DEFAULT_QUOTA: ProjectResourceQuota = { maxMemoryMB: 1024, maxBrowsers: 1, maxPages: 4 }
 /** 默认不重试、不限频：老项目升级后行为保持不变 */
 const DEFAULT_RETRY: ProjectRetryPolicy = { count: 0, intervalMs: 0 }
+/** 默认继续执行无依赖分支：与 v1.0 引擎固有行为一致 */
+const DEFAULT_FAILURE_POLICY: ProjectFailurePolicy = 'continue-independent'
 
 function safeParse<T>(raw: string | null, fallback: T): T {
   if (!raw) return fallback
@@ -69,11 +74,14 @@ function mapProject(row: ProjectRow): Project {
     timezone: row.timezone,
     resource: safeParse<ProjectResourceQuota>(row.resource_json, DEFAULT_QUOTA),
     retryPolicy: safeParse<ProjectRetryPolicy>(row.retry_json, DEFAULT_RETRY),
+    failurePolicy:
+      row.failure_policy === 'fail-fast' ? 'fail-fast' : DEFAULT_FAILURE_POLICY,
     minIntervalMs: row.min_interval_ms ?? 0,
     status: (row.status as ProjectStatus) ?? 'draft',
     lastTestRunId: row.last_test_run_id ?? null,
     nextRunAt: row.next_run_at ?? null,
     lastRunAt: row.last_run_at ?? null,
+    scheduleArmed: row.schedule_armed === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   }
@@ -101,8 +109,8 @@ export const projectDao = {
       .prepare(
         `INSERT INTO project
            (id, name, description, canvas_json, trigger_type, cron_expr, timezone, resource_json,
-            retry_json, min_interval_ms, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'manual', NULL, NULL, ?, ?, 0, 'draft', ?, ?)`
+            retry_json, failure_policy, min_interval_ms, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'manual', NULL, NULL, ?, ?, ?, 0, 'draft', ?, ?)`
       )
       .run(
         id,
@@ -111,6 +119,7 @@ export const projectDao = {
         JSON.stringify({ nodes: [], edges: [] }),
         JSON.stringify(DEFAULT_QUOTA),
         JSON.stringify(DEFAULT_RETRY),
+        DEFAULT_FAILURE_POLICY,
         ts,
         ts
       )
@@ -135,11 +144,13 @@ export const projectDao = {
     if (patch.timezone !== undefined) push('timezone', patch.timezone)
     if (patch.resource !== undefined) push('resource_json', JSON.stringify(patch.resource))
     if (patch.retryPolicy !== undefined) push('retry_json', JSON.stringify(patch.retryPolicy))
+    if (patch.failurePolicy !== undefined) push('failure_policy', patch.failurePolicy)
     if (patch.minIntervalMs !== undefined) push('min_interval_ms', Math.max(0, Math.round(patch.minIntervalMs)))
     if (patch.status !== undefined) push('status', patch.status)
     if (patch.lastTestRunId !== undefined) push('last_test_run_id', patch.lastTestRunId)
     if (patch.nextRunAt !== undefined) push('next_run_at', patch.nextRunAt)
     if (patch.lastRunAt !== undefined) push('last_run_at', patch.lastRunAt)
+    if (patch.scheduleArmed !== undefined) push('schedule_armed', patch.scheduleArmed ? 1 : 0)
 
     if (!sets.length) return this.get(id)
     push('updated_at', nowIso())
@@ -178,7 +189,10 @@ export const projectDao = {
    * 刻意**不碰 updated_at**：调度推进不是内容修改，不该把项目顶到工作区列表最前面；
    * 否则每次定时运行都会让列表顺序跳动，用户会以为数据被改了。
    */
-  setSchedule(id: string, patch: { nextRunAt?: string | null; lastRunAt?: string | null }): void {
+  setSchedule(
+    id: string,
+    patch: { nextRunAt?: string | null; lastRunAt?: string | null; scheduleArmed?: boolean }
+  ): void {
     const sets: string[] = []
     const params: unknown[] = []
     if (patch.nextRunAt !== undefined) {
@@ -188,6 +202,10 @@ export const projectDao = {
     if (patch.lastRunAt !== undefined) {
       sets.push('last_run_at = ?')
       params.push(patch.lastRunAt)
+    }
+    if (patch.scheduleArmed !== undefined) {
+      sets.push('schedule_armed = ?')
+      params.push(patch.scheduleArmed ? 1 : 0)
     }
     if (!sets.length) return
     params.push(id)

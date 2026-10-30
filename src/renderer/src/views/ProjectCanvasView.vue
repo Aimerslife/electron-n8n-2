@@ -529,7 +529,7 @@ provide(nodeRunKey, runFromNode)
               @click="createForm.type = key as WorkflowType"
             >
               <UiIcon :name="meta.icon" class="text-[var(--icon-lg)]" />
-              <span class="text-[11px] font-700">{{ meta.label }}</span>
+              <span class="text-[11px] font-600">{{ meta.label }}</span>
               <span class="text-[11px] leading-[1.4] opacity-[0.65]">{{ meta.hint }}</span>
             </UiButton>
           </div>

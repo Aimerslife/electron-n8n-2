@@ -206,6 +206,9 @@ export const api = {
       invoke(CH.browser.setViewport, { sessionId, viewport }),
     htmlTree: (sessionId: string, maxBytes?: number) =>
       invoke(CH.browser.htmlTree, { sessionId, maxBytes }),
+    /** 应用内下载/更新 Chromium（M9）；进度订阅 ev.browserDownload */
+    download: (action: 'start' | 'cancel') => invoke(CH.browser.download, { action }),
+    downloadStatus: () => invoke(CH.browser.downloadStatus),
     highlight: (sessionId: string, selector: string | null, mode?: 'hover' | 'pick', scroll?: boolean) =>
       invoke(CH.browser.highlight, { sessionId, selector, mode, scroll }),
     selectorFor: (sessionId: string, selector: string) =>

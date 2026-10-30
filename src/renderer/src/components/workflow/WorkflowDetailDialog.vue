@@ -171,7 +171,7 @@ async function saveMeta(): Promise<void> {
     <div v-else-if="summary" class="flex max-h-[62vh] flex-col gap-[18px] overflow-y-auto pr-[2px]">
       <!-- 基本信息 + 标签编辑 -->
       <section class="flex flex-col gap-[10px]">
-        <h4 class="m-0 text-[12px] font-700 text-1">{{ t('workspace.detail.info') }}</h4>
+        <h4 class="m-0 text-[12px] font-600 text-1">{{ t('workspace.detail.info') }}</h4>
         <dl class="m-0 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-x-[16px] gap-y-[10px]">
           <div>
             <dt class="text-[11px] text-3">{{ t('workspace.detail.target') }}</dt>
@@ -224,27 +224,27 @@ async function saveMeta(): Promise<void> {
 
       <!-- 运行统计 -->
       <section class="flex flex-col gap-[10px]">
-        <h4 class="m-0 text-[12px] font-700 text-1">{{ t('workspace.detail.stats') }}</h4>
+        <h4 class="m-0 text-[12px] font-600 text-1">{{ t('workspace.detail.stats') }}</h4>
         <div class="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-[10px]">
           <div class="border border-hairline rounded-[var(--r-card)] bg-surface p-[10px]">
             <span class="block text-[11px] text-3">{{ t('workspace.detail.runCount') }}</span>
-            <span class="block text-[18px] font-700 tabular text-1">{{ stat?.runCount ?? 0 }}</span>
+            <span class="block text-[18px] font-600 tabular text-1">{{ stat?.runCount ?? 0 }}</span>
           </div>
           <div class="border border-hairline rounded-[var(--r-card)] bg-surface p-[10px]">
             <span class="block text-[11px] text-3">{{ t('workspace.detail.successRate') }}</span>
-            <span class="block text-[18px] font-700 tabular text-1">
+            <span class="block text-[18px] font-600 tabular text-1">
               {{ formatPercent(stat?.successRate ?? 0) }}
             </span>
           </div>
           <div class="border border-hairline rounded-[var(--r-card)] bg-surface p-[10px]">
             <span class="block text-[11px] text-3">{{ t('workspace.detail.avgDuration') }}</span>
-            <span class="block text-[18px] font-700 tabular text-1">
+            <span class="block text-[18px] font-600 tabular text-1">
               {{ formatDuration(stat?.avgDurationMs ?? 0) }}
             </span>
           </div>
           <div class="border border-hairline rounded-[var(--r-card)] bg-surface p-[10px]">
             <span class="block text-[11px] text-3">{{ t('workspace.detail.peakMemory') }}</span>
-            <span class="block text-[18px] font-700 tabular text-1">
+            <span class="block text-[18px] font-600 tabular text-1">
               {{ formatMemory(stat?.peakMemoryMb ?? 0) }}
             </span>
           </div>
@@ -254,13 +254,13 @@ async function saveMeta(): Promise<void> {
 
       <!-- 内存曲线 -->
       <section class="flex flex-col gap-[8px]">
-        <h4 class="m-0 text-[12px] font-700 text-1">{{ t('workspace.detail.memory') }}</h4>
+        <h4 class="m-0 text-[12px] font-600 text-1">{{ t('workspace.detail.memory') }}</h4>
         <RunMemoryChart :samples="samples" :peak="latest?.peakMemoryMb ?? null" />
       </section>
 
       <!-- 最近运行 -->
       <section class="flex flex-col gap-[8px]">
-        <h4 class="m-0 text-[12px] font-700 text-1">{{ t('workspace.detail.recentRuns') }}</h4>
+        <h4 class="m-0 text-[12px] font-600 text-1">{{ t('workspace.detail.recentRuns') }}</h4>
         <div v-if="runs.length" class="overflow-hidden border border-hairline rounded-[var(--r-card)]">
           <div
             v-for="record in runs"
@@ -286,7 +286,7 @@ async function saveMeta(): Promise<void> {
 
       <!-- 数据样例 -->
       <section class="flex flex-col gap-[8px]">
-        <h4 class="m-0 text-[12px] font-700 text-1">{{ t('workspace.detail.samples') }}</h4>
+        <h4 class="m-0 text-[12px] font-600 text-1">{{ t('workspace.detail.samples') }}</h4>
         <p class="m-0 text-[11px] leading-[1.5] text-3">{{ t('workspace.detail.samplesHint') }}</p>
         <div class="grid gap-[10px] grid-cols-[repeat(auto-fit,minmax(280px,1fr))]">
           <div class="flex min-w-0 flex-col gap-[6px]">

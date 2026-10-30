@@ -33,6 +33,7 @@ import CalendarClock from '@primeicons/vue/calendar-clock'
 import Camera from '@primeicons/vue/camera'
 import Check from '@primeicons/vue/check'
 import CheckCircle from '@primeicons/vue/check-circle'
+import Circle from '@primeicons/vue/circle'
 import CheckSquare from '@primeicons/vue/check-square'
 import ChevronDown from '@primeicons/vue/chevron-down'
 import ChevronLeft from '@primeicons/vue/chevron-left'
@@ -229,7 +230,8 @@ export const ICONS = {
   minus: Minus,
   times: Times,
   sun: Sun,
-  moon: Moon
+  moon: Moon,
+  circle: Circle
 } as const
 
 /** 可用的图标名。`UiIcon` 的 name 走这个联合类型，拼错即为编译期错误。 */

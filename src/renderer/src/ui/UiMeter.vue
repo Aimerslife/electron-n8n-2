@@ -1,10 +1,12 @@
 <script setup lang="ts">
 /**
  * 细进度条：资源占用 / 任务进度。
- * Aura 规范：轨道 4px、999px 圆角、填充用 Ink；只有进入 warning / danger 时才换成状态色。
- *
- * 宽度/高度/底色都是运行时数据，走内联样式；形状与过渡交给 UnoCSS。
+ * 内部使用 PrimeVue ProgressBar（动画 / aria 由官方组件承担），
+ * 外观按 Aura 规范通过 pt 收紧：轨道 4px、999px 圆角；
+ * 填充用 Ink，只有进入 warning / danger 时才换成状态色。
  */
+import { computed } from 'vue'
+import ProgressBar from 'primevue/progressbar'
 import type { Tone } from './types'
 
 const props = withDefaults(
@@ -40,16 +42,28 @@ const color = computed(() => {
       return 'var(--surface-inverse)'
   }
 })
+
+/** ProgressBar 默认 1.5rem 高、带内边距，这里用 pt 收成 4px 细条 */
+const pt = computed(() => ({
+  root: {
+    style: {
+      height: `${props.height}px`,
+      background: props.showTrack ? 'var(--surface-chip)' : 'transparent',
+      borderRadius: '999px',
+      overflow: 'hidden',
+      border: 'none'
+    }
+  },
+  value: {
+    style: {
+      background: color.value,
+      borderRadius: '999px',
+      transition: 'width var(--t-base) var(--ease)'
+    }
+  }
+}))
 </script>
 
 <template>
-  <div
-    class="w-full overflow-hidden rounded-full"
-    :style="{ height: `${height}px`, background: showTrack ? 'var(--surface-chip)' : 'transparent' }"
-  >
-    <div
-      class="h-full rounded-full transition-all duration-[var(--t-base)] ease-[var(--ease)]"
-      :style="{ width: `${pct}%`, background: color }"
-    />
-  </div>
+  <ProgressBar :value="pct" :show-value="false" :pt="pt" class="w-full" />
 </template>

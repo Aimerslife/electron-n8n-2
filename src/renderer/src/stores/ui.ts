@@ -1,30 +1,39 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import { useToast } from 'primevue/usetoast'
+import type { ToastMessageOptions } from 'primevue/toast'
 import type { Tone } from '@/ui/types'
 import { api, onEvent, ev } from '@/lib/api'
 
-export interface Toast {
-  id: string
-  message: string
-  tone: Tone
-  detail?: string
+/**
+ * ui.toast 的 tone → PrimeVue toast severity 映射。
+ * ToastService 已在 main.ts 注册，这里只做薄适配：
+ * 调用方 API（toast(message, tone, detail, ttl)）保持不变，零调用点改动。
+ */
+const TONE_SEVERITY: Record<Tone, ToastMessageOptions['severity']> = {
+  success: 'success',
+  running: 'info',
+  warning: 'warn',
+  danger: 'error',
+  neutral: 'secondary',
+  muted: 'secondary',
+  inverse: 'contrast'
 }
 
-let toastSeq = 0
-
 export const useUiStore = defineStore('ui', () => {
-  const toasts = ref<Toast[]>([])
+  // store 首次在 App.vue 的 setup 中初始化，此处处于组件上下文，可安全调用 useToast
+  const toastService = useToast()
+
   const maximized = ref(false)
   const focused = ref(true)
 
   function toast(message: string, tone: Tone = 'neutral', detail?: string, ttl = 3600): void {
-    const id = `t${++toastSeq}`
-    toasts.value = [...toasts.value, { id, message, tone, detail }]
-    window.setTimeout(() => dismiss(id), ttl)
-  }
-
-  function dismiss(id: string): void {
-    toasts.value = toasts.value.filter((t) => t.id !== id)
+    toastService.add({
+      severity: TONE_SEVERITY[tone] ?? 'secondary',
+      summary: message,
+      detail,
+      life: ttl
+    })
   }
 
   async function syncWindowState(): Promise<void> {
@@ -53,5 +62,5 @@ export const useUiStore = defineStore('ui', () => {
     }
   }
 
-  return { toasts, maximized, focused, toast, dismiss, syncWindowState, bindEvents }
+  return { maximized, focused, toast, syncWindowState, bindEvents }
 })

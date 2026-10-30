@@ -4,15 +4,10 @@
  *
  * 只呈现「元素身份」（tag / id / class / 文本）与折叠入口；
  * 动作（点击、输入、提取…）留在面板底部的动作条，避免块内堆按钮。
- *
- * 元素类型色通过内联的 --kind-color 变量传给左侧色条与标签：
- * 12 个类型各写一条 CSS 类在 UnoCSS 里没有意义（拼接类名还会扫不到），
- * 变量由 tokens.css 的 --dom-el-* 提供，一处 kind 映射即可。
  */
 import { Handle, Position, type NodeProps } from '@vue-flow/core'
-import { useI18n } from 'vue-i18n'
 import { DOM_IN_HANDLE, DOM_OUT_HANDLE, type DomNodeData } from '@/lib/dom-node-data'
-import UiIconButton from '@/ui/UiIconButton.vue'
+import UiIcon from '@/ui/UiIcon.vue'
 
 const props = defineProps<NodeProps<DomNodeData>>()
 
@@ -20,52 +15,30 @@ const classes = computed(() => props.data.el.classes.slice(0, 2).join('.'))
 
 /**
  * 元素类型 → 颜色标注。
- * 结构图动辄上百个块，只靠读标签分不清骨架与叶子；按「骨架 / 布局 / 列表 / 表格 / 标题 /
- * 文本 / 链接 / 按钮 / 表单 / 代码 / 媒体」给每类一个稳定识别色
- * （左侧色条 + 标签同色 tint，色值见 tokens.css 的 --dom-el-*），扫一眼就能分层。
+ * 结构图动辄上百个块，只靠读标签分不清骨架与叶子；按「容器 / 文本 / 交互 / 表单 / 媒体」
+ * 给每类一个稳定识别色（左侧色条 + 标签同色 tint），扫一眼就能分层。
  */
-type ElementKind =
-  | 'root'
-  | 'layout'
-  | 'list'
-  | 'table'
-  | 'heading'
-  | 'text'
-  | 'link'
-  | 'control'
-  | 'form'
-  | 'code'
-  | 'media'
-  | 'other'
+type ElementKind = 'container' | 'text' | 'control' | 'form' | 'media' | 'other'
 
 const KIND_TAGS: Record<Exclude<ElementKind, 'other'>, string[]> = {
-  root: ['html', 'head', 'body', 'meta', 'title', 'base', 'link'],
-  layout: [
-    'div', 'section', 'article', 'main', 'header', 'footer', 'nav', 'aside', 'figure',
-    'figcaption', 'details', 'summary', 'dialog', 'template', 'slot'
+  container: [
+    'html', 'body', 'div', 'section', 'article', 'main', 'header', 'footer', 'nav', 'aside',
+    'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'figure', 'figcaption',
+    'dl', 'dt', 'dd', 'details', 'summary', 'template', 'slot'
   ],
-  list: ['ul', 'ol', 'li', 'dl', 'dt', 'dd', 'menu'],
-  table: ['table', 'caption', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'colgroup', 'col'],
-  heading: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'],
   text: [
-    'p', 'span', 'strong', 'em', 'b', 'i', 'small', 'mark', 'abbr', 'cite', 'time',
-    'blockquote', 'q', 'br', 'hr', 'sup', 'sub', 's', 'u', 'ins', 'del'
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'strong', 'em', 'b', 'i', 'small', 'code',
+    'pre', 'blockquote', 'time', 'br', 'hr', 'mark', 'abbr', 'cite', 'sup', 'sub'
   ],
-  link: ['a', 'area'],
-  control: ['button'],
+  control: ['button', 'a'],
   form: [
     'form', 'input', 'select', 'textarea', 'option', 'optgroup', 'label', 'datalist',
     'fieldset', 'legend', 'output', 'progress', 'meter'
   ],
-  code: ['pre', 'code', 'kbd', 'samp', 'var', 'script', 'style', 'noscript', 'math'],
-  media: [
-    'img', 'picture', 'source', 'video', 'audio', 'track', 'iframe', 'embed', 'object',
-    'svg', 'path', 'g', 'circle', 'rect', 'line', 'polygon', 'polyline', 'ellipse', 'use',
-    'defs', 'canvas', 'map'
-  ]
+  media: ['img', 'svg', 'video', 'audio', 'canvas', 'iframe', 'picture', 'source', 'path', 'g']
 }
 
-const KIND_ORDER = Object.keys(KIND_TAGS) as Array<Exclude<ElementKind, 'other'>>
+const KIND_ORDER: Array<Exclude<ElementKind, 'other'>> = ['media', 'form', 'control', 'text', 'container']
 
 function kindOf(tag: string): ElementKind {
   const name = tag.toLowerCase()
@@ -73,58 +46,196 @@ function kindOf(tag: string): ElementKind {
 }
 
 const kind = computed(() => kindOf(props.data.el.tag))
-/** 类型色变量：tokens.css 的 --dom-el-* 与 kind 一一对应 */
-const kindColor = computed(() => `var(--dom-el-${kind.value})`)
-const { t } = useI18n()
 </script>
 
 <template>
   <div
-    class="box-border flex h-[56px] w-[184px] cursor-pointer flex-col gap-[3px] border border-hairline border-l-[3px] rounded-[var(--r-card)] bg-surface px-[8px] py-[5px] font-[var(--font-mono)] text-[11px] shadow-[var(--shadow-1)] hover:border-[var(--border-strong)] [border-left-color:var(--kind-color,var(--border-default))]"
-    :class="[data.dimmed && 'opacity-[0.35]', data.selected && 'outline-2 outline-[var(--ring-contrast)] [outline-offset:-2px]', data.flashing && 'dom-flash !border-[var(--fill-neutral)]']"
-    :style="{ '--kind-color': kindColor }"
+    class="dom-node"
+    :class="{
+      'is-selected': data.selected,
+      'is-dim': data.dimmed,
+      'is-flash': data.flashing
+    }"
   >
-    <Handle
-      :id="DOM_IN_HANDLE"
-      type="target"
-      :position="Position.Top"
-      class="!h-[5px] !w-[5px] !border-0 !bg-[var(--border-strong)] opacity-70"
-    />
-    <Handle
-      :id="DOM_OUT_HANDLE"
-      type="source"
-      :position="Position.Bottom"
-      class="!h-[5px] !w-[5px] !border-0 !bg-[var(--border-strong)] opacity-70"
-    />
+    <Handle :id="DOM_IN_HANDLE" type="target" :position="Position.Top" class="dot" />
+    <Handle :id="DOM_OUT_HANDLE" type="source" :position="Position.Bottom" class="dot" />
 
-    <header class="flex min-w-0 flex-none items-center gap-[4px]">
-      <UiIconButton
+    <header class="row">
+      <button
         v-if="data.hasChildren"
-        size="xs"
-        variant="ghost"
-        :icon="data.expanded ? 'chevron-down' : 'chevron-right'"
-        :icon-size="10"
-        class="!rounded-[2px]"
-        :title="data.expanded ? t('editor.dom.collapseChildren') : t('editor.dom.expandChildren')"
+        class="expander"
+        type="button"
+        :title="data.expanded ? '折叠子元素' : '展开子元素'"
         @click.stop="data.onToggle(data.el.treePath)"
-      />
-      <span v-else class="invisible inline-flex h-[13px] w-[13px] flex-none" />
+      >
+        <UiIcon :name="data.expanded ? 'chevron-down' : 'chevron-right'" />
+      </button>
+      <span v-else class="expander placeholder" />
 
-      <span
-        class="flex-none rounded-[3px] px-[4px] font-600 [background:color-mix(in_srgb,var(--kind-color,var(--text-primary))_14%,transparent)] [color:var(--kind-color,var(--text-primary))]"
-        :title="t(`editor.dom.kinds.${kind}`)"
-      >&lt;{{ data.el.tag }}&gt;</span>
-      <span v-if="data.el.id" class="max-w-[84px] flex-none overflow-hidden text-ellipsis whitespace-nowrap text-2">#{{ data.el.id }}</span>
-      <span class="flex-1" />
-      <span
-        v-if="!data.expanded && data.hiddenChildren"
-        class="flex-none rounded-[3px] bg-subtle px-[3px] text-[10px] text-3"
-      >+{{ data.hiddenChildren }}</span>
+      <span class="tag">&lt;{{ data.el.tag }}&gt;</span>
+      <span v-if="data.el.id" class="id">#{{ data.el.id }}</span>
+      <span class="spacer" />
+      <span v-if="!data.expanded && data.hiddenChildren" class="more mono">
+        +{{ data.hiddenChildren }}
+      </span>
     </header>
 
-    <div class="flex min-w-0 items-center gap-[5px] overflow-hidden whitespace-nowrap">
-      <span v-if="classes" class="max-w-[100px] flex-none overflow-hidden text-ellipsis text-[10px] text-3">.{{ classes }}</span>
-      <span v-if="data.el.text" class="min-w-0 flex-1 overflow-hidden text-ellipsis font-[var(--font-sans)] text-[10.5px] text-2">{{ data.el.text }}</span>
+    <div class="body">
+      <span v-if="classes" class="classes mono">.{{ classes }}</span>
+      <span v-if="data.el.text" class="text">{{ data.el.text }}</span>
     </div>
   </div>
 </template>
+
+<style scoped>
+.dom-node {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  box-sizing: border-box;
+  width: 184px;
+  height: 56px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-card);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-1);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dom-node:hover {
+  border-color: var(--border-strong);
+}
+
+.dom-node.is-dim {
+  opacity: 0.35;
+}
+
+.dom-node.is-selected {
+  outline: 2px solid var(--ring-contrast);
+  outline-offset: -2px;
+}
+
+/* 定位闪烁：只染外环，不覆盖选中描边，也不动节点底色 */
+.dom-node.is-flash {
+  border-color: var(--fill-neutral);
+  animation: dom-flash 1.1s ease-out 2;
+}
+
+@keyframes dom-flash {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--fill-neutral) 45%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--fill-neutral) 0%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dom-node.is-flash {
+    animation: none;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--fill-neutral) 26%, transparent);
+  }
+}
+
+/* 连线锚点：竖向树里固定在上下边中点，不可拖拽接线，只作为边的落点 */
+.dot {
+  width: 5px;
+  height: 5px;
+  border: none;
+  background: var(--border-strong);
+  opacity: 0.7;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  min-width: 0;
+}
+
+.expander {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.expander:hover {
+  background: var(--surface-chip);
+  color: var(--text-primary);
+}
+
+.expander.placeholder {
+  visibility: hidden;
+}
+
+.tag {
+  flex: none;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.id {
+  flex: none;
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.more {
+  flex: none;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--surface-chip);
+  color: var(--text-tertiary);
+  font-size: 10px;
+}
+
+.body {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.classes {
+  flex: none;
+  max-width: 100px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-tertiary);
+  font-size: 10px;
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+}
+</style>

@@ -46,6 +46,12 @@ export interface RunGraphOptions {
   /** 当前生效的环境变量（`{{env.KEY}}`） */
   env?: Record<string, string>
   concurrency?: number
+  /**
+   * 项目级失败策略（M6 6.2）：
+   *  - continue-independent（默认）：失败节点的下游跳过，无依赖分支继续执行——v1.0 固有行为
+   *  - fail-fast：失败即停，立即取消调度循环，尚未开始的节点保持 skipped，运行记为 failed
+   */
+  failurePolicy?: 'continue-independent' | 'fail-fast'
   initialInput?: unknown
   /**
    * `initialInput` 被收窄时的兜底来源（上游完整输出）。
@@ -127,6 +133,58 @@ export class PauseGate {
   }
 }
 
+/**
+ * 浏览器节点串行锁（并发执行的前提，见 6.2「无依赖节点可并行」）：
+ * 同一次运行共享同一个页面会话（挂在 runVars 上），两个 browser.* 节点并行
+ * 会同时操作同一个页面——一个在点击、一个在填表，结果不可预测。
+ * 锁以 runVars 为键存 WeakMap：循环体子图（sharedVars 复用）天然共享同一把锁，
+ * 编排节点的内层工作流各自新建 vars，各开各的浏览器，天然互不影响。
+ */
+interface BrowserMutex {
+  tail: Promise<void>
+}
+const browserMutexes = new WeakMap<object, BrowserMutex>()
+
+function getBrowserMutex(runVars: Record<string, unknown>): BrowserMutex {
+  let mutex = browserMutexes.get(runVars)
+  if (!mutex) {
+    mutex = { tail: Promise.resolve() }
+    browserMutexes.set(runVars, mutex)
+  }
+  return mutex
+}
+
+/** 排队执行浏览器节点：前一个失败也不阻塞后面的（尾 promise 永不 reject） */
+function queueBrowserTask<T>(mutex: BrowserMutex, task: () => Promise<T>): Promise<T> {
+  const result = mutex.tail.then(task, task)
+  mutex.tail = result.then(
+    () => undefined,
+    () => undefined
+  )
+  return result
+}
+
+/**
+ * 判断一条边是不是「循环体末端回接边」（循环体末节点 → 循环节点）：
+ * 该边的 source 能从循环节点的「循环体(each)」出口不经 loop 本身静态可达。
+ * 只看图结构，不依赖运行时状态 —— 调度器建图阶段就能把这类边从入度里摘掉。
+ */
+function isLoopBackEdge(loopId: string, edge: WorkflowEdge, edges: WorkflowEdge[]): boolean {
+  if (edge.target !== loopId || edge.source === loopId) return false
+  const queue = edges
+    .filter((e) => e.source === loopId && e.sourceHandle === 'each')
+    .map((e) => e.target)
+  const seen = new Set<string>([loopId])
+  while (queue.length) {
+    const id = queue.shift()!
+    if (id === edge.source) return true
+    if (seen.has(id)) continue
+    seen.add(id)
+    for (const next of edges) if (next.source === id) queue.push(next.target)
+  }
+  return false
+}
+
 function buildAdjacency(edges: WorkflowEdge[]): {
   outgoing: Map<string, WorkflowEdge[]>
   incoming: Map<string, WorkflowEdge[]>
@@ -175,7 +233,17 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
   nodes.forEach((node) => (nodeStatuses[node.id] = 'pending'))
 
   const pauseGate = options.pauseGate ?? new PauseGate()
-  const signal = options.signal ?? new AbortController().signal
+  /**
+   * 外部 signal（用户停止）与内部 abort（fail-fast 失败即停）分开：
+   * 两者语义不同——外部停止 → 运行记 stopped；失败即停 → 有 firstError，运行记 failed。
+   * 调度循环与执行器只看组合后的 signal；最终状态判定只看外部。
+   */
+  const externalSignal = options.signal ?? null
+  const internalAbort = new AbortController()
+  const signal = externalSignal
+    ? AbortSignal.any([externalSignal, internalAbort.signal])
+    : internalAbort.signal
+  const failurePolicy = options.failurePolicy ?? 'continue-independent'
   let firstError: RunError | null = null
   /** 运行级共享变量：跨节点复用（例如整条流程共用一个内嵌浏览器会话） */
   const runVars: Record<string, unknown> = options.sharedVars ?? {}
@@ -223,6 +291,20 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
   }
 
   const { incoming, indegree } = buildAdjacency(edges)
+
+  /**
+   * 循环体「末端回接边」（循环体末节点 → 循环节点）只是结构占位：
+   * 子图不含它（bodyEdges 只留体内边），它也不该给 loop 计入度、
+   * 更不该把子图输出回喂给 loop —— 否则 loop 永远等一个不会来的输入，
+   * Kahn 调度一个 ready 都凑不出来，整张图静默卡死、全部节点被兜底跳过。
+   * 语义与分支剪枝的「死边」一致：放行入度、不传数据（deadEdges）。
+   */
+  for (const edge of edges) {
+    const isLoopTarget = nodes.some((n) => n.id === edge.target && n.type === 'flow.loop')
+    if (!isLoopTarget || !isLoopBackEdge(edge.target, edge, edges)) continue
+    indegree.set(edge.target, Math.max(0, (indegree.get(edge.target) ?? 1) - 1))
+    deadEdges.add(edge)
+  }
 
   if (!nodes.length) {
     return {
@@ -449,7 +531,11 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         await pauseGate.wait()
         if (signal.aborted) break
 
-        const execution = executor.run(ctx, node)
+        // browser.* 节点串行化：并发批次里多个浏览器节点按到达顺序依次执行，
+        // 避免两个节点同时操作同一个共享页面会话（锁与循环体子图共享，见 getBrowserMutex）
+        const execution = node.type.startsWith('browser.')
+          ? queueBrowserTask(getBrowserMutex(runVars), () => executor.run(ctx, node))
+          : executor.run(ctx, node)
         let result =
           timeoutMs && Number(timeoutMs) > 0
             ? await raceWithTimeout(execution, Number(timeoutMs))
@@ -601,6 +687,12 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
     for (const nodeId of batch) {
       const failed = nodeStatuses[nodeId] === 'failed'
       if (failed) {
+        /**
+         * fail-fast（M6「失败即停」）：首个失败触发内部 abort，调度循环在下一轮顶部
+         * 退出，尚未开始的节点由收尾兜底统一标 skipped。同一批已完成的节点状态保留
+         * （成功的成功、失败的失败，如实呈现），运行整体记为 failed。
+         */
+        if (failurePolicy === 'fail-fast') internalAbort.abort()
         // 失败节点：下游全部标记 skipped（红框 + 感叹号语义在渲染层呈现）
         for (const descendant of collectDescendants(edges, [nodeId])) {
           if (nodeStatuses[descendant] === 'pending' && !skipped.has(descendant)) {
@@ -699,6 +791,23 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
   }
 
   /**
+   * 兜底收口：fail-fast / 外部停止 / 图中存在不可达环时，调度循环退出后
+   * 会留下仍处于 pending 的节点。节点状态机不允许残留中间态，
+   * 统一落为 skipped（外部停止的 running 节点已在前面的中止语义里处理过）。
+   */
+  for (const node of nodes) {
+    if (nodeStatuses[node.id] !== 'pending') continue
+    nodeStatuses[node.id] = 'skipped'
+    emit({
+      type: 'node:failed',
+      nodeKey: node.id,
+      nodeName: node.name,
+      status: 'skipped',
+      message: externalSignal?.aborted ? '运行已中止，该步骤未完成' : '未被执行，节点被跳过'
+    })
+  }
+
+  /**
    * 无论成功/失败/中止，都必须回收本次运行创建的浏览器会话；
    * 循环体子图例外：会话属于外层运行，提前释放会让下一轮迭代重新开浏览器。
    * 测试运行再例外一次：把会话转交给编辑器，画面才能停在最后一个节点。
@@ -709,7 +818,11 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
     else await releaseRunBrowser(runVars)
   }
 
-  const status: RunGraphResult['status'] = signal.aborted
+  /**
+   * 最终状态只看外部 signal：外部停止 → stopped；
+   * fail-fast 的内部 abort 保留 firstError → failed（如实呈现「有节点真失败了」）。
+   */
+  const status: RunGraphResult['status'] = externalSignal?.aborted
     ? 'stopped'
     : firstError
       ? 'failed'

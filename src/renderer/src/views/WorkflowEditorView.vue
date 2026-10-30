@@ -80,7 +80,7 @@ watch(() => props.id, load)
   </div>
 
   <!-- 找不到工作流时必须给出明确出口，否则用户只会看到一个空白页 -->
-  <div v-else class="flex flex-1 items-center justify-center bg-[var(--surface-sunken)]">
+  <div v-else class="flex flex-1 items-center justify-center">
     <UiEmpty icon="question-circle" title="找不到这个工作流" description="它可能已被删除，或链接里的 ID 不正确。">
       <UiButton variant="primary" icon="grid-2" @click="router.push('/workspace')">
         返回空间面板

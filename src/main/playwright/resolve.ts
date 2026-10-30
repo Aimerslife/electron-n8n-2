@@ -29,13 +29,35 @@ export interface BrowserExecutable {
   isFallback: boolean
 }
 
-/** 各平台下 Chromium 可执行文件在 revision 目录内的相对路径 */
-function relativeBinaryPath(): string {
-  if (process.platform === 'win32') return join('chrome-win', 'chrome.exe')
-  if (process.platform === 'darwin') {
-    return join('chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium')
+/**
+ * 各平台下 Chromium 可执行文件在 revision 目录内的候选相对路径。
+ * playwright 1.53+ 的 Chromium 换成了 Chrome for Testing 构建（chrome-win64 等布局），
+ * 旧版内核（chrome-win 等）依然认 —— 新布局优先，旧布局回退，两代内核都能被找到。
+ */
+function relativeBinaryPaths(): string[] {
+  if (process.platform === 'win32') {
+    return [join('chrome-win64', 'chrome.exe'), join('chrome-win', 'chrome.exe')]
   }
-  return join('chrome-linux', 'chrome')
+  if (process.platform === 'darwin') {
+    return [
+      join(
+        'chrome-mac-arm64',
+        'Google Chrome for Testing.app',
+        'Contents',
+        'MacOS',
+        'Google Chrome for Testing'
+      ),
+      join(
+        'chrome-mac-x64',
+        'Google Chrome for Testing.app',
+        'Contents',
+        'MacOS',
+        'Google Chrome for Testing'
+      ),
+      join('chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium')
+    ]
+  }
+  return [join('chrome-linux64', 'chrome'), join('chrome-linux', 'chrome')]
 }
 
 /**
@@ -44,7 +66,7 @@ function relativeBinaryPath(): string {
  * 不硬编码 revision，因为升级 playwright-core 后它会变。
  */
 export function findChromiumIn(browserDir: string): string | null {
-  const relative = relativeBinaryPath()
+  const relatives = relativeBinaryPaths()
   try {
     const revisions = readdirSync(browserDir, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && entry.name.startsWith('chromium-'))
@@ -53,8 +75,10 @@ export function findChromiumIn(browserDir: string): string | null {
       .sort((left, right) => right.revision - left.revision)
 
     for (const entry of revisions) {
-      const candidate = join(browserDir, entry.name, relative)
-      if (existsSync(candidate)) return candidate
+      for (const relative of relatives) {
+        const candidate = join(browserDir, entry.name, relative)
+        if (existsSync(candidate)) return candidate
+      }
     }
   } catch {
     // 目录不存在或不可读：视为未在此目录安装

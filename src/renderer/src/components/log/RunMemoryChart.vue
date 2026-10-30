@@ -57,7 +57,7 @@ const shape = computed(() => {
 
     <template v-if="shape">
       <svg
-        class="mt-[6px] h-[72px] w-full border rounded-[8px] bg-[var(--surface-sunken)] [border-color:var(--border-subtle)]"
+        class="mt-[6px] h-[72px] w-full border rounded-[var(--r-field)] bg-[var(--surface-sunken)] [border-color:var(--border-subtle)]"
         :viewBox="`0 0 ${CHART_W} ${CHART_H}`"
         preserveAspectRatio="none"
         role="img"

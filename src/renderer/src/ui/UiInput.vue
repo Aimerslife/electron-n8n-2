@@ -1,15 +1,19 @@
 <script setup lang="ts">
 /**
- * 输入框。Aura 规范：白底 + 1px hairline + 8px 圆角 + 32px 高，padding 0 10px。
+ * 输入框（内部使用 PrimeVue InputText / Textarea）。
+ * Aura 规范：白底 + 1px hairline + 8px 圆角 + 32px 高，padding 0 10px。
  *  - 悬停：描边转 #cbd5e1
  *  - 聚焦：描边转 #94a3b8 **并且**叠一层 3px 柔和外环（不是反色内嵌环）
  *  - 占位符 #94a3b8；值文本走 --fs-control（12px）
- * 前缀 / 后缀图标与清除按钮都是「容器内的兄弟节点」，输入本体的边框交给容器统一表达。
+ * 前缀 / 后缀图标与清除按钮都是「容器内的兄弟节点」，输入本体的边框交给容器统一表达；
+ * 官方件自带的 chrome（边框/底色/阴影）用 pt 剥掉，只保留其表单语义（disabled/readonly）。
  *
  * 高度用 computed 选一个类，而不是把 h-* 全堆在 :class 里：
  * 多行/撑满/单行三种高度互相排斥，堆叠只能靠 CSS 顺序碰运气。
  */
 import { computed } from 'vue'
+import InputText from 'primevue/inputtext'
+import Textarea from 'primevue/textarea'
 import UiIcon from './UiIcon.vue'
 import UiIconButton from './UiIconButton.vue'
 import type { IconName } from './icons'
@@ -66,6 +70,22 @@ const controlClass = computed(() => [
   props.multiline && (props.fill ? 'h-full' : 'h-auto'),
   props.mono && 'font-[var(--font-mono)] text-[var(--fs-control-sm)]'
 ])
+
+/** 剥掉官方件自带的 chrome：边框/底色/阴影/内边距由容器统一表达 */
+const chromePt = {
+  root: {
+    style: {
+      background: 'transparent',
+      border: 'none',
+      boxShadow: 'none',
+      outline: 'none',
+      padding: '0',
+      width: '100%',
+      height: '100%',
+      color: 'inherit'
+    }
+  }
+}
 </script>
 
 <template>
@@ -80,7 +100,7 @@ const controlClass = computed(() => [
     ]"
   >
     <UiIcon v-if="prefixIcon" :name="prefixIcon" class="flex-none text-[var(--icon-sm)] text-3" />
-    <textarea
+    <Textarea
       v-if="multiline"
       v-model="model"
       :class="controlClass"
@@ -88,10 +108,11 @@ const controlClass = computed(() => [
       :placeholder="placeholder"
       :disabled="disabled"
       :readonly="readonly"
+      :pt="chromePt"
       @blur="emit('blur')"
       @focus="emit('focus')"
     />
-    <input
+    <InputText
       v-else
       v-model="model"
       :class="controlClass"
@@ -99,6 +120,7 @@ const controlClass = computed(() => [
       :placeholder="placeholder"
       :disabled="disabled"
       :readonly="readonly"
+      :pt="chromePt"
       spellcheck="false"
       @keydown="onKeydown"
       @blur="emit('blur')"

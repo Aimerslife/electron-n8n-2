@@ -102,10 +102,17 @@ export function previewSchedule(expr: string, tz: string | null, count: number):
   return { valid: true, error: null, times }
 }
 
-/** 项目是否具备被调度的条件：cron 触发 + 已发布 + 表达式有效 */
+/**
+ * 项目是否具备被调度的条件：cron 触发 + 已发布 + 表达式有效 + 已点亮。
+ * 「已点亮」= 用户在面板上点击过一次正式运行 —— 纯待命的已发布项目
+ * 即使配置了 cron 也不会被调度器触发，避免「没运行过就开始自动执行」。
+ */
 function isSchedulable(project: Project): boolean {
   return (
-    project.triggerType === 'cron' && project.status === 'published' && !!project.cronExpr?.trim()
+    project.triggerType === 'cron' &&
+    project.status === 'published' &&
+    project.scheduleArmed === true &&
+    !!project.cronExpr?.trim()
   )
 }
 

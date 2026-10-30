@@ -20,26 +20,26 @@ import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import { useLogStore } from '@/stores/log'
-import { api } from '@/lib/api'
+import { api, ev, onEvent } from '@/lib/api'
 import { setThemeMode, themeMode } from '@/design/theme'
 import { formatMemory } from '@/lib/format'
-import type { UpdateCheckResult, WorkspaceStats } from '@shared/types'
+import type { BrowserDownloadStatus, UpdateCheckResult, WorkspaceStats } from '@shared/types'
 
-const { t } = useI18n()
 const settings = useSettingsStore()
 const ui = useUiStore()
 const log = useLogStore()
+const { t } = useI18n()
 
 type Category = 'appearance' | 'storage' | 'resource' | 'playwright' | 'logs' | 'about'
 
-const CATEGORIES = computed<Array<{ key: Category; label: string; icon: IconName }>>(() => [
-  { key: 'appearance', label: t('settings.categories.appearance'), icon: 'palette' },
-  { key: 'storage', label: t('settings.categories.storage'), icon: 'objects-column' },
-  { key: 'resource', label: t('settings.categories.resource'), icon: 'gauge' },
-  { key: 'playwright', label: 'Playwright', icon: 'lock' },
-  { key: 'logs', label: t('settings.categories.logs'), icon: 'align-left' },
-  { key: 'about', label: t('settings.categories.about'), icon: 'info' }
-])
+const CATEGORIES: Array<{ key: Category; icon: IconName }> = [
+  { key: 'appearance', icon: 'palette' },
+  { key: 'storage', icon: 'objects-column' },
+  { key: 'resource', icon: 'gauge' },
+  { key: 'playwright', icon: 'lock' },
+  { key: 'logs', icon: 'align-left' },
+  { key: 'about', icon: 'info' }
+]
 
 const active = ref<Category>('appearance')
 const resetOpen = ref(false)
@@ -63,8 +63,7 @@ const memoryLimitOptions = computed(() => [
 const themeItems = computed(() => [
   { value: 'light', label: t('settings.appearance.light'), icon: 'sun' as IconName },
   { value: 'dark', label: t('settings.appearance.dark'), icon: 'moon' as IconName },
-  { value: 'system', label: t('settings.appearance.system'), icon: 'desktop' as IconName },
-  { value: 'chipGray', label: 'Chip Gray', icon: 'palette' as IconName }
+  { value: 'chipGray', label: t('settings.appearance.chipGray'), icon: 'palette' as IconName }
 ])
 
 /**
@@ -77,7 +76,11 @@ const localeItems = [
 ]
 
 onMounted(async () => {
-  if (!settings.ready) await settings.load()
+  if (!settings.ready || settings.error) await settings.load()
+  if (!settings.ready && settings.error) {
+    // 首次失败可能是启动竞态，自动补一次
+    await settings.load()
+  }
   stats.value = await api.app.stats().catch(() => null)
 })
 
@@ -121,6 +124,56 @@ async function importConfig(): Promise<void> {
   ui.toast(t('settings.toast.imported'), 'success')
 }
 
+/* ---------------- 检查更新（M9）：handler 断链收口后的 UI 入口 ---------------- */
+const updateChecking = ref(false)
+const updateResult = ref<UpdateCheckResult | null>(null)
+
+async function checkForUpdate(): Promise<void> {
+  updateChecking.value = true
+  try {
+    // 主进程把网络/格式错误都折叠进 result.error，这里无需 try/catch
+    updateResult.value = await api.app.checkUpdate()
+  } finally {
+    updateChecking.value = false
+  }
+}
+
+function openReleasePage(): void {
+  const url = updateResult.value?.url
+  if (url) void api.app.openExternal(url)
+}
+
+/** 结果徽标：未配置=灰、出错=红、有新版=橙、已最新=绿 */
+const updateBadge = computed<{ tone: 'muted' | 'danger' | 'warning' | 'success'; text: string } | null>(
+  () => {
+    const r = updateResult.value
+    if (!r) return null
+    if (!r.configured) return { tone: 'muted', text: t('settings.about.badgeNotConfigured') }
+    if (r.error) return { tone: 'danger', text: t('settings.about.badgeCheckFailed', { error: r.error }) }
+    if (r.hasUpdate)
+      return { tone: 'warning', text: t('settings.about.badgeHasUpdate', { latest: r.latest, current: r.current }) }
+    return { tone: 'success', text: t('settings.about.badgeUpToDate', { current: r.current }) }
+  }
+)
+
+const nodeConcurrencyOptions = computed(() => [
+  { value: '1', label: t('settings.resource.serial') },
+  { value: '2', label: t('settings.resource.parallelN', { n: 2 }) },
+  { value: '3', label: t('settings.resource.parallelN', { n: 3 }) },
+  { value: '4', label: t('settings.resource.parallelN', { n: 4 }) },
+  { value: '6', label: t('settings.resource.parallelN', { n: 6 }) },
+  { value: '8', label: t('settings.resource.parallelN', { n: 8 }) }
+])
+
+const downloadSizeOptions = computed(() => [
+  { value: '0', label: t('settings.resource.unlimited') },
+  { value: '64', label: '64 MB' },
+  { value: '256', label: '256 MB' },
+  { value: '512', label: `512 MB${t('settings.resource.defaultSuffix')}` },
+  { value: '1024', label: '1 GB' },
+  { value: '2048', label: '2 GB' }
+])
+
 async function confirmReset(): Promise<void> {
   await settings.reset()
   setThemeMode(settings.settings?.theme ?? 'dark')
@@ -140,22 +193,6 @@ async function runPrune(): Promise<void> {
 
 const info = computed(() => settings.appInfo)
 
-/* ---------------- 检查更新（M9 版本信息） ---------------- */
-
-const checkingUpdate = ref(false)
-const updateResult = ref<UpdateCheckResult | null>(null)
-
-async function checkUpdate(): Promise<void> {
-  checkingUpdate.value = true
-  try {
-    updateResult.value = await api.app.checkUpdate()
-  } catch (error) {
-    ui.toast(t('settings.about.checkError'), 'danger', error instanceof Error ? error.message : String(error))
-  } finally {
-    checkingUpdate.value = false
-  }
-}
-
 /** 内核来源着色：自定义/自带 = 正常；系统回退 = 需要提醒；解析不到 = 阻断 */
 const browserTone = computed(() => {
   switch (info.value?.browserSource) {
@@ -168,6 +205,41 @@ const browserTone = computed(() => {
       return 'danger' as const
   }
 })
+
+/**
+ * 应用内下载/更新内核（M9 / 文档 7.1）：状态由主进程经 browser:download:event 推送，
+ * 这里负责首次查询、订阅与按钮动作。下载完成后自动刷新 info，内核来源徽标跟着变。
+ */
+const dl = ref<BrowserDownloadStatus | null>(null)
+let stopDlWatch: (() => void) | null = null
+
+onMounted(async () => {
+  dl.value = await api.browser.downloadStatus().catch(() => null)
+  stopDlWatch = onEvent(ev.browserDownload, (next) => {
+    dl.value = dl.value ? { ...dl.value, ...next } : (next as BrowserDownloadStatus)
+    if (next.phase === 'done') void settings.refreshInfo()
+  })
+})
+onUnmounted(() => stopDlWatch?.())
+
+/** 已装内核就是期望版本：按钮降级为修复性重装，避免用户误以为每次都要下 160MB */
+const kernelUpToDate = computed(
+  () => !!dl.value?.installedRevision && dl.value.installedRevision === dl.value.expectedRevision
+)
+
+const downloadButtonLabel = computed(() => {
+  if (!dl.value?.installedRevision) return t('settings.playwright.downloadFresh')
+  if (kernelUpToDate.value) return t('settings.playwright.downloadRepair')
+  return t('settings.playwright.downloadUpdate', { revision: dl.value.expectedRevision ?? '—' })
+})
+
+async function startKernelDownload(): Promise<void> {
+  dl.value = await api.browser.download('start').catch(() => dl.value)
+}
+
+async function cancelKernelDownload(): Promise<void> {
+  dl.value = await api.browser.download('cancel').catch(() => dl.value)
+}
 </script>
 
 <template>
@@ -183,7 +255,20 @@ const browserTone = computed(() => {
       </template>
     </ContextBar>
 
-    <div v-if="settings.settings" class="flex flex-1 min-h-0">
+    <!-- 设置加载失败：给错误与重试入口，而不是整页空白 -->
+    <div v-if="!settings.settings && settings.error" class="flex flex-1 flex-col items-center justify-center gap-[12px]">
+      <span class="text-[13px] text-2">{{ t('settings.loadFailed', { error: settings.error }) }}</span>
+      <UiButton variant="secondary" size="sm" icon="refresh" :loading="settings.loading"
+        @click="settings.load()">
+        {{ t('settings.retry') }}
+      </UiButton>
+    </div>
+
+    <div v-else-if="!settings.settings" class="flex flex-1 items-center justify-center">
+      <span class="text-[12px] text-3">{{ t('settings.loading') }}</span>
+    </div>
+
+    <div v-else class="flex flex-1 min-h-0">
       <nav class="flex w-[190px] flex-none flex-col gap-[2px] border-r border-hairline surface-panel px-[8px] py-[12px]">
         <UiButton
           v-for="item in CATEGORIES"
@@ -194,11 +279,11 @@ const browserTone = computed(() => {
           @click="active = item.key"
         >
           <UiIcon :name="item.icon" />
-          {{ item.label }}
+          {{ t(`settings.categories.${item.key}`) }}
         </UiButton>
       </nav>
 
-      <div class="flex-1 min-w-0 bg-[var(--surface-sunken)] px-[24px] pb-[40px] pt-[20px] scroll-area">
+      <div class="flex-1 min-w-0 px-[24px] pb-[40px] pt-[20px] scroll-area">
         <!-- 外观 -->
         <section v-if="active === 'appearance'" class="flex max-w-[640px] flex-col gap-[18px]">
           <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.appearance.title') }}</h2>
@@ -209,7 +294,7 @@ const browserTone = computed(() => {
               @update:model-value="patch('locale', $event)"
             />
           </UiField>
-          <UiField :label="t('settings.appearance.mode')" :hint="t('settings.appearance.modeHint')">
+          <UiField :label="t('settings.appearance.themeLabel')" :hint="t('settings.appearance.themeHint')">
             <UiSegmented
               :model-value="themeMode"
               :items="themeItems"
@@ -286,6 +371,17 @@ const browserTone = computed(() => {
             />
           </UiField>
           <UiField
+            :label="t('settings.resource.concurrency')"
+            :hint="t('settings.resource.concurrencyHint')"
+          >
+            <UiSelect
+              block
+              :model-value="String(settings.settings.maxNodeConcurrency)"
+              :options="nodeConcurrencyOptions"
+              @update:model-value="patch('maxNodeConcurrency', Number($event))"
+            />
+          </UiField>
+          <UiField
             :label="t('settings.resource.memoryLimit')"
             :hint="t('settings.resource.memoryLimitHint')"
           >
@@ -304,11 +400,22 @@ const browserTone = computed(() => {
               @update:model-value="patch('memoryPolicy', $event)"
             />
           </UiField>
+          <UiField
+            :label="t('settings.resource.downloadSize')"
+            :hint="t('settings.resource.downloadSizeHint')"
+          >
+            <UiSelect
+              block
+              :model-value="String(settings.settings.maxDownloadSizeMb)"
+              :options="downloadSizeOptions"
+              @update:model-value="patch('maxDownloadSizeMb', Number($event))"
+            />
+          </UiField>
         </section>
 
         <!-- Playwright -->
         <section v-if="active === 'playwright'" class="flex max-w-[640px] flex-col gap-[18px]">
-          <h2 class="mb-[2px] text-[16px] font-600">Playwright</h2>
+          <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.playwright.title') }}</h2>
           <div class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[14px] py-[12px]">
             <div class="flex min-w-0 flex-col gap-[3px]">
               <span class="text-[12px] font-500 text-1">{{ t('settings.playwright.headless') }}</span>
@@ -338,19 +445,66 @@ const browserTone = computed(() => {
               <UiMono :text="info?.browserPath ?? t('settings.playwright.unresolved')" copyable />
             </div>
             <div class="flex min-w-0 items-center justify-between gap-[12px]">
-              <span class="text-[11px] text-2">playwright-core</span>
+              <span class="text-[11px] text-2">{{ t('settings.playwright.coreVersion') }}</span>
               <UiBadge tone="muted" size="sm">{{ info?.playwrightVersion ?? '—' }}</UiBadge>
             </div>
             <div class="flex min-w-0 items-center justify-between gap-[12px]">
-              <span class="text-[11px] text-2">{{ t('settings.playwright.bundledChromium') }}</span>
+              <span class="text-[11px] text-2">{{ t('settings.playwright.bundledChromiumFull') }}</span>
               <UiBadge :tone="info?.chromiumInstalled ? 'success' : 'muted'" size="sm">
-                {{
-                  info?.chromiumInstalled
-                    ? t('settings.playwright.revision', { revision: info?.chromiumRevision })
-                    : t('settings.playwright.notInstalled')
-                }}
+                {{ info?.chromiumInstalled ? t('settings.playwright.revision', { revision: info?.chromiumRevision }) : t('settings.playwright.notInstalled') }}
               </UiBadge>
             </div>
+            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+              <span class="text-[11px] text-2">{{ t('settings.playwright.dirKernel') }}</span>
+              <UiBadge :tone="dl?.installedRevision ? 'success' : 'muted'" size="sm">
+                {{ dl?.installedRevision ? t('settings.playwright.revision', { revision: dl.installedRevision }) : t('settings.playwright.notInstalled') }}
+              </UiBadge>
+            </div>
+
+            <!-- 下载 / 更新（M9）：官方源下载到浏览器目录，完成后新会话立即使用 -->
+            <div class="mt-[2px] flex flex-col gap-[8px] border-t border-hairline pt-[10px]">
+              <div class="flex min-w-0 items-center justify-between gap-[12px]">
+                <div class="flex min-w-0 flex-col gap-[2px]">
+                  <span class="text-[12px] font-500 text-1">{{ t('settings.playwright.downloadTitle') }}</span>
+                  <span class="text-[11px] text-3">
+                    {{ t('settings.playwright.downloadHint', { revision: dl?.expectedRevision ?? '—' }) }}
+                  </span>
+                </div>
+                <UiButton
+                  v-if="dl?.phase !== 'downloading'"
+                  variant="secondary"
+                  size="sm"
+                  @click="startKernelDownload"
+                >
+                  {{ downloadButtonLabel }}
+                </UiButton>
+                <UiButton v-else variant="secondary" size="sm" @click="cancelKernelDownload">
+                  {{ t('settings.playwright.cancel') }}
+                </UiButton>
+              </div>
+
+              <div v-if="dl?.phase === 'downloading'" class="flex flex-col gap-[4px]">
+                <UiMeter :value="dl.percent" :max="100" tone="running" :height="5" />
+                <span class="text-[11px] tabular text-3">
+                  {{ dl.message }}{{ dl.percent > 0 ? `（${dl.percent}%）` : '' }}
+                </span>
+              </div>
+              <span
+                v-else-if="dl?.phase === 'failed'"
+                class="text-[11px] leading-[1.6] text-[var(--state-danger)]"
+              >
+                {{ t('settings.playwright.downloadFailedHint', { error: dl.error }) }}
+              </span>
+              <span
+                v-else-if="dl?.phase === 'done'"
+                class="text-[11px] text-[var(--state-success)]"
+              >
+                {{ t('settings.playwright.downloadDone') }}
+              </span>
+            </div>
+
+            <UiMono v-if="dl?.installDir" :text="dl.installDir" copyable />
+
             <p class="m-0 text-[11px] leading-[1.6] text-3">
               {{ t('settings.playwright.kernelNote') }}
             </p>
@@ -399,54 +553,41 @@ const browserTone = computed(() => {
               <dt>{{ t('settings.about.encryption') }}</dt>
               <dd>
                 <UiBadge :tone="info?.encryptionAvailable ? 'success' : 'warning'" size="sm">
-                  {{
-                    info?.encryptionAvailable
-                      ? t('settings.about.keychainAvailable')
-                      : t('settings.about.degraded')
-                  }}
+                  {{ info?.encryptionAvailable ? t('settings.about.keychainAvailable') : t('settings.about.degraded') }}
                 </UiBadge>
               </dd>
             </div>
           </div>
 
-          <!-- 检查更新：只做「取版本号 + 比较」，下载安装交给浏览器 -->
+          <!-- 检查更新（M9）：配置更新源 + 一键检查，结果就地展示 -->
           <div class="flex flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
             <div class="flex min-w-0 items-center justify-between gap-[12px]">
               <div class="flex min-w-0 flex-col gap-[2px]">
-                <span class="text-[12px] font-500 text-body">{{ t('settings.about.checkUpdate') }}</span>
+                <span class="text-[12px] font-500 text-1">{{ t('settings.about.checkUpdateTitle') }}</span>
                 <span class="text-[11px] text-3">{{ t('settings.about.checkUpdateHint') }}</span>
               </div>
-              <UiButton variant="secondary" size="sm" icon="refresh" :loading="checkingUpdate" @click="checkUpdate">
-                {{ t('settings.about.checkUpdateAction') }}
+              <UiButton size="sm" icon="refresh" :loading="updateChecking" @click="checkForUpdate">
+                {{ t('settings.about.checkNow') }}
               </UiButton>
             </div>
-            <UiInput
-              :model-value="settings.settings?.updateFeedUrl ?? ''"
-              block
-              mono
-              placeholder="https://example.com/flowpilot/latest.json"
-              @update:model-value="patch('updateFeedUrl', $event)"
-            />
-            <div v-if="updateResult" class="flex flex-col gap-[4px] text-[11px] leading-[1.6]">
-              <span v-if="!updateResult.configured" class="text-3">{{ t('settings.about.checkNotConfigured') }}</span>
-              <span v-else-if="updateResult.error" class="text-[var(--state-danger)]">
-                {{ t('settings.about.checkFailed', { error: updateResult.error }) }}
-              </span>
-              <span v-else-if="updateResult.hasUpdate" class="text-1">
-                {{ t('settings.about.checkAvailable', { latest: updateResult.latest, current: updateResult.current }) }}
-                <button
-                  v-if="updateResult.url"
-                  class="ml-[6px] cursor-pointer underline"
-                  type="button"
-                  @click="updateResult?.url && api.app.openExternal(updateResult.url)"
-                >
-                  {{ t('settings.about.openDownload') }}
-                </button>
-              </span>
-              <span v-else class="text-3">
-                {{ t('settings.about.checkLatest', { current: updateResult.current }) }}
-              </span>
-              <span v-if="updateResult.notes" class="text-3">{{ updateResult.notes }}</span>
+            <UiField :label="t('settings.about.feedUrl')">
+              <UiInput
+                :model-value="settings.settings.updateFeedUrl"
+                placeholder="https://example.com/flowpilot-update.json"
+                @update:model-value="patch('updateFeedUrl', $event)"
+              />
+            </UiField>
+            <div v-if="updateBadge" class="flex min-w-0 items-center justify-between gap-[12px]">
+              <UiBadge :tone="updateBadge.tone" size="sm">{{ updateBadge.text }}</UiBadge>
+              <UiButton
+                v-if="updateResult?.hasUpdate && updateResult.url"
+                variant="bare"
+                size="sm"
+                class="underline underline-offset-[3px]"
+                @click="openReleasePage"
+              >
+                {{ t('settings.about.openDownloadPage') }}
+              </UiButton>
             </div>
           </div>
 
@@ -468,13 +609,9 @@ const browserTone = computed(() => {
             />
             <p class="m-0 text-[11px] leading-[1.6] text-3">
               {{ t('settings.about.runTotal', { memory: formatMemory(stats?.totalMemoryMb ?? 0) }) }} ·
-              {{
-                t('settings.about.waterline', {
-                  limit: settings.settings.memoryLimitMb
-                    ? formatMemory(settings.settings.memoryLimitMb)
-                    : t('settings.about.unlimited')
-                })
-              }}
+              {{ settings.settings.memoryLimitMb
+                ? t('settings.about.waterline', { limit: formatMemory(settings.settings.memoryLimitMb) })
+                : t('settings.about.unlimited') }}
             </p>
           </div>
         </section>

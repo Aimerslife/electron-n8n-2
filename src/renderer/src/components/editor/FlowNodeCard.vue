@@ -134,8 +134,8 @@ function summary(): string {
 
 <template>
   <div
-    class="relative flex w-[210px] flex-col gap-[5px] border border-hairline rounded-[var(--r-card)] pb-[8px] pl-[13px] pr-[10px] pt-[8px] shadow-[var(--shadow-1)] transition-[box-shadow,border-color] duration-[var(--t-fast)] hover:shadow-[var(--shadow-2)] [background:linear-gradient(color-mix(in_srgb,var(--cat)_5%,transparent),color-mix(in_srgb,var(--cat)_2%,transparent)),var(--surface-panel)]"
-    :class="[BORDER_CLASS[data.status], data.active && 'outline-2 outline-[var(--ring-contrast)] [outline-offset:-2px] shadow-[var(--shadow-float)]']"
+    class="relative flex w-[210px] flex-col gap-[5px] border border-hairline rounded-[var(--r-card)] bg-[var(--surface-panel)] pb-[8px] pl-[13px] pr-[10px] pt-[8px] transition-colors duration-[var(--t-fast)]"
+    :class="[BORDER_CLASS[data.status], data.active && 'outline-2 outline-[var(--ring-contrast)] [outline-offset:-2px]']"
     :style="cardStyle"
   >
     <span

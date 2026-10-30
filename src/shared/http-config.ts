@@ -50,14 +50,33 @@ export interface HttpRequestConfig {
    * 典型用途：token、字典表这类「短时间内重复取同一份数据会被限流」的接口。
    */
   cacheEnabled: boolean
-  /** 缓存有效期（秒），最小 1 秒 */
+  /** 缓存有效期（秒）：0 = 永不过期（token/字典表长效缓存）；上限 HTTP_CACHE_TTL_MAX_SEC */
   cacheTtlSec: number
   /**
    * 自定义缓存键（留空 = 方法 + URL + 请求体 自动生成）。
    * 需要强制刷新时改一个键即可，不必等过期。
    */
   cacheKey: string
+  /**
+   * 缓存变量（留空 = 缓存全部输出）。
+   * 填输出顶层键名（如映射键 / body）则只缓存该变量的值——
+   * 大响应只想复用某一个小字段时不必把整个响应体存进库。
+   */
+  cacheVar: string
+  /**
+   * 保存响应到文件（M7「请求流直接落盘」）：响应体经流式管道写入下载目录，
+   * 不整体读进内存（R7）。开启后 body/raw 输出为空，改由 file 输出携带保存信息。
+   */
+  saveToFile: boolean
+  /**
+   * 保存文件名：支持模板（如 report-{{ runId }}.zip）；留空时依次尝试
+   * Content-Disposition 文件名 → URL 末段 → 时间戳兜底。重名自动加序号。
+   */
+  saveFileName: string
 }
+
+/** 缓存有效期上限兜底：执行器侧会把超大 TTL 归一到 30 天 */
+export const HTTP_CACHE_TTL_MAX_SEC = 60 * 60 * 24 * 30
 
 export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const
 
@@ -83,9 +102,14 @@ export const DEFAULT_HTTP_CONFIG: HttpRequestConfig = {
   outputMappings: [],
   preRequestScript: '',
   postResponseScript: '',
+  // 响应缓存默认关闭：token / 字典表这类接口才需要显式打开
   cacheEnabled: false,
   cacheTtlSec: 300,
-  cacheKey: ''
+  cacheKey: '',
+  cacheVar: '',
+  // 落盘默认关闭：普通接口请求仍然走 body 输出
+  saveToFile: false,
+  saveFileName: ''
 }
 
 const BODY_TYPES: HttpBodyType[] = ['none', 'json', 'form', 'raw', 'binary']
@@ -149,8 +173,20 @@ export function readHttpConfig(config: Record<string, unknown>): HttpRequestConf
     preRequestScript: String(config.preRequestScript ?? ''),
     postResponseScript: String(config.postResponseScript ?? ''),
     cacheEnabled: config.cacheEnabled === undefined ? false : Boolean(config.cacheEnabled),
-    cacheTtlSec: Math.max(1, Math.floor(Number(config.cacheTtlSec ?? DEFAULT_HTTP_CONFIG.cacheTtlSec) || 1)),
-    cacheKey: String(config.cacheKey ?? '')
+    // 0 = 永不过期（缓存表 expires_at=0 语义）；负数/非法值按误填回退默认，
+    // 避免用户想填「5」手滑成「-5」导致缓存永久化；上限兜底 30 天
+    cacheTtlSec: Math.min(
+      HTTP_CACHE_TTL_MAX_SEC,
+      (() => {
+        const raw = Number(config.cacheTtlSec)
+        if (!Number.isFinite(raw) || raw < 0) return DEFAULT_HTTP_CONFIG.cacheTtlSec
+        return Math.floor(raw)
+      })()
+    ),
+    cacheKey: String(config.cacheKey ?? ''),
+    cacheVar: String(config.cacheVar ?? '').trim(),
+    saveToFile: Boolean(config.saveToFile),
+    saveFileName: String(config.saveFileName ?? '')
   }
 }
 

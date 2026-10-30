@@ -133,34 +133,37 @@
 /* ================================================================== */
 :root,
 [data-theme='light'] {
-  /* 表面：工作区与面板同为纯白 —— 二者只靠 1px hairline 区分，不靠色差，更不靠阴影 */
+  /* 表面：工作区与面板同为纯白 —— 二者只靠 1px hairline 区分，不靠色差，更不靠阴影
+     灰阶整体调浅转暖（暖中性灰，对齐 Cursor 风格），避免页面发闷 */
   --surface-app: #ffffff;
   --surface-panel: #ffffff;
-  --surface-rail: #f8fafc; /* Shell Gray：图标轨 */
-  --surface-inset: #f8fafc; /* 卡内凹陷块（统计卡图标砖、只读区） */
-  --surface-sunken: #f8fafc; /* 画布底 */
-  --surface-chip: #f1f5f9; /* Subtle Fill：芯片 / 分段轨道 / 悬停行 / 凹陷 */
-  --surface-hover: #f8fafc;
-  --surface-selected: #f1f5f9;
-  --surface-inverse: #020617; /* Ink Black：唯一主色 */
-  --surface-inverse-hover: #0f172a;
-  --surface-inverse-active: #020617;
+  --surface-rail: #fafafa; /* Shell Gray：图标轨（贴近 Cursor 侧栏的近白） */
+  --surface-inset: #fbfbfa; /* 卡内凹陷块（统计卡图标砖、只读区） */
+  --surface-sunken: #fbfbfa; /* 画布底 */
+  --surface-chip: #f7f7f6; /* Subtle Fill：芯片 / 分段轨道 / 悬停行 / 凹陷 */
+  --surface-hover: #f8f8f7;
+  --surface-selected: #f3f3f1;
+  /* Ink 降凸显：纯黑 #020617 → slate-600，主按钮/激活态再降一档黑度
+     （用户反馈 slate-800 在亮色/暖光下仍读作纯黑，要求继续变淡） */
+  --surface-inverse: #475569;
+  --surface-inverse-hover: #3b4a61;
+  --surface-inverse-active: #475569;
   --surface-overlay: rgba(255, 255, 255, 0.92);
-  --surface-scrim: rgba(2, 6, 23, 0.32);
+  --surface-scrim: rgba(2, 6, 23, 0.26);
 
-  /* 文字 */
-  --text-primary: #020617; /* Ink：标题 / KPI / 值 / 激活标签 */
-  --text-body: #334155; /* Body Slate：正文 / 表格单元格 */
+  /* 文字：主/正文同步降一档黑度（hover 下划线继承文字色，随之变浅） */
+  --text-primary: #334155; /* Ink（柔化到 slate-700）：标题 / KPI / 值 / 激活标签 */
+  --text-body: #475569; /* Body Slate：正文 / 表格单元格 */
   --text-secondary: #64748b; /* Muted Slate：字段标签 / 列头 / 时间戳 */
   --text-tertiary: #94a3b8; /* Faint Slate：占位符 / 坐标轴 / 次要图标 */
   --text-disabled: #cbd5e1;
   --text-inverse: #ffffff;
 
-  /* 描边：结构由 hairline 承担，永不超过 1px */
-  --border-default: #e2e8f0; /* Hairline */
-  --border-subtle: #f1f5f9;
-  --border-strong: #cbd5e1; /* 仅用于 hover 边框与「关闭态」轨道 */
-  --border-ink: #020617;
+  /* 描边：结构由 hairline 承担，永不超过 1px；亮色下整体再调浅一档 */
+  --border-default: #eef1f5; /* Hairline */
+  --border-subtle: #f7f9fb;
+  --border-strong: #e0e6ec; /* 仅用于 hover 边框与「关闭态」轨道 */
+  --border-ink: #475569;
 
   /* 中性填充按钮（既非主色也非幽灵） */
   --fill-neutral: #6b7280;
@@ -171,10 +174,10 @@
   --ring-border: #94a3b8;
 
   /* 阴影只做两件事：把控件从「着色轨道」上抬起来；把浮层抬到平面之上 */
-  --shadow-1: 0 1px 2px rgba(2, 6, 23, 0.06);
-  --shadow-2: 0 4px 12px rgba(2, 6, 23, 0.08);
-  --shadow-float: 0 8px 24px rgba(2, 6, 23, 0.1);
-  --pressed-inset: inset 0 1px 2px rgba(2, 6, 23, 0.06);
+  --shadow-1: 0 1px 2px rgba(2, 6, 23, 0.05);
+  --shadow-2: 0 4px 12px rgba(2, 6, 23, 0.06);
+  --shadow-float: 0 8px 24px rgba(2, 6, 23, 0.07);
+  --pressed-inset: inset 0 1px 2px rgba(2, 6, 23, 0.05);
 
   /* 图形辅助 */
   --canvas-dot: rgba(2, 6, 23, 0.12);
@@ -214,29 +217,29 @@
 [data-theme='chipGray'] {
   --surface-app: #f7f7f7;
   --surface-panel: #ffffff;
-  --surface-rail: #efefef;
-  --surface-inset: #f2f2f2;
-  --surface-sunken: #efefef;
-  --surface-chip: #e8e8e8;
-  --surface-hover: #f0f0f0;
-  --surface-selected: #e4e4e4;
-  --surface-inverse: #0a0a0a;
-  --surface-inverse-hover: #262626;
-  --surface-inverse-active: #000000;
+  --surface-rail: #f2f2f2;
+  --surface-inset: #f5f5f5;
+  --surface-sunken: #f2f2f2;
+  --surface-chip: #ececec;
+  --surface-hover: #f3f3f3;
+  --surface-selected: #eaeaea;
+  --surface-inverse: #303030;
+  --surface-inverse-hover: #3d3d3d;
+  --surface-inverse-active: #303030;
   --surface-overlay: rgba(255, 255, 255, 0.94);
   --surface-scrim: rgba(10, 10, 10, 0.28);
 
-  --text-primary: #0a0a0a;
-  --text-body: #333333;
+  --text-primary: #262626;
+  --text-body: #4d4d4d;
   --text-secondary: #6b6b6b;
   --text-tertiary: #9a9a9a;
   --text-disabled: #c8c8c8;
   --text-inverse: #ffffff;
 
-  --border-default: #e4e4e4;
-  --border-subtle: #ebebeb;
-  --border-strong: #cfcfcf;
-  --border-ink: #0a0a0a;
+  --border-default: #efefef;
+  --border-subtle: #f4f4f4;
+  --border-strong: #e2e2e2;
+  --border-ink: #3d3d3d;
 
   --fill-neutral: #6b6b6b;
   --fill-neutral-hover: #555555;
@@ -244,10 +247,10 @@
   --ring-color: rgba(10, 10, 10, 0.08);
   --ring-border: #a3a3a3;
 
-  --shadow-1: 0 1px 2px rgba(10, 10, 10, 0.06);
-  --shadow-2: 0 4px 12px rgba(10, 10, 10, 0.08);
-  --shadow-float: 0 8px 24px rgba(10, 10, 10, 0.1);
-  --pressed-inset: inset 0 1px 2px rgba(10, 10, 10, 0.06);
+  --shadow-1: 0 1px 2px rgba(10, 10, 10, 0.05);
+  --shadow-2: 0 4px 12px rgba(10, 10, 10, 0.06);
+  --shadow-float: 0 8px 24px rgba(10, 10, 10, 0.07);
+  --pressed-inset: inset 0 1px 2px rgba(10, 10, 10, 0.05);
 
   --canvas-dot: rgba(10, 10, 10, 0.12);
   --canvas-grid: rgba(10, 10, 10, 0.05);

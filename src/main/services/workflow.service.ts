@@ -9,16 +9,16 @@ import { browserPool } from '../playwright/pool'
 import { removeStorageState } from '../playwright/storage-state'
 import { getSettings } from './config.service'
 
+/**
+ * 标签归一化（M3）：去空白、去重、单条截断 32 字、最多 20 个。
+ * undefined 表示「不修改」——与 update 的字段缺省语义保持一致。
+ */
 /** 目录归一（M3）：去空白、截断 60 字，空串 → null（未分类） */
 function normalizeFolder(raw: string | null | undefined): string | null {
   const text = (raw ?? '').trim().slice(0, 60)
   return text || null
 }
 
-/**
- * 标签归一化（M3）：去空白、去重、单条截断 32 字、最多 20 个。
- * undefined 表示「不修改」——与 update 的字段缺省语义保持一致。
- */
 function normalizeTags(raw: string[] | undefined): string[] | undefined {
   if (!raw) return undefined
   const out: string[] = []
@@ -73,7 +73,6 @@ export const workflowService = {
       name: payload.name,
       description: payload.description,
       tags: normalizeTags(payload.tags),
-      folder: payload.folder === undefined ? undefined : normalizeFolder(payload.folder),
       draft: payload.draft,
       targetUrl: payload.targetUrl,
       loginMode: payload.loginMode,
@@ -135,9 +134,6 @@ export const workflowService = {
       name: `${source.name} 副本`,
       type: source.type,
       description: source.description,
-      // 复制是「再来一份同样的东西」：标签与目录都该跟着走
-      tags: [...source.tags],
-      folder: source.folder,
       draft: cloned,
       targetUrl: source.targetUrl,
       loginMode: source.loginMode,
@@ -148,6 +144,13 @@ export const workflowService = {
   },
 
   archive(id: string, archived: boolean): Workflow {
+    // 归档与删除同一条防线：被项目实例引用的工作流不允许归档，否则实例会静默失效
+    if (archived) {
+      const blockedBy = workflowDao.referencingProjects(id)
+      if (blockedBy.length) {
+        throw new Error(`被项目实例引用，无法归档：${blockedBy.join('、')}`)
+      }
+    }
     const next = workflowDao.update(id, { archived })
     if (!next) throw new Error('工作流不存在')
     return next

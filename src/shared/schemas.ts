@@ -94,6 +94,8 @@ export const zProjectUpdate = z.object({
       intervalMs: z.number().int().min(0).max(600_000)
     })
     .optional(),
+  /** 项目级失败策略（M6 6.2）：失败即停 / 继续执行无依赖分支 */
+  failurePolicy: z.enum(['continue-independent', 'fail-fast']).optional(),
   /** 调度触发最小间隔（毫秒）：0 = 不额外限制 */
   minIntervalMs: z.number().int().min(0).max(86_400_000).optional(),
   status: z.enum(['draft', 'tested', 'published']).optional()
@@ -285,13 +287,16 @@ export const zSettingPatch = z
     browserDir: z.string(),
     maxConcurrentRuns: z.number().int().min(1).max(32),
     maxPagesPerProject: z.number().int().min(1).max(64),
+    /** 节点并行度：1=串行（默认），上限 8 防止把机器打满 */
+    maxNodeConcurrency: z.number().int().min(1).max(8),
     memoryLimitMb: z.number().int().min(0),
     memoryPolicy: z.enum(['warn', 'stop']),
     headless: z.boolean(),
     defaultTimeoutMs: z.number().int().min(1000).max(600_000),
     logRetentionDays: z.number().int().min(0),
     logRetentionCount: z.number().int().min(0),
-    updateFeedUrl: z.string().max(500)
+    updateFeedUrl: z.string().max(500),
+    maxDownloadSizeMb: z.number().int().min(0).max(102_400)
   })
   .partial()
 
@@ -308,6 +313,9 @@ export const zRunIdPayload = z.object({ runId: z.string().min(1) })
 export const zSessionPayload = z.object({ sessionId: z.string().min(1) })
 export const zClipboardWrite = z.object({ text: z.string() })
 export const zRemoveRuns = z.object({ runIds: z.array(z.string().min(1)).max(200) })
+
+/** 浏览器内核下载：start 触发 / cancel 中止 */
+export const zBrowserDownload = z.object({ action: z.enum(['start', 'cancel']) })
 
 /* ------------------------------------------------------------------ */
 /* M7 数据连接器                                                       */

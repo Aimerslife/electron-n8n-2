@@ -27,23 +27,25 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 
 /** 段高/横向内边距按尺寸分档；其余视觉在基础类里统一覆盖 */
 const SIZE_CLASS: Record<'sm' | 'md', string> = {
-  sm: '[&_.p-togglebutton]:!h-[21px] [&_.p-togglebutton]:!px-[8px]',
-  md: '[&_.p-togglebutton]:!h-[25px] [&_.p-togglebutton]:!px-[12px]'
+  sm: '[&_.p-togglebutton]:!h-[21px] [&_.p-togglebutton]:!px-[4px]',
+  md: '[&_.p-togglebutton]:!h-[25px] [&_.p-togglebutton]:!px-[8px]'
 }
 
 /** SelectButton 的根与段都带预设底色/描边，必须逐条压回去 */
 const BASE_CLASS = [
-  '!gap-[2px] !p-[3px] !border-0 !rounded-[var(--r-field)] !bg-subtle',
+  '!gap-0 !p-[3px] !border-0 !rounded-[var(--r-field)] !bg-subtle',
   '[&_.p-togglebutton]:!m-0 [&_.p-togglebutton]:!min-h-0 [&_.p-togglebutton]:!border-0',
   /* 所有段一律透明：选中态只靠文字/图标转 Ink 表达，避免轨道内部再出现一层白底圆角块 */
   '[&_.p-togglebutton]:!bg-transparent',
   // '[&_.p-togglebutton]:!items-center [&_.p-togglebutton]:!justify-center',
-  '[&_.p-togglebutton]:!rounded-[5px]',
-  '[&_.p-togglebutton]:!gap-[6px] [&_.p-togglebutton]:!whitespace-nowrap',
+  '[&_.p-togglebutton]:!rounded-[var(--r-inner)]',
+  '[&_.p-togglebutton]:!gap-[2px] [&_.p-togglebutton]:!whitespace-nowrap',
   '[&_.p-togglebutton]:!py-0.5 [&_.p-togglebutton]:!text-[11px] [&_.p-togglebutton]:!font-500',
   '[&_.p-togglebutton]:!leading-none [&_.p-togglebutton]:!text-[var(--text-secondary)]',
   '[&_.p-togglebutton]:!shadow-none [&_.p-togglebutton]:!transition-colors',
   '[&_.p-togglebutton]:!duration-[var(--t-fast)]',
+  // 根元素 overflow:hidden 会裁掉溢出内容：允许 content 收缩，让 label 截断而不是把计数挤出段外
+  '[&_.p-togglebutton-content]:!min-w-0',
   '[&_.p-togglebutton:not(.p-togglebutton-checked):hover]:!text-[var(--text-primary)]',
   '[&_.p-togglebutton-checked]:!font-600',
   '[&_.p-togglebutton-checked]:!text-[var(--text-primary)]'
@@ -67,8 +69,8 @@ const BASE_CLASS = [
   >
     <template #option="{ option }">
       <UiIcon v-if="option.icon" :name="option.icon as IconName" />
-      <span>{{ option.label }}</span>
-      <span v-if="option.count !== undefined" class="text-[11px] font-600 tabular opacity-70">{{ option.count }}</span>
+      <span class="min-w-0 truncate">{{ option.label }}</span>
+      <span v-if="option.count !== undefined" class="shrink-0 text-[11px] font-600 tabular opacity-70">{{ option.count }}</span>
     </template>
   </SelectButton>
 </template>

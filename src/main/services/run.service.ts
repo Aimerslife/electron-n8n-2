@@ -5,6 +5,7 @@
 import { BrowserWindow } from 'electron'
 import type {
   NodeStatus,
+  ProjectFailurePolicy,
   ProjectResourceQuota,
   ProjectRetryPolicy,
   RunEvent,
@@ -21,6 +22,7 @@ import { activeEnvVars } from '@shared/env'
 import { runDao } from '../store/dao/run.dao'
 import { workflowDao } from '../store/dao/workflow.dao'
 import { projectDao } from '../store/dao/project.dao'
+import { syncProject } from './scheduler.service'
 import { PauseGate, runGraph } from '../engine/runner'
 import { registerBuiltinExecutors } from '../engine/executors'
 import { composeProjectGraph, markProjectTested, validateProject } from './project.service'
@@ -65,6 +67,8 @@ interface ActiveRun {
   peakMemoryMb: number
   metric: RunInstanceMetric
   quota: ProjectResourceQuota | null
+  /** 项目级失败策略（M6）：失败即停 / 继续无依赖分支；单工作流运行为默认值 */
+  failurePolicy: ProjectFailurePolicy
   /** 项目级默认重试（M6）；单工作流运行没有 */
   retryPolicy: ProjectRetryPolicy | null
   cronExpr: string | null
@@ -149,6 +153,18 @@ export const runService = {
     }
 
     const plan = resolveRunPlan(payload, isTest)
+
+    // 「点击运行后才参与自动调度」：正式运行（非测试）点亮项目的调度开关，
+    // 之后 cron 到点才会自动运行；纯待命的已发布项目不会被调度器触发。
+    // syncProject 立即重算 nextRunAt，让点亮在本次运行结束后即刻生效。
+    if (!isTest && plan.projectId) {
+      const project = projectDao.get(plan.projectId)
+      if (project && !project.scheduleArmed) {
+        projectDao.setSchedule(plan.projectId, { scheduleArmed: true })
+        syncProject(plan.projectId)
+      }
+    }
+
     // 「执行到此为止」：把图裁剪成目标节点 + 其全部上游的子图，下游不参与本次运行
     const graph = payload.stopAtNodeKey
       ? pruneGraphToAncestors(plan.graph, payload.stopAtNodeKey)
@@ -183,6 +199,7 @@ export const runService = {
       metric: { cpu: 0, memoryMb: 0, browserCount: 0 },
       quota: plan.quota,
       retryPolicy: plan.retryPolicy,
+      failurePolicy: plan.failurePolicy ?? 'continue-independent',
       cronExpr: plan.cronExpr,
       env: plan.env,
       overQuota: false,
@@ -361,6 +378,7 @@ interface RunPlan {
   graph: WorkflowGraph
   quota: ProjectResourceQuota | null
   retryPolicy: ProjectRetryPolicy | null
+  failurePolicy: ProjectFailurePolicy | null
   cronExpr: string | null
   env: Record<string, string>
 }
@@ -394,6 +412,7 @@ function resolveRunPlan(payload: StartRunPayload, isTest: boolean): RunPlan {
       graph: composeProjectGraph(project, isTest ? 'draft' : 'snapshot'),
       quota: project.resource,
       retryPolicy: project.retryPolicy,
+      failurePolicy: project.failurePolicy,
       cronExpr: project.cronExpr,
       // 编排运行时每个被引用工作流各有自己的环境，由 flow.workflow 执行器注入
       env: {}
@@ -410,6 +429,7 @@ function resolveRunPlan(payload: StartRunPayload, isTest: boolean): RunPlan {
     graph: workflow.draft,
     quota: null,
     retryPolicy: null,
+    failurePolicy: null,
     cronExpr: null,
     env: activeEnvVars(workflow.environment)
   }
@@ -489,8 +509,11 @@ async function execute(
       ),
       // 项目级失败重试（M6）：节点自身没配 retry 时套用；内层工作流由执行器继续转发
       defaultRetry: run.retryPolicy ?? undefined,
+      // 项目级失败策略（M6 6.2）：失败即停 / 继续执行无依赖分支
+      failurePolicy: run.failurePolicy,
       env: run.env,
-      concurrency: 1,
+      // 节点并行度（6.2）：设置页「节点并行度」，浏览器节点在 runner 内部串行化
+      concurrency: Math.max(1, settings.maxNodeConcurrency),
       initialInput,
       initialInputFallback,
       signal: run.controller.signal,

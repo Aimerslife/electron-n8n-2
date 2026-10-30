@@ -21,9 +21,10 @@ export const scriptExecutor: NodeExecutor = {
   async run(ctx, node) {
     const code = String(node.config.code ?? '')
     const timeoutMs = Number(node.config.timeoutMs ?? 0) || ctx.defaultTimeoutMs
-    const memoryLimitMb = Math.max(0, Number(node.config.memoryMb ?? 0) || 0)
     const dataSourceId = String(node.config.dataSourceId ?? '').trim()
     const maxRows = Math.max(0, Number(node.config.maxRows ?? 0) || 0)
+    // 0 = 不限制（node-spec 提示语义）；沙盒内会再 clamp 到硬上限
+    const memoryMb = Math.max(0, Number(node.config.memoryMb ?? 0) || 0)
 
     let source: unknown = null
     if (dataSourceId) {
@@ -37,7 +38,7 @@ export const scriptExecutor: NodeExecutor = {
       input: ctx.inputs.input ?? null,
       source,
       timeoutMs,
-      memoryLimitMb,
+      memoryMb,
       onLog: (level, message) => ctx.logger(message, { level })
     })
 

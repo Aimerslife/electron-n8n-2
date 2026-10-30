@@ -7,20 +7,27 @@
  *
  * 输出契约（与 shared/node-spec.ts 的 ports 一一对应）：
  *   status   number   状态码
- *   body     any      响应体（JSON 自动解析，否则为字符串）
+ *   body     any      响应体（JSON 自动解析，否则为字符串；saveToFile 时为 null）
  *   headers  object   响应头
  *   cookies  array    Set-Cookie 解析结果
- *   raw      string   原始响应文本（仅用于展示，超过上限会截断）
+ *   raw      string   原始响应文本（仅用于展示，超过上限会截断；saveToFile 时为空）
+ *   file     object   saveToFile 时输出：{ path, fileName, sizeBytes }
  *   其余键为 outputMappings 用 JSONPath 提取出的自定义输出
  */
-import { createReadStream, existsSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import type { Readable } from 'node:stream'
+import { createReadStream, createWriteStream, existsSync, statSync } from 'node:fs'
+import { mkdir, rm } from 'node:fs/promises'
+import { basename, extname, join } from 'node:path'
+import { Transform, type Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { Agent, ProxyAgent, interceptors, request, type Dispatcher } from 'undici'
 import { JSONPath } from 'jsonpath-plus'
-import type { NodeExecutor, RunContext } from '../registry'
+import type { NodeExecutor, NodeOutput, RunContext } from '../registry'
 import { runInSandbox } from '../sandbox'
 import { hasTemplate, resolveTemplate, unresolvedTemplates } from '../template'
+import { httpCacheDao } from '../../store/dao/http-cache.dao'
+import { nowIso } from '../../utils/id'
+import { getSettings } from '../../services/config.service'
 import {
   applyQuery,
   defaultContentType,
@@ -28,80 +35,38 @@ import {
   readHttpConfigOf,
   type HttpRequestConfig
 } from '@shared/http-config'
-import { httpCacheDao } from '../../store/dao/http-cache.dao'
-
-/** 单条缓存输出的体积上限：再大就不进缓存，避免一条记录把库撑起来 */
-const CACHE_MAX_BYTES = 512 * 1024
-
-/** 图片响应内联上限：超过就只报尺寸，不把 base64 塞进运行记录 */
-const IMAGE_INLINE_LIMIT = 5 * 1024 * 1024
-
-/**
- * 缓存键：自定义键优先，否则按「方法 + 最终 URL + 请求体」哈希。
- * 用最终请求做键，签名 / 时间戳 / 动态 token 这类请求前脚本的产物才不会互相串缓存。
- */
-function cacheKeyOf(custom: string, method: string, url: string, body: string): string {
-  const explicit = custom.trim()
-  if (explicit) return `custom:${explicit}`
-  const digest = createHash('sha1').update(`${method}\n${url}\n${body}`).digest('hex')
-  return `auto:${digest}`
-}
-
-/**
- * 业务级失败识别：很多接口用「200 + { errorCode, errorMsg }」表达错误（限流、鉴权失败…）。
- * 这种响应一旦进缓存，接下来整个 TTL 都会拿到同一个错误，比不缓存更糟 —— 跳过写入。
- * 只认 errorCode / errorMsg 这对常见字段，`code` 这类通用字段不参与判断，避免误伤正常数据。
- */
-function looksLikeBusinessFailure(body: unknown): boolean {
-  if (!body || typeof body !== 'object') return false
-  const record = body as Record<string, unknown>
-  const code = record.errorCode
-  const message = record.errorMsg
-  const codeText = code === undefined || code === null ? '' : String(code).trim()
-  const hasErrorCode = codeText !== '' && !['0', '200'].includes(codeText)
-  const hasErrorMessage = typeof message === 'string' && message.trim() !== ''
-  return hasErrorCode || hasErrorMessage
-}
-
-/**
- * 变量没解析出来时，补一句「上游到底给了什么」。
- *
- * 典型场景：上游 HTTP 返回 200，但 body 是 `{ errorCode, errorMsg }`（限流 / 鉴权失败）。
- * 只报「{{input.body.data}} 未解析」，用户会去怀疑模板和端口，实际上是上游业务报错。
- * 这里优先展示上游的 errorCode / errorMsg，其次给一段数据预览。
- */
-function upstreamHint(ctx: RunContext): string {
-  const fallback = ctx.inputFallbacks?.input
-  const source = fallback !== undefined ? fallback : ctx.inputs.input
-  if (source === undefined || source === null) return ''
-
-  const record = typeof source === 'object' ? (source as Record<string, unknown>) : null
-  const body =
-    record?.body && typeof record.body === 'object'
-      ? (record.body as Record<string, unknown>)
-      : record
-  const code = body?.errorCode ?? body?.code
-  const message = body?.errorMsg ?? body?.message
-  if (code !== undefined || message !== undefined) {
-    const detail = [typeof message === 'string' ? message.trim() : '', code !== undefined ? `[${String(code)}]` : '']
-      .filter(Boolean)
-      .join(' ')
-    if (detail) return `（上游返回：${detail}）`
-  }
-
-  try {
-    const preview = JSON.stringify(source).slice(0, 160)
-    return preview ? `（上游实际数据：${preview}）` : ''
-  } catch {
-    return ''
-  }
-}
 
 /** raw 只服务于界面展示，没必要把几 MB 的 HTML 写进 SQLite */
 const RAW_LIMIT = 256_000
 /** 请求前后脚本的执行上限：这类脚本只该做轻量改写，不该跑重活 */
 const SCRIPT_TIMEOUT_MS = 5_000
 const SCRIPT_MAX_LENGTH = 20_000
+
+/**
+ * R7 下载大小闸门：设置 maxDownloadSizeMb（0 = 不限制）。
+ * 以 Transform 插进落盘管道按字节计数，超限立刻让 pipeline 报错——
+ * 外层 catch 会删掉半截文件，节点按失败收场，错误信息指明去哪里调大。
+ */
+function downloadSizeLimiter(): Transform {
+  const limitMb = getSettings().maxDownloadSizeMb
+  let total = 0
+  return new Transform({
+    transform(chunk, _enc, cb) {
+      if (limitMb > 0) {
+        total += chunk.length
+        if (total > limitMb * 1024 * 1024) {
+          cb(
+            new Error(
+              `下载超过单文件大小上限（${limitMb}MB），可在「设置 → 资源限额」调整，设为 0 表示不限制`
+            )
+          )
+          return
+        }
+      }
+      cb(null, chunk)
+    }
+  })
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -110,6 +75,27 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function isHttpUrl(url: string): boolean {
   return /^https?:\/\//i.test(url.trim())
+}
+
+/**
+ * 响应缓存键：显式存储 key 优先；
+ * 否则按「方法 + URL + 请求体 + 输出映射/响应后脚本」自动生成——
+ * 同一请求改了映射或脚本相当于换了数据形态，不该复用旧缓存。
+ */
+function cacheKeyOf(
+  config: HttpRequestConfig,
+  method: string,
+  url: string,
+  body: string | null
+): string {
+  const custom = config.cacheKey.trim()
+  if (custom) return `key:${custom}`
+  const shape = JSON.stringify({
+    mappings: config.outputMappings.map((m) => `${m.key}:${m.path}`),
+    postScript: config.postResponseScript,
+    cacheVar: config.cacheVar
+  })
+  return createHash('sha1').update(`${method}\n${url}\n${body ?? ''}\n${shape}`).digest('hex')
 }
 
 function looksLikeJson(text: string): boolean {
@@ -145,6 +131,67 @@ function parseCookies(header: string[] | string | undefined): Array<Record<strin
     }
     return cookie
   })
+}
+
+/* ---------------- 落盘（M7「请求流直接落盘」）辅助 ---------------- */
+
+/** 只保留 basename 并清掉文件系统非法字符，防止 saveFileName 携带路径片段 */
+function sanitizeFileName(name: string): string {
+  const base = basename(name.trim())
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return base || ''
+}
+
+/** RFC 6266 Content-Disposition 文件名（filename*=UTF-8'' 优先） */
+function fileNameFromDisposition(header: string | string[] | undefined): string {
+  const value = Array.isArray(header) ? header[0] : header
+  if (!value) return ''
+  const star = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(value)
+  if (star) {
+    try {
+      return sanitizeFileName(decodeURIComponent(star[1]))
+    } catch {
+      return ''
+    }
+  }
+  const plain = /filename\s*=\s*"?([^";]+)"?/.exec(value)
+  return plain ? sanitizeFileName(plain[1]) : ''
+}
+
+/** URL 末段兜底（去 query / hash / 尾斜杠） */
+function fileNameFromUrl(url: string): string {
+  const withoutHash = url.split('#')[0]
+  const withoutQuery = withoutHash.split('?')[0]
+  const last = withoutQuery.split('/').filter(Boolean).pop() ?? ''
+  if (!last) return ''
+  try {
+    return sanitizeFileName(decodeURIComponent(last))
+  } catch {
+    return sanitizeFileName(last)
+  }
+}
+
+/** 重名自动加序号：report.zip → report(1).zip → report(2).zip */
+async function resolveUniquePath(dir: string, fileName: string): Promise<string> {
+  await mkdir(dir, { recursive: true })
+  const ext = extname(fileName)
+  const stem = ext ? fileName.slice(0, -ext.length) : fileName
+  let candidate = fileName
+  let index = 1
+  while (existsSync(join(dir, candidate))) {
+    candidate = `${stem}(${index})${ext}`
+    index += 1
+    if (index > 999) throw new Error(`下载目录同名文件过多：${fileName}`)
+  }
+  return join(dir, candidate)
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(2)} MB`
 }
 
 function extractMappings(
@@ -251,16 +298,19 @@ export const httpExecutor: NodeExecutor = {
     }
 
     const resolvedBody = resolveTemplate(config.body, ctx)
+    const resolvedSaveName = config.saveToFile
+      ? resolveTemplate(config.saveFileName, ctx).trim()
+      : ''
     const unresolved = [
       ...unresolvedTemplates(url),
       ...resolvedQuery.flatMap((row) => unresolvedTemplates(row.value)),
       ...resolvedHeaders.flatMap((row) => unresolvedTemplates(row.value)),
       ...unresolvedTemplates(resolvedBody),
-      ...unresolvedTemplates(proxy)
+      ...unresolvedTemplates(proxy),
+      ...(config.saveToFile ? unresolvedTemplates(resolvedSaveName) : [])
     ]
     if (unresolved.length) {
-      const names = [...new Set(unresolved)].map((name) => `{{${name}}}`).join('、')
-      throw new Error(`请求变量未解析：${names}${upstreamHint(ctx)}`)
+      throw new Error(`请求变量未解析：${[...new Set(unresolved)].map((name) => `{{${name}}}`).join('、')}`)
     }
 
     const built = buildBody({ ...config, body: resolvedBody })
@@ -320,19 +370,21 @@ export const httpExecutor: NodeExecutor = {
     }
 
     /**
-     * 响应缓存命中判定：放在请求前脚本之后，用「最终请求」做键。
-     * 命中即直接返回上次的节点输出，不再建连接、不再打接口。
+     * 响应缓存（存储 key + 超时）：请求发出前查一次。
+     * 命中且未过期（或压根没设超时）→ 不发请求，直接输出上次的数据。
      */
-    const cacheTtlMs = Math.max(1, Math.floor(config.cacheTtlSec || 1)) * 1000
-    const cacheKey = config.cacheEnabled
-      ? cacheKeyOf(config.cacheKey, method, url, typeof built.body === 'string' ? built.body : '')
-      : ''
-    if (cacheKey) {
-      const hit = httpCacheDao.getValid(cacheKey)
-      if (hit) {
-        const left = Math.max(0, Math.round((hit.expiresAt - Date.now()) / 1000))
-        ctx.logger(`命中响应缓存（${left}s 后过期），本次跳过请求`, { status: hit.status })
-        return (hit.output ?? {}) as Record<string, unknown>
+    let cacheKey = ''
+    if (config.cacheEnabled && config.saveToFile) {
+      // 缓存里存的是「上次保存的文件路径」，回放会产生指向旧文件的输出；
+      // 落盘场景每次都该拿到新鲜文件，两个特性互斥，显式说明而不是静默忽略。
+      ctx.logger('「保存到文件」与响应缓存互斥，本次直连不查/不写缓存')
+    }
+    if (config.cacheEnabled && !config.saveToFile) {
+      cacheKey = cacheKeyOf(config, method, url, typeof built.body === 'string' ? built.body : null)
+      const cached = httpCacheDao.getValid(cacheKey)
+      if (cached) {
+        ctx.logger(`← 命中响应缓存（存储 key：${cacheKey}），直接输出缓存数据`)
+        return cached.output as NodeOutput
       }
     }
 
@@ -363,9 +415,7 @@ export const httpExecutor: NodeExecutor = {
     let status: number
     let responseHeaders: Record<string, string | string[]>
     let text: string
-    /** 图片响应单独留一份 base64：文本解码会把二进制弄坏，编辑器需要原样渲染 */
-    let imageOutput: { mime: string; base64: string } | null = null
-    let responseBytes = 0
+    let savedFile: { path: string; fileName: string; sizeBytes: number } | null = null
     try {
       const response = await request(url, {
         method,
@@ -378,25 +428,36 @@ export const httpExecutor: NodeExecutor = {
       })
       status = response.statusCode
       responseHeaders = response.headers as Record<string, string | string[]>
-      const declaredType = String(
-        (Array.isArray(responseHeaders['content-type'])
-          ? responseHeaders['content-type'][0]
-          : responseHeaders['content-type']) ?? ''
-      )
-      if (/^image\//i.test(declaredType)) {
-        const buffer = Buffer.from(await response.body.arrayBuffer())
-        responseBytes = buffer.byteLength
-        const mime = declaredType.split(';')[0].trim()
-        if (buffer.byteLength <= IMAGE_INLINE_LIMIT) {
-          imageOutput = { mime, base64: buffer.toString('base64') }
-          text = `[图片 ${mime} · ${Math.max(1, Math.round(buffer.byteLength / 1024))}KB]`
-        } else {
-          const mb = (buffer.byteLength / 1024 / 1024).toFixed(1)
-          text = `[图片 ${mime} · ${mb}MB：超过 ${IMAGE_INLINE_LIMIT / 1024 / 1024}MB 内联上限，未保存预览]`
+
+      if (config.saveToFile) {
+        // R7：响应体经流式管道直接写盘，不整体读进内存——大文件下载不会顶爆进程
+        const dir = ctx.downloadDir
+        const name =
+          sanitizeFileName(resolvedSaveName) ||
+          fileNameFromDisposition(responseHeaders['content-disposition']) ||
+          fileNameFromUrl(url) ||
+          `response-${Date.now()}`
+        const target = await resolveUniquePath(dir, name)
+        try {
+          await pipeline(
+            response.body,
+            downloadSizeLimiter(),
+            createWriteStream(target),
+            { signal: ctx.signal }
+          )
+        } catch (pipeError) {
+          // 中止/写失败不留半截文件
+          await rm(target, { force: true }).catch(() => undefined)
+          throw pipeError
         }
+        savedFile = {
+          path: target,
+          fileName: name,
+          sizeBytes: statSync(target).size
+        }
+        text = ''
       } else {
         text = await response.body.text()
-        responseBytes = Buffer.byteLength(text)
       }
     } catch (error) {
       const message = ctx.signal.aborted
@@ -414,27 +475,45 @@ export const httpExecutor: NodeExecutor = {
       ? responseHeaders['content-type'][0]
       : (responseHeaders['content-type'] ?? '')
 
-    const body = parseBody(text, headerContentType ?? '')
+    const body = savedFile ? null : parseBody(text, headerContentType ?? '')
     const cookies = parseCookies(responseHeaders['set-cookie'])
 
-    const { mapped, errors } = extractMappings(config, body)
+    if (savedFile && config.outputMappings.length) {
+      ctx.logger('「保存到文件」模式下响应体未读入内存，输出映射已跳过')
+    }
+    const { mapped, errors } = savedFile
+      ? { mapped: {}, errors: [] as string[] }
+      : extractMappings(config, body)
     for (const message of errors) ctx.logger(`输出映射告警：${message}`)
 
-    const sizeKb = Math.max(1, Math.round(responseBytes / 1024))
-    ctx.logger(
-      `← ${status} ${method} ${url}（${durationMs}ms · ${sizeKb}KB${
-        cookies.length ? ` · ${cookies.length} 个 Cookie` : ''
-      }）`,
-      { status }
-    )
-
-    if (config.failOnError && (status < 200 || status >= 300)) {
-      const preview = text.length > 500 ? `${text.slice(0, 500)}…` : text
-      throw new Error(`HTTP ${status}：${preview || '(空响应体)'}`)
+    if (savedFile) {
+      ctx.logger(
+        `← ${status} ${method} ${url}（${durationMs}ms · 已保存 ${formatBytes(savedFile.sizeBytes)} → ${savedFile.path}）`,
+        { status }
+      )
+    } else {
+      const sizeKb = Math.max(1, Math.round(Buffer.byteLength(text) / 1024))
+      ctx.logger(
+        `← ${status} ${method} ${url}（${durationMs}ms · ${sizeKb}KB${
+          cookies.length ? ` · ${cookies.length} 个 Cookie` : ''
+        }）`,
+        { status }
+      )
     }
 
-    const raw =
-      text.length > RAW_LIMIT
+    if (config.failOnError && (status < 200 || status >= 300)) {
+      // 落盘场景的错误响应也已经在磁盘上，提示路径方便排障
+      const preview = savedFile
+        ? `（响应已保存到 ${savedFile.path}）`
+        : text
+          ? `：${text.length > 500 ? `${text.slice(0, 500)}…` : text}`
+          : '（空响应体）'
+      throw new Error(`HTTP ${status}${preview}`)
+    }
+
+    const raw = savedFile
+      ? ''
+      : text.length > RAW_LIMIT
         ? `${text.slice(0, RAW_LIMIT)}\n\n…（原始文本已截断，完整长度 ${text.length} 字符）`
         : text
 
@@ -445,8 +524,7 @@ export const httpExecutor: NodeExecutor = {
       cookies,
       raw,
       ...mapped,
-      // 图片响应额外带一份 base64，编辑器据此渲染预览（非图片响应没有这个键）
-      ...(imageOutput ? { image: imageOutput } : {})
+      ...(savedFile ? { file: savedFile } : {})
     }
 
     /**
@@ -465,31 +543,36 @@ export const httpExecutor: NodeExecutor = {
       if (patch) Object.assign(output, patch)
     }
 
-    // 只缓存成功响应：4xx/5xx 以及「200 + errorCode」的业务错误都不进缓存，
-    // 否则重试会在整个 TTL 内一直拿到同一条错误响应。
-    const cacheable = cacheKey && status >= 200 && status < 300 && !looksLikeBusinessFailure(body)
-    if (cacheKey && status >= 200 && status < 300 && !cacheable) {
-      ctx.logger('响应看起来是业务错误（errorCode / errorMsg），本次不写入缓存', { level: 'warn' })
-    }
-    if (cacheable) {
-      try {
-        if (JSON.stringify(output).length <= CACHE_MAX_BYTES) {
-          httpCacheDao.prune()
-          httpCacheDao.set({
-            key: cacheKey,
-            method,
-            url,
-            status,
-            output,
-            createdAt: new Date().toISOString(),
-            expiresAt: Date.now() + cacheTtlMs
-          })
-          ctx.logger(`已缓存响应（${Math.round(cacheTtlMs / 1000)}s 内复用）`)
+    // 缓存写入：只缓存 2xx/3xx 的成功响应；超时未设置（0）= 永不过期，
+    // 之后一直输出这份原始数据，直到用户改存储 key 或关闭缓存。
+    // 指定缓存变量时只存该变量的值（{ 变量: 值 }），不把整个响应体写进库。
+    if (cacheKey && status >= 200 && status < 400) {
+      let stored: NodeOutput | null = output
+      if (config.cacheVar) {
+        const picked = (output as Record<string, unknown>)[config.cacheVar]
+        if (picked === undefined) {
+          ctx.logger(`输出中不存在缓存变量 ${config.cacheVar}，本次跳过缓存写入`)
+          stored = null
         } else {
-          ctx.logger('响应超过缓存上限（512KB），本次不写入缓存', { level: 'warn' })
+          stored = { [config.cacheVar]: picked }
         }
-      } catch {
-        // 输出无法 JSON 序列化时跳过缓存，不影响本次结果
+      }
+      if (stored) {
+        httpCacheDao.prune()
+        httpCacheDao.set({
+          key: cacheKey,
+          method,
+          url,
+          status,
+          output: stored,
+          createdAt: nowIso(),
+          expiresAt: config.cacheTtlSec > 0 ? Date.now() + config.cacheTtlSec * 1000 : 0
+        })
+        ctx.logger(
+          `${config.cacheVar ? `缓存变量 ${config.cacheVar}，` : ''}响应缓存已写入（存储 key：${cacheKey}，${
+            config.cacheTtlSec > 0 ? `${config.cacheTtlSec}s 后过期` : '未设超时，长期有效'
+          }）`
+        )
       }
     }
 

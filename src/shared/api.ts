@@ -5,6 +5,8 @@
 import type {
   AppInfo,
   AppSettings,
+  BrowserDownloadState,
+  BrowserDownloadStatus,
   Credential,
   DataSource,
   DataSourceType,
@@ -17,11 +19,11 @@ import type {
   RunNodeShot,
   RunRecord,
   RunSample,
+  UpdateCheckResult,
   RunStatus,
   ScheduleNotice,
   SchedulePreview,
   TriggerType,
-  UpdateCheckResult,
   Workflow,
   WorkflowGraph,
   WorkflowSummary,
@@ -347,6 +349,9 @@ export interface ApiMap {
     req: { sessionId: string; x: number; y: number }
     res: { element: DomElementInfo | null }
   }
+  /** 应用内下载/更新 Chromium：start 触发（进行中重复调用返回当前状态），cancel 中止 */
+  'browser:download': { req: { action: 'start' | 'cancel' }; res: BrowserDownloadStatus }
+  'browser:downloadStatus': { req: void; res: BrowserDownloadStatus }
 }
 
 export type Channel = keyof ApiMap
@@ -362,4 +367,6 @@ export interface EventMap {
   'browser:event': unknown
   'workflow:changed': { id: string; reason: 'updated' | 'removed' | 'created' }
   'schedule:notice': ScheduleNotice
+  /** 浏览器内核下载进度（设置页） */
+  'browser:download:event': BrowserDownloadState
 }

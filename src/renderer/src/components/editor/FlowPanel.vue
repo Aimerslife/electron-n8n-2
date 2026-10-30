@@ -367,7 +367,7 @@ function autoLayout(): void {
             @click="addNode(spec.type)"
           >
             <UiIcon :name="spec.icon" class="text-[15px] text-2" />
-            <span class="text-[12px] font-700 text-1">{{ spec.label }}</span>
+            <span class="text-[12px] font-600 text-1">{{ spec.label }}</span>
             <span class="text-[11px] leading-[1.5] text-3">{{ spec.description }}</span>
             <span class="font-[var(--font-mono)] text-[11px] text-3">{{ spec.type }}</span>
           </UiButton>

@@ -44,10 +44,12 @@ test('readHttpConfig：缺省值补齐（含缓存字段）', () => {
   assert.equal(config.cacheKey, '')
 })
 
-test('readHttpConfig：缓存有效期至少 1 秒，且取整', () => {
-  assert.equal(readHttpConfig({ cacheTtlSec: 0 }).cacheTtlSec, 1)
-  assert.equal(readHttpConfig({ cacheTtlSec: -5 }).cacheTtlSec, 1)
+test('readHttpConfig：缓存有效期 0=永不过期，负数/非法回退默认，取整且封顶 30 天', () => {
+  assert.equal(readHttpConfig({ cacheTtlSec: 0 }).cacheTtlSec, 0)
+  assert.equal(readHttpConfig({ cacheTtlSec: -5 }).cacheTtlSec, 300)
   assert.equal(readHttpConfig({ cacheTtlSec: 12.9 }).cacheTtlSec, 12)
+  assert.equal(readHttpConfig({ cacheTtlSec: Number.NaN }).cacheTtlSec, 300)
+  assert.equal(readHttpConfig({ cacheTtlSec: 99_999_999 }).cacheTtlSec, 60 * 60 * 24 * 30)
 })
 
 test('applyQuery：同名参数保留用户写死的值', () => {

@@ -9,6 +9,7 @@
  * 多个引用逐行显示；找不到的字段标黄提示，避免带着错误引用去发请求。
  */
 import UiIconButton from '@/ui/UiIconButton.vue'
+import { api } from '@/lib/api'
 import { typeLabelOf } from '@/lib/expr-drop'
 import { findWorkflowContext, fullText, loadInputPort, pickPath, previewText } from '@/lib/upstream-refs'
 
@@ -168,7 +169,8 @@ const resolvedList = computed<Resolved[]>(() => {
 
 async function copy(item: Resolved): Promise<void> {
   try {
-    await navigator.clipboard.writeText(item.full)
+    // 必须走主进程通道：Electron 44 已移除渲染进程剪贴板，navigator.clipboard 会静默失效
+    await api.clipboard.writeText(item.full)
     copiedPath.value = item.path
     clearTimeout(copyTimer)
     copyTimer = setTimeout(() => (copiedPath.value = ''), 1200)
@@ -191,7 +193,7 @@ async function copy(item: Resolved): Promise<void> {
           <span
             class="min-w-0 flex-1 cursor-text overflow-hidden text-ellipsis whitespace-nowrap"
             :class="!item.found && 'text-[var(--state-warning)]'"
-            :title="item.found ? item.full : undefined"
+            :title="item.found && item.full.length <= 120 ? item.full : undefined"
           >{{ item.text }}</span>
           <UiIconButton
             v-if="item.found"

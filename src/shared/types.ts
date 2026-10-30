@@ -50,6 +50,8 @@ export interface PortDef {
   label: string
   dataType: PortDataType
   required?: boolean
+  /** 自定义映射产生的输出（如请求流的输出映射）：下游可用它区分「上游原生输出」与「映射派生字段」 */
+  custom?: boolean
 }
 
 export interface NodeRetryPolicy {
@@ -160,6 +162,13 @@ export interface ProjectRetryPolicy {
   intervalMs: number
 }
 
+/**
+ * 项目级失败策略（文档 6.2）：
+ *  - continue-independent：失败节点的下游跳过，无依赖分支继续执行（v1.0 固有行为，默认）
+ *  - fail-fast：失败即停，立即取消运行中尚未完成的所有节点（整次运行记为 failed）
+ */
+export type ProjectFailurePolicy = 'continue-independent' | 'fail-fast'
+
 export type CanvasNodeKind = 'workflow' | 'project'
 
 export interface ProjectCanvasNode {
@@ -190,6 +199,8 @@ export interface Project {
   resource: ProjectResourceQuota
   /** 项目级失败重试：节点未单独配置 retry 时生效（M6） */
   retryPolicy: ProjectRetryPolicy
+  /** 项目级失败策略（M6）：失败即停 / 继续执行无依赖分支 */
+  failurePolicy: ProjectFailurePolicy
   /** 调度触发最小间隔（毫秒）：0 = 仅用调度器全局防抖（M6 触发频率限制） */
   minIntervalMs: number
   status: ProjectStatus
@@ -199,6 +210,8 @@ export interface Project {
   nextRunAt: string | null
   /** 最近一次按计划触发的时间（错过调度检查的判据） */
   lastRunAt: string | null
+  /** 调度开关：用户点击过一次正式运行后才允许 cron 自动调度（false = 纯待命） */
+  scheduleArmed: boolean
   createdAt: string
   updatedAt: string
 }
@@ -446,6 +459,11 @@ export interface AppSettings {
   browserDir: string
   maxConcurrentRuns: number
   maxPagesPerProject: number
+  /**
+   * 节点并行度（文档 6.2）：同一运行内无依赖节点的并行上限。
+   * 浏览器节点不受此值并行——同一次运行共享同一个页面会话，runner 会把 browser.* 串行化。
+   */
+  maxNodeConcurrency: number
   memoryLimitMb: number
   memoryPolicy: 'warn' | 'stop'
   headless: boolean
@@ -457,6 +475,11 @@ export interface AppSettings {
    * 留空表示没有分发渠道：设置页会提示未配置，而不是假装检查过。
    */
   updateFeedUrl: string
+  /**
+   * 下载单文件大小上限（MB，R7）：http.request 落盘等流式写入路径按字节数计数，
+   * 超限即中止管道并删除半截文件。0 表示不限制。
+   */
+  maxDownloadSizeMb: number
 }
 
 /** 「检查更新」结果：主进程只做「取版本号 + 比较」，不负责下载安装 */
@@ -492,6 +515,27 @@ export interface AppInfo {
   browserSource: BrowserSource
   browserLabel: string
   browserPath: string | null
+}
+
+/** 浏览器内核下载状态（设置页 Playwright 区块，经 browser:download:event 推送） */
+export interface BrowserDownloadState {
+  phase: 'idle' | 'downloading' | 'done' | 'failed'
+  /** 最近解析到的百分比（0-100）；CLI 未输出进度时停在 0，UI 以阶段文案为主 */
+  percent: number
+  /** 当前阶段描述，如「下载 Chromium r1194」「解压安装」 */
+  message: string
+  error: string | null
+  /** done 后指向浏览器目录内新装内核的可执行文件 */
+  installedPath: string | null
+}
+
+export interface BrowserDownloadStatus extends BrowserDownloadState {
+  /** playwright-core 当前期望的 revision（决定下载目标版本） */
+  expectedRevision: string | null
+  /** 浏览器目录里已就位的最高 revision */
+  installedRevision: string | null
+  /** 安装目标目录（设置里的「浏览器目录」） */
+  installDir: string
 }
 
 /** 单日运行统计（本地时区，正式运行不含测试） */

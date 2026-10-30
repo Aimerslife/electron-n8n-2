@@ -8,9 +8,9 @@
  *     自动获得同一套色板、圆角与焦点环 —— 两条体系不会互相打架。
  *
  * 关键映射（对应 DESIGN.md）：
- *  - primary 色阶 = slate 全阶，其中 primary.color 直接取 950（Ink #020617）：
- *    PrimeVue 所有「主色」形态（主按钮、选中态、分页激活、进度填充）都会落到 Ink，
- *    因此 chrome 里不会混进任何品牌色。
+ *  - primary 色阶 = slate 全阶：PrimeVue 所有「主色」形态（主按钮、选中态、分页激活、
+ *    进度填充）都落到 Ink 族，chrome 里不会混进任何品牌色。
+ *    亮色下激活/文字统一取 800（#1e293b 深灰）降低黑色凸显（用户要求），暗色反转不变。
  *  - borderRadius 的 md/lg/xl 分别落 8/12/16px，一处改完全局圆角阶梯对齐。
  *  - 暗色不是「换色」而是「反转表面逻辑」：面板转 ink 族，主按钮转白底深字。
  */
@@ -38,12 +38,14 @@ const surface = { 0: '#ffffff', ...ink } as const
 /** 状态三件套（Aura 成对约定：tint 作底 / text 作字 / 主色作点与线） */
 const state = {
   light: {
-    primary: { color: ink[950], contrastColor: '#ffffff', hoverColor: ink[900], activeColor: ink[950] },
+    /* 亮色降凸显：Ink 激活/文字整体从 950（#020617 纯黑）降到 700（#334155 深灰），
+       与 tokens.css 的 --surface-inverse / --text-primary 同步；边框走语义变量 */
+    primary: { color: ink[700], contrastColor: '#ffffff', hoverColor: ink[600], activeColor: ink[700] },
     highlight: {
-      background: ink[100],
-      focusBackground: ink[100],
-      color: ink[950],
-      focusColor: ink[950]
+      background: 'var(--surface-chip)',
+      focusBackground: 'var(--surface-chip)',
+      color: ink[700],
+      focusColor: ink[700]
     },
     formField: {
       background: '#ffffff',
@@ -51,11 +53,11 @@ const state = {
       filledBackground: ink[50],
       filledHoverBackground: ink[50],
       filledFocusBackground: ink[50],
-      borderColor: ink[200],
-      hoverBorderColor: ink[300],
+      borderColor: 'var(--border-default)',
+      hoverBorderColor: 'var(--border-strong)',
       focusBorderColor: ink[400],
       invalidBorderColor: '#ef4444',
-      color: ink[700],
+      color: ink[600],
       disabledColor: ink[400],
       placeholderColor: ink[400],
       invalidPlaceholderColor: '#ef4444',
@@ -66,28 +68,30 @@ const state = {
       iconColor: ink[400],
       shadow: 'none'
     },
-    text: { color: ink[950], hoverColor: ink[950], mutedColor: ink[500], hoverMutedColor: ink[700] },
+    text: { color: ink[700], hoverColor: ink[700], mutedColor: ink[500], hoverMutedColor: ink[600] },
     content: {
       background: '#ffffff',
       hoverBackground: ink[50],
-      borderColor: ink[200],
-      color: ink[700],
-      hoverColor: ink[950]
+      borderColor: 'var(--border-default)',
+      color: ink[600],
+      hoverColor: ink[700]
     },
     overlay: {
-      select: { background: '#ffffff', borderColor: ink[200], color: ink[700] },
-      popover: { background: '#ffffff', borderColor: ink[200], color: ink[700] },
-      modal: { background: '#ffffff', borderColor: ink[200], color: ink[700] }
+      /* 浮层背景随主题走：彩色主题（sunset/ocean/…）的 app 表面带主题色，
+         下拉/弹出层不再是一成不变的纯白；亮色下 --surface-app 仍是纯白，外观不变 */
+      select: { background: 'var(--surface-app)', borderColor: 'var(--border-default)', color: ink[600] },
+      popover: { background: 'var(--surface-app)', borderColor: 'var(--border-default)', color: ink[600] },
+      modal: { background: 'var(--surface-panel)', borderColor: 'var(--border-default)', color: ink[600] }
     },
     list: {
       option: {
-        focusBackground: ink[50],
-        selectedBackground: ink[100],
-        selectedFocusBackground: ink[100],
-        color: ink[700],
-        focusColor: ink[950],
-        selectedColor: ink[950],
-        selectedFocusColor: ink[950],
+        focusBackground: 'var(--surface-chip)',
+        selectedBackground: 'var(--surface-selected)',
+        selectedFocusBackground: 'var(--surface-selected)',
+        color: ink[600],
+        focusColor: ink[700],
+        selectedColor: ink[700],
+        selectedFocusColor: ink[700],
         icon: { color: ink[400], focusColor: ink[400] }
       },
       optionGroup: { background: 'transparent', color: ink[400] }
@@ -96,16 +100,16 @@ const state = {
       item: {
         focusBackground: ink[50],
         activeBackground: ink[100],
-        color: ink[700],
-        focusColor: ink[950],
-        activeColor: ink[950],
-        icon: { color: ink[500], focusColor: ink[500], activeColor: ink[950] }
+        color: ink[600],
+        focusColor: ink[700],
+        activeColor: ink[700],
+        icon: { color: ink[500], focusColor: ink[500], activeColor: ink[700] }
       },
       submenuLabel: { background: 'transparent', color: ink[400] },
-      submenuIcon: { color: ink[400], focusColor: ink[400], activeColor: ink[950] }
+      submenuIcon: { color: ink[400], focusColor: ink[400], activeColor: ink[700] }
     },
-    /* 遮罩：墨色半透明（不是纯黑），保证弹窗后面仍是「同一套色族」 */
-    mask: { background: 'rgba(2,6,23,0.32)', color: ink[700] }
+    /* 遮罩：墨色半透明（不是纯黑），走语义变量随主题调淡 */
+    mask: { background: 'var(--surface-scrim)', color: ink[700] }
   },
   dark: {
     /* 暗色反转：主色变白底深字，Ink 依然是「激活信号」 */
@@ -265,12 +269,14 @@ export const AuraPreset = definePreset(Aura, {
         light: {
           root: {
             primary: {
-              background: ink[950],
-              hoverBackground: ink[900],
-              activeBackground: ink[950],
-              borderColor: ink[950],
-              hoverBorderColor: ink[900],
-              activeBorderColor: ink[950],
+              /* 明亮主题：与 UiBadge 同一套主色语言——Ink 深灰底 + 白字（--surface-inverse），
+                 与次要按钮（白底描边）拉开层级；不用硬编码色值，深浅主题各自反转为对应变量 */
+              background: 'var(--surface-inverse)',
+              hoverBackground: 'var(--surface-inverse-hover)',
+              activeBackground: 'var(--surface-inverse-active)',
+              borderColor: 'var(--surface-inverse)',
+              hoverBorderColor: 'var(--surface-inverse-hover)',
+              activeBorderColor: 'var(--surface-inverse-active)',
               color: '#ffffff',
               hoverColor: '#ffffff',
               activeColor: '#ffffff',
@@ -509,10 +515,10 @@ export const AuraPreset = definePreset(Aura, {
       colorScheme: {
         light: {
           root: {
-            background: ink[300],
-            hoverBackground: ink[300],
-            checkedBackground: ink[950],
-            checkedHoverBackground: ink[900],
+            background: 'var(--border-strong)',
+            hoverBackground: 'var(--border-strong)',
+            checkedBackground: 'var(--surface-inverse)',
+            checkedHoverBackground: 'var(--surface-inverse-hover)',
             borderColor: 'transparent',
             hoverBorderColor: 'transparent',
             checkedBorderColor: 'transparent',
@@ -559,8 +565,8 @@ export const AuraPreset = definePreset(Aura, {
       root: { fontSize: '11px', fontWeight: '600', padding: '3px 8px', gap: '4px', borderRadius: '6px' },
       colorScheme: {
         light: {
-          primary: { background: ink[950], color: '#ffffff' },
-          secondary: { background: ink[100], color: ink[700] }
+          primary: { background: 'var(--surface-inverse)', color: '#ffffff' },
+          secondary: { background: ink[100], color: ink[600] }
         },
         dark: {
           primary: { background: '#ffffff', color: ink[950] },
@@ -589,9 +595,9 @@ export const AuraPreset = definePreset(Aura, {
       bodyCell: { padding: '12px 16px' },
       colorScheme: {
         light: {
-          headerCell: { background: 'transparent', hoverBackground: 'transparent', borderColor: ink[200], color: ink[500] },
-          row: { background: 'transparent', hoverBackground: ink[50], color: ink[700] },
-          bodyCell: { borderColor: ink[200] },
+          headerCell: { background: 'transparent', hoverBackground: 'transparent', borderColor: 'var(--border-default)', color: ink[500] },
+          row: { background: 'transparent', hoverBackground: ink[50], color: ink[600] },
+          bodyCell: { borderColor: 'var(--border-default)' },
           columnTitle: { fontWeight: '500' }
         },
         dark: {

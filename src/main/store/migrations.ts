@@ -206,6 +206,26 @@ export const migrations: Migration[] = [
         CREATE INDEX IF NOT EXISTS idx_workflow_folder ON workflow(folder);
       `)
     }
+  },
+  {
+    version: 10,
+    name: 'project-schedule-armed',
+    up(db) {
+      // 「点击运行后才参与自动调度」：已发布项目配置了 cron 也不会被调度器触发，
+      // 直到用户在面板上点击过一次运行（正式运行）点亮该开关。
+      // 存量项目统一回到未点亮态，需要手动运行一次后恢复自动调度。
+      db.exec(`ALTER TABLE project ADD COLUMN schedule_armed INTEGER NOT NULL DEFAULT 0`)
+    }
+  },
+  {
+    version: 11,
+    name: 'project-failure-policy',
+    up(db) {
+      // M6「项目可配置失败处理」：fail-fast = 失败即停（取消其余节点）；
+      // continue-independent = 继续执行无依赖分支（v1.0 的固有行为）。
+      // 存量项目 NULL → 读取侧回退 continue-independent，行为不变。
+      db.exec(`ALTER TABLE project ADD COLUMN failure_policy TEXT`)
+    }
   }
 ]
 
