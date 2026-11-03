@@ -135,6 +135,12 @@ export function registerBrowserIpc(): void {
   )
 
   handle(
+    CH.browser.saveState,
+    ({ sessionId }) => browserPool.require(sessionId).persistStorageState(),
+    zSessionPayload
+  )
+
+  handle(
     CH.browser.selectorFor,
     async ({ sessionId, selector }) => {
       const generated = await browserPool.require(sessionId).selectorFor(selector)

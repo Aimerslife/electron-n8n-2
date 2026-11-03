@@ -1,3 +1,4 @@
+import type { HttpCacheRecord } from '@shared/types'
 import { getDb } from '../db'
 import { nowIso } from '../../utils/id'
 
@@ -10,17 +11,10 @@ import { nowIso } from '../../utils/id'
  *  - 存**整个节点输出**（status/body/headers/cookies/raw + 输出映射），命中时原样返回，
  *    下游拿到的数据与上一次完全一致，不需要任何额外拼装。
  *  - 过期时间用毫秒时间戳，读取时顺手清理过期项，避免表无限增长。
+ *
+ * 记录契约在 @shared/types（渲染层「缓存数据」栏与执行器共用），这里仅转发导出。
  */
-export interface HttpCacheRecord {
-  key: string
-  method: string
-  url: string
-  status: number
-  output: unknown
-  createdAt: string
-  /** 过期时间（毫秒时间戳）；0 = 永不过期（未设置超时，一直输出这份原始数据） */
-  expiresAt: number
-}
+export type { HttpCacheRecord }
 
 interface HttpCacheRow {
   key: string
@@ -90,5 +84,14 @@ export const httpCacheDao = {
   /** 清理所有已过期记录（写入前调用，成本可控）；expires_at = 0 的永久缓存不清理 */
   prune(now = Date.now()): void {
     getDb().prepare('delete from http_cache where expires_at > 0 and expires_at <= ?').run(now)
+  },
+
+  /** 全量列表（最新在前，上限 100 条）：供编辑器「缓存数据」栏展示；读取时顺手清理过期项 */
+  list(now = Date.now()): HttpCacheRecord[] {
+    httpCacheDao.prune(now)
+    const rows = getDb()
+      .prepare('select * from http_cache order by created_at desc limit 100')
+      .all() as HttpCacheRow[]
+    return rows.map(mapRow).filter((row): row is HttpCacheRecord => row !== null)
   }
 }

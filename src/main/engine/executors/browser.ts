@@ -6,10 +6,11 @@
  */
 import { existsSync, mkdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import type { FrameLocator, Locator, Page } from 'playwright-core'
+import type { Frame, FrameLocator, Locator, Page } from 'playwright-core'
 import type { NodeExecutor, RunContext } from '../registry'
 import { resolveTemplate } from '../template'
 import { browserPool } from '../../playwright/pool'
+import { frameChainOf } from '../../playwright/frame-chain'
 import { workflowDao } from '../../store/dao/workflow.dao'
 import { BrowserSession } from '../../playwright/session'
 import { browserLog } from '../../utils/logger'
@@ -205,8 +206,50 @@ function locatorRoot(page: Page, config: Record<string, unknown>): Page | FrameL
   return root
 }
 
-/** 取节点目标元素的 locator（自动带上 iframe 作用域） */
-function nodeLocator(page: Page, config: Record<string, unknown>, selector: string): Locator {
+/**
+ * 没配「所在 iframe」时，自动识别元素实际落在哪个 iframe 里。
+ *
+ * 规则刻意保守：主文档一个都匹配不上，且**恰好只有一个**子 frame 命中，才把它的
+ * iframe 链写回配置。多个 frame 都命中说明无法确定归属，交回用户手填，
+ * 宁可报「找不到元素」，也不要在错误的文档里点到同名元素。
+ */
+async function adoptFrameScope(
+  page: Page,
+  config: Record<string, unknown>,
+  selector: string
+): Promise<void> {
+  if (!selector || String(config.frameSelector ?? '').trim()) return
+  const inMain = await page.locator(selector).count().catch(() => 0)
+  if (inMain > 0) return
+
+  const hits: Frame[] = []
+  for (const frame of page.frames()) {
+    if (frame === page.mainFrame()) continue
+    const count = await frame.locator(selector).count().catch(() => 0)
+    if (count > 0) hits.push(frame)
+  }
+  if (hits.length !== 1) {
+    if (hits.length > 1) {
+      browserLog.warn(
+        `选择器「${selector}」在 ${hits.length} 个 iframe 中同时命中，无法自动确定归属，请在节点里手动填写「所在 iframe」`
+      )
+    }
+    return
+  }
+
+  const chain = await frameChainOf(hits[0]).catch(() => [])
+  if (!chain.length) return
+  config.frameSelector = chain.join(' >> ')
+  browserLog.info(`选择器「${selector}」已自动识别为 iframe 内元素：${config.frameSelector}`)
+}
+
+/** 取节点目标元素的 locator（自动带上 iframe 作用域，必要时先探测所属 iframe） */
+async function nodeLocator(
+  page: Page,
+  config: Record<string, unknown>,
+  selector: string
+): Promise<Locator> {
+  await adoptFrameScope(page, config, selector)
   return locatorRoot(page, config).locator(selector)
 }
 
@@ -275,7 +318,8 @@ export const browserClickExecutor: NodeExecutor = {
     const page = await acquirePage(ctx)
     const selector = String(node.config.selector)
     const timeout = numeric(node.config.timeoutMs, ctx.defaultTimeoutMs)
-    await nodeLocator(page, node.config, selector).click({
+    const locator = await nodeLocator(page, node.config, selector)
+    await locator.click({
       timeout,
       button: (node.config.button as 'left' | 'right' | 'middle') ?? 'left',
       clickCount: numeric(node.config.clickCount, 1)
@@ -294,7 +338,8 @@ export const browserFillExecutor: NodeExecutor = {
     const raw = node.config.value
     // 支持上游数据注入：值形如 {{input.xxx}} 时从上下文取值
     const value = resolveTemplate(String(raw ?? ''), ctx)
-    await nodeLocator(page, node.config, selector).fill(value, {
+    const locator = await nodeLocator(page, node.config, selector)
+    await locator.fill(value, {
       timeout: numeric(node.config.timeoutMs, ctx.defaultTimeoutMs)
     })
     return { value }
@@ -307,7 +352,8 @@ export const browserHoverExecutor: NodeExecutor = {
   async run(ctx, node) {
     throwIfAborted(ctx)
     const page = await acquirePage(ctx)
-    await nodeLocator(page, node.config, String(node.config.selector)).hover({
+    const locator = await nodeLocator(page, node.config, String(node.config.selector))
+    await locator.hover({
       timeout: numeric(node.config.timeoutMs, ctx.defaultTimeoutMs)
     })
     return { hovered: true }
@@ -328,7 +374,8 @@ export const browserWaitExecutor: NodeExecutor = {
     const page = await acquirePage(ctx)
     const selector = String(node.config.selector ?? '').trim()
     if (!selector) throw new Error('等待元素模式下必须提供选择器')
-    await nodeLocator(page, node.config, selector).waitFor({ state: 'visible', timeout })
+    const locator = await nodeLocator(page, node.config, selector)
+    await locator.waitFor({ state: 'visible', timeout })
     return { waited: true }
   }
 }
@@ -363,6 +410,7 @@ export const browserCheckExecutor: NodeExecutor = {
     try {
       // 元素类模式（visible / text）跟随 iframe 作用域；cookie / url 模式与 frame 无关。
       // 放在 try 内：frameSelector 写错也只是「不满足」，不能把整次运行打断。
+      if (mode !== 'cookie' && mode !== 'url') await adoptFrameScope(page, node.config, selector)
       const root = locatorRoot(page, node.config)
       if (mode === 'cookie') {
         const cookies = await page.context().cookies()
@@ -443,12 +491,14 @@ export const browserAuthExecutor: NodeExecutor = {
     let decided = false
 
     // waitFor 而不是 isVisible：登录标记元素常在导航后异步渲染，要给它一个超时窗口
-    const loginMarkVisible = async (): Promise<boolean> =>
-      nodeLocator(page, node.config, checkSelector)
+    const loginMarkVisible = async (): Promise<boolean> => {
+      const locator = await nodeLocator(page, node.config, checkSelector)
+      return locator
         .first()
         .waitFor({ state: 'visible', timeout })
         .then(() => true)
         .catch(() => false)
+    }
 
     // 只要启用了凭证复用就去探测：没有快照也要探，因为「没有快照」不等于「会话一定未登录」
     //（同一运行里更早的节点可能刚登录完）。探测失败才退回快照判定。
@@ -597,7 +647,7 @@ export const browserExtractExecutor: NodeExecutor = {
     const mode = String(node.config.mode ?? 'text')
     const multiple = node.config.multiple === true
     const timeout = numeric(node.config.timeoutMs, ctx.defaultTimeoutMs)
-    const locator = nodeLocator(page, node.config, selector)
+    const locator = await nodeLocator(page, node.config, selector)
 
     if (!multiple) {
       await locator.first().waitFor({ state: 'attached', timeout })
@@ -630,7 +680,8 @@ export const browserScreenshotExecutor: NodeExecutor = {
     const file = join(screenshotDir(ctx), `${ctx.runId}-${node.id}.png`)
     const selector = String(node.config.selector ?? '').trim()
     if (selector) {
-      await nodeLocator(page, node.config, selector).screenshot({ path: file })
+      const locator = await nodeLocator(page, node.config, selector)
+      await locator.screenshot({ path: file })
     } else {
       await page.screenshot({ path: file, fullPage: node.config.fullPage === true })
     }
@@ -661,7 +712,8 @@ export const browserDownloadExecutor: NodeExecutor = {
     const page = await acquirePage(ctx)
     const timeout = numeric(node.config.timeoutMs, 60_000)
     const downloadPromise = page.waitForEvent('download', { timeout })
-    await nodeLocator(page, node.config, String(node.config.selector)).click({ timeout })
+    const trigger = await nodeLocator(page, node.config, String(node.config.selector))
+    await trigger.click({ timeout })
     const download = await downloadPromise
     const dir = join(ctx.downloadDir, 'downloads')
     mkdirSync(dir, { recursive: true })
@@ -703,7 +755,7 @@ export const browserUploadExecutor: NodeExecutor = {
     const missing = paths.filter((item) => !existsSync(item))
     if (missing.length) throw new Error(`本地文件不存在：${missing.join('、')}`)
 
-    const locator = nodeLocator(page, node.config, String(node.config.selector))
+    const locator = await nodeLocator(page, node.config, String(node.config.selector))
     await locator.setInputFiles(paths.length === 1 ? paths[0] : paths, { timeout })
     return { path: paths.length === 1 ? paths[0] : paths }
   }

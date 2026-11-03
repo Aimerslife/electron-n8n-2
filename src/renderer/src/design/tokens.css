@@ -179,6 +179,12 @@
   --shadow-float: 0 8px 24px rgba(2, 6, 23, 0.07);
   --pressed-inset: inset 0 1px 2px rgba(2, 6, 23, 0.05);
 
+  /* 键帽（UiKbd）：浅灰实心面 + 一道极淡的描边 = 键帽轮廓，不做立体光照
+     单独出 token 而不是直接吃 surface：键帽要始终中性，不跟着彩色主题变色 */
+  --keycap-face: #ecedef;
+  --keycap-edge: #d7dbe1;
+  --keycap-shadow: rgba(2, 6, 23, 0.05);
+
   /* 图形辅助 */
   --canvas-dot: rgba(2, 6, 23, 0.12);
   --canvas-grid: rgba(2, 6, 23, 0.05);
@@ -439,6 +445,11 @@
   --shadow-2: 0 4px 12px rgba(0, 0, 0, 0.5);
   --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.6);
   --pressed-inset: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+
+  /* 键帽：暗色下面要比所在表面亮一档才读得出「浮在上面」，描边改成半透明白 */
+  --keycap-face: #232c3a;
+  --keycap-edge: rgba(248, 250, 252, 0.16);
+  --keycap-shadow: rgba(0, 0, 0, 0.45);
 
   --canvas-dot: rgba(248, 250, 252, 0.14);
   --canvas-grid: rgba(248, 250, 252, 0.04);

@@ -78,15 +78,15 @@ const ANY_IN: PortDef[] = [{ key: 'input', label: '输入', dataType: 'any' }]
  *
  * Playwright 的 locator 不会自动穿透 iframe：`page.locator()` 只能看到主文档。
  * 使用这个字段后，节点改为在 `page.frameLocator(frameSelector)` 内部查找元素。
- * 刻意用 kind: 'text' 而不是 'selector'：拾取器目前只在主文档工作，
- * 给它配拾取按钮会让人误以为 iframe 内的元素也能拾取。
+ * 用 kind: 'text' 而不是 'selector'：这里存的是 iframe 选择器链（`>>` 串联），
+ * 不是元素选择器，所以不挂元素拾取按钮；拾取 iframe 内元素时由拾取器自动回填。
  */
 const FRAME_FIELD: NodeFieldSpec = {
   key: 'frameSelector',
   label: '所在 iframe',
   kind: 'text',
   placeholder: '#amzv-web',
-  hint: '留空 = 主页面。可直接在页面里拾取 iframe 内元素，会自动回填；嵌套用 >> 串联，如 #outer >> #inner'
+  hint: '留空 = 主页面（运行时也会自动识别 iframe 归属）。可直接在页面里拾取 iframe 内元素自动回填；嵌套用 >> 串联，如 #outer >> #inner'
 }
 
 export const NODE_SPECS: NodeSpec[] = [

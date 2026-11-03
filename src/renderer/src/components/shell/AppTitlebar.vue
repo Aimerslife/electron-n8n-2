@@ -8,10 +8,11 @@
  * 三个窗口按钮共用同一串工具类，写成常量而不是复制三遍：
  * UnoCSS 扫描的是文件文本，script 里的完整类名同样会被收集。
  */
-import { computed } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, nextTick, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
+import { useTabsStore, type TabItem } from '@/stores/tabs'
 import { api } from '@/lib/api'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import UiButton from '@/ui/UiButton.vue'
@@ -22,6 +23,56 @@ import { shortPath } from '@/lib/format'
 const settings = useSettingsStore()
 const ui = useUiStore()
 const route = useRoute()
+const router = useRouter()
+const tabs = useTabsStore()
+
+/* 标签页：路由变化落到激活标签（侧栏导航 = 在当前标签里跳转），点标签 = 路由跳转 */
+watch(
+  () => route.fullPath,
+  () => tabs.syncRoute(route),
+  { immediate: true }
+)
+
+function selectTab(tab: TabItem): void {
+  tabs.select(tab.id)
+  if (route.fullPath !== tab.path) void router.push(tab.path)
+}
+
+/** 「+」：新建标签默认打开运行页；重复路径只会激活已有标签 */
+function newTab(): void {
+  tabs.open('/dashboard')
+  if (route.fullPath !== '/dashboard') void router.push('/dashboard')
+}
+
+function closeTab(tab: TabItem): void {
+  const wasActive = tabs.activeId === tab.id
+  tabs.close(tab.id)
+  if (wasActive && tabs.active && route.fullPath !== tabs.active.path) {
+    void router.push(tabs.active.path)
+  }
+}
+
+/* ---- 标签重命名：双击标题进入行内编辑，Enter/失焦提交、Esc 取消 ---- */
+const editingId = ref('')
+const editDraft = ref('')
+const editInputEl = ref<HTMLInputElement | null>(null)
+
+function setEditRef(el: unknown): void {
+  editInputEl.value = (el as HTMLInputElement | null) ?? null
+}
+
+async function startEdit(tab: TabItem): Promise<void> {
+  editingId.value = tab.id
+  editDraft.value = tab.title
+  await nextTick()
+  editInputEl.value?.focus()
+  editInputEl.value?.select()
+}
+
+function commitEdit(): void {
+  if (editingId.value) tabs.rename(editingId.value, editDraft.value)
+  editingId.value = ''
+}
 
 const isMac = computed(() => settings.appInfo?.platform === 'darwin')
 
@@ -105,18 +156,62 @@ async function openWorkspace(): Promise<void> {
       />
     </div>
 
-    <div class="flex h-full min-w-0 flex-1 items-center justify-center px-[12px]">
-      <!-- 路由芯片：标题栏里的「我在哪」指示器，只做显示与复制，不参与导航 -->
+    <!-- 标签页条：容器保持 drag-region（标签之间的空隙可拖动窗口），只有标签本身可点 -->
+    <div class="flex h-full min-w-0 flex-1 items-center gap-[6px] px-[8px]">
+      <!-- 自然宽度（不 flex-1）：+ 与路由芯片紧跟最后一个标签，剩余空间留给窗口拖动 -->
+      <div class="flex min-w-0 flex-none items-center gap-[4px] overflow-hidden">
+        <div
+          v-for="tab in tabs.tabs"
+          :key="tab.id"
+          class="no-drag group inline-flex h-[26px] max-w-[160px] min-w-0 cursor-pointer items-center gap-[6px] rounded-[var(--r-field)] border px-[9px] text-[11px] font-600 transition-colors duration-[var(--t-fast)]"
+          :class="
+            tab.id === tabs.activeId
+              ? 'border-hairline bg-surface text-1'
+              : 'border-transparent text-2 hover:bg-subtle hover:text-1'
+          "
+          :title="tab.path"
+          @click="selectTab(tab)"
+          @click.middle="closeTab(tab)"
+        >
+          <!-- 双击标题重命名：编辑态渲染输入框（v-for 内的 ref 用函数式赋值，避免收集成数组） -->
+          <input
+            v-if="editingId === tab.id"
+            :ref="setEditRef"
+            v-model="editDraft"
+            class="no-drag h-[18px] w-[90px] min-w-0 rounded-[4px] border border-hairline bg-surface px-[4px] text-[11px] font-600 text-1 outline-none"
+            @click.stop
+            @blur="commitEdit"
+            @keydown.enter.prevent="commitEdit"
+            @keydown.esc="editingId = ''"
+          />
+          <span
+            v-else
+            class="min-w-0 flex-1 cursor-text overflow-hidden text-ellipsis whitespace-nowrap"
+            title="双击重命名"
+            @dblclick.stop="startEdit(tab)"
+          >{{ tab.title }}</span>
+          <span
+            class="no-drag flex h-[16px] w-[16px] flex-none items-center justify-center rounded-[4px] text-3 opacity-0 transition-colors duration-[var(--t-fast)] group-hover:opacity-100 hover:bg-[var(--surface-selected)] hover:text-1"
+            :class="tab.id === tabs.activeId && 'opacity-100'"
+            title="关闭标签页（中键同效）"
+            @click.stop="closeTab(tab)"
+          >
+            <UiIcon name="times" size="10" />
+          </span>
+        </div>
+      </div>
+      <UiIconButton icon="plus" size="sm" variant="ghost" title="新建标签页" @click="newTab" />
+
+      <!-- 路由芯片：紧跟标签条（不再贴窗口右缘），只做显示与复制，不参与导航 -->
       <UiButton
         v-if="viewFile"
         variant="bare"
-        class="inline-flex h-[22px] max-w-full min-w-0 cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[var(--r-chip)] border border-transparent px-[8px] font-[var(--font-mono)] text-[11px] text-3 transition-colors duration-[var(--t-fast)] hover:border-hairline hover:bg-surface hover:text-body focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
+        class="no-drag ml-[2px] inline-flex h-[22px] max-w-[600px] min-w-0 flex-none cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[var(--r-chip)] border border-transparent px-[8px] font-[var(--font-mono)] text-[11px] text-3 transition-colors duration-[var(--t-fast)] hover:border-hairline hover:bg-surface hover:text-body focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
         :title="`${routeDetail}\n点击复制`"
         @click="copyRoute"
       >
         <UiIcon name="code" class="flex-none" />
         <span class="overflow-hidden text-ellipsis whitespace-nowrap flex-[0_1_auto]">{{ routePath }}</span>
-        <!-- 文件名退到更弱的层级；窗口窄时它先被裁掉（flex-shrink 2） -->
         <span class="flex-none text-3">→</span>
         <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap flex-[0_2_auto] text-3">{{ viewFile }}</span>
       </UiButton>

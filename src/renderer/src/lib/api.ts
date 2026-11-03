@@ -163,6 +163,12 @@ export const api = {
     preview: (expr: string, tz?: string | null, count?: number) =>
       invoke(CH.schedule.preview, { expr, tz: tz ?? null, count: count ?? 3 })
   },
+  http: {
+    /** 请求流响应缓存列表（编辑器「缓存数据」栏；只读，写入/失效由执行器管理） */
+    cacheList: () => invoke(CH.http.cacheList),
+    /** 删除单条缓存：删除后下次运行必然直连重取 */
+    cacheRemove: (key: string) => invoke(CH.http.cacheRemove, { key })
+  },
   log: {
     list: (query?: import('@shared/api').LogQuery) => invoke(CH.log.list, query ?? {}),
     detail: (runId: string) => invoke(CH.log.detail, { runId }),
@@ -211,6 +217,8 @@ export const api = {
     downloadStatus: () => invoke(CH.browser.downloadStatus),
     highlight: (sessionId: string, selector: string | null, mode?: 'hover' | 'pick', scroll?: boolean) =>
       invoke(CH.browser.highlight, { sessionId, selector, mode, scroll }),
+    /** 立刻把当前会话的登录态落盘（编辑器内手动登录后保存） */
+    saveState: (sessionId: string) => invoke(CH.browser.saveState, { sessionId }),
     selectorFor: (sessionId: string, selector: string) =>
       invoke(CH.browser.selectorFor, { sessionId, selector }),
     elementAt: (sessionId: string, x: number, y: number) =>

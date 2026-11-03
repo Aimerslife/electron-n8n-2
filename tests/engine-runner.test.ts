@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict'
 import os from 'node:os'
 import { registry, type NodeOutput, type RunContext } from '../src/main/engine/registry'
+import { pruneGraphToAncestors } from '../src/main/engine/prune'
 import { PauseGate, runGraph } from '../src/main/engine/runner'
 import type { WorkflowEdge, WorkflowNode } from '../src/shared/types'
 
@@ -209,6 +210,36 @@ await test('并行：concurrency=1（默认）时无依赖节点串行', async (
   assert.ok(!overlaps(sa, sb), '默认串行：区间不应重叠')
 })
 
+await test('菱形依赖：汇合点等待两条支路全部完成才开始', async () => {
+  const a = node('test.echo', 'A')
+  const b = node('test.slow', 'B')
+  const c = node('test.echo', 'C')
+  const d = node('test.echo', 'D')
+  const { opts } = baseOpts([a, b, c, d], [edge(a, b), edge(a, c), edge(b, d), edge(c, d)])
+  const result = await runGraph(opts)
+  assert.equal(result.status, 'success')
+  const [sa] = spans.get('test.echo')!.slice(0, 1)
+  const [sb] = spans.get('test.slow')!
+  const [, sc] = spans.get('test.echo')!.slice(1)
+  const [sd] = spans.get('test.echo')!.slice(2)
+  assert.ok(sb.start >= sa.end, 'B 应在 A 之后开始')
+  assert.ok(sd.start >= sb.end && sd.start >= sc.end, 'D 必须等 B、C 都结束：D 入边才放行入度')
+})
+
+await test('环：死环节点落 skipped 不死锁，环外节点照常执行', async () => {
+  // A→B→A 组成无入口的强连通分量：Kahn 凑不出入度 0，调度循环直接跳过它们
+  const ra = node('test.echo', 'RA')
+  const rb = node('test.echo', 'RB')
+  const ok = node('test.slow', 'OK')
+  const { opts } = baseOpts([ra, rb, ok], [edge(ra, rb), edge(rb, ra)])
+  const result = await runGraph(opts)
+  assert.equal(result.status, 'success', '死环不是失败：没有节点报错，只是不可达')
+  assert.equal(result.nodeStatuses[ok.id], 'success', '环外节点不受影响')
+  assert.equal(result.nodeStatuses[ra.id], 'skipped')
+  assert.equal(result.nodeStatuses[rb.id], 'skipped')
+  assert.equal(result.error, null)
+})
+
 /* ---------------- 浏览器节点串行锁 ---------------- */
 
 await test('并行：browser.* 节点仍串行（共享页面会话不可并发操作）', async () => {
@@ -276,6 +307,63 @@ await test('fail-fast：失败即停，未执行节点落 skipped，运行记 fa
   )
 })
 
+/* ---------------- stopAtNodeKey 剪枝（engine/prune.ts） ---------------- */
+
+await test('剪枝：保留目标节点及其全部上游，下游与无关分支裁掉', async () => {
+  const a = node('test.echo', 'A')
+  const b = node('test.echo', 'B')
+  const c = node('test.echo', 'C')
+  const d = node('test.echo', 'D')
+  const x = node('test.echo', 'X')
+  const y = node('test.echo', 'Y')
+  const pruned = pruneGraphToAncestors(
+    { nodes: [a, b, c, d, x, y], edges: [edge(a, b), edge(b, c), edge(c, d), edge(x, y)] },
+    c.id
+  )
+  assert.deepEqual(
+    pruned.nodes.map((n) => n.id).sort(),
+    [a.id, b.id, c.id].sort(),
+    '只保留 C 与其祖先 A、B'
+  )
+  assert.deepEqual(
+    pruned.edges.map((e) => e.id).sort(),
+    [edge(a, b).id, edge(b, c).id].sort(),
+    '边随节点裁剪：A→B、B→C 保留，其余裁掉'
+  )
+})
+
+await test('剪枝：多上游汇聚时所有祖先闭包都保留', async () => {
+  const a = node('test.echo', 'A')
+  const b = node('test.echo', 'B')
+  const c = node('test.echo', 'C')
+  const pruned = pruneGraphToAncestors(
+    { nodes: [a, b, c], edges: [edge(a, c), edge(b, c)] },
+    c.id
+  )
+  assert.equal(pruned.nodes.length, 3, '汇聚点的两条上游都要保留')
+  assert.equal(pruned.edges.length, 2)
+})
+
+await test('剪枝：目标节点不存在时报错并带上节点 key', async () => {
+  const a = node('test.echo', 'A')
+  assert.throws(
+    () => pruneGraphToAncestors({ nodes: [a], edges: [] }, 'ghost'),
+    /执行目标节点不存在：ghost/
+  )
+})
+
+await test('剪枝 × 调度：裁剪后的子图喂给 runner，下游不执行', async () => {
+  const a = node('test.echo', 'A')
+  const b = node('test.echo', 'B')
+  const c = node('test.echo', 'C')
+  const graph = { nodes: [a, b, c], edges: [edge(a, b), edge(b, c)] }
+  const { opts } = baseOpts(graph.nodes, graph.edges)
+  const result = await runGraph({ ...opts, graph: pruneGraphToAncestors(graph, b.id) })
+  assert.equal(result.status, 'success')
+  assert.equal(result.nodeStatuses[c.id], undefined, 'C 已被裁出子图，状态表里不存在')
+  assert.equal(attempts.get('test.echo'), 2, '只执行 A、B（执行到此为止）')
+})
+
 /* ---------------- 重试与超时 ---------------- */
 
 await test('节点重试：前两次失败第三次成功，最终 success', async () => {
@@ -308,6 +396,34 @@ await test('节点超时：执行器挂起超过 timeoutMs 则 failed', async ()
   assert.ok(logs.length > 0)
 })
 
+await test('项目级默认重试：节点未配 retry 时套用 defaultRetry', async () => {
+  const flaky = node('test.flaky', 'F')
+  const { opts } = baseOpts([flaky], [])
+  const result = await runGraph({ ...opts, defaultRetry: { count: 2, intervalMs: 1 } })
+  assert.equal(result.status, 'success', 'defaultRetry 的 2 次重试正好兜住 flaky 的前两次失败')
+  assert.equal(attempts.get('test.flaky'), 3)
+})
+
+await test('节点级 retry 优先于 defaultRetry：不会被项目级策略放大', async () => {
+  const bad = node('test.fail', 'B')
+  bad.retry = { count: 1, intervalMs: 1 }
+  const { opts } = baseOpts([bad], [])
+  const result = await runGraph({ ...opts, defaultRetry: { count: 5, intervalMs: 1 } })
+  assert.equal(result.status, 'failed')
+  assert.equal(attempts.get('test.fail'), 2, '节点自身配了 count:1 → 共 2 次，而非 defaultRetry 的 6 次')
+})
+
+await test('重试间隔 intervalMs 生效：重试之间真实等待', async () => {
+  const bad = node('test.fail', 'B')
+  bad.retry = { count: 2, intervalMs: 60 }
+  const { opts } = baseOpts([bad], [])
+  const result = await runGraph(opts)
+  assert.equal(result.status, 'failed')
+  assert.equal(attempts.get('test.fail'), 3)
+  // 两次重试间隔：≥ 2×60ms（留 20ms 调度余量）
+  assert.ok(result.durationMs >= 100, `总耗时应包含重试等待：${result.durationMs}ms`)
+})
+
 /* ---------------- 暂停门 ---------------- */
 
 await test('暂停门：pause 后图停在节点边界，resume 后完成', async () => {
@@ -323,6 +439,23 @@ await test('暂停门：pause 后图停在节点边界，resume 后完成', asyn
   const result = await pending
   assert.equal(result.status, 'success')
   assert.equal(attempts.get('test.echo'), 2)
+})
+
+await test('暂停门：运行中暂停不打断在途节点，跑完后停在下一节点边界', async () => {
+  const a = node('test.slow', 'A') // 120ms 在途
+  const b = node('test.echo', 'B')
+  const gate = new PauseGate()
+  const { opts } = baseOpts([a, b], [edge(a, b)])
+  const pending = runGraph({ ...opts, pauseGate: gate })
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  gate.pause() // A 正在执行：暂停不得打断半步
+  await new Promise((resolve) => setTimeout(resolve, 180))
+  assert.equal(attempts.get('test.slow'), 1, '在途节点应完整跑完')
+  assert.equal(attempts.get('test.echo'), 0, '后续节点应停在边界上不开始')
+  gate.resume()
+  const result = await pending
+  assert.equal(result.status, 'success')
+  assert.equal(attempts.get('test.echo'), 1, 'resume 后从边界继续')
 })
 
 /* ---------------- 分支与循环编排 ---------------- */

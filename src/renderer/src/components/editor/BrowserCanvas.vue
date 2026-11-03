@@ -50,6 +50,25 @@ function openShot(shot: RunNodeShot): void {
   shotsOpen.value = false
 }
 
+/** 当前回看的是第几张：角标计数与左右切换都用它 */
+const shotIndex = computed(() => {
+  const current = activeShot.value
+  if (!current) return -1
+  return runShots.value.findIndex((shot) => shot.ts === current.ts)
+})
+
+/** 左右切换回看：首尾循环，连看几张不用回过程面板重新点卡片 */
+function stepShot(delta: 1 | -1): void {
+  const list = runShots.value
+  if (!list.length) return
+  const index = shotIndex.value
+  if (index < 0) {
+    activeShot.value = delta === 1 ? list[0] : list[list.length - 1]
+    return
+  }
+  activeShot.value = list[(index + delta + list.length) % list.length]
+}
+
 // 换了运行 / 重新开跑后，旧快照会被清掉，此时回看态必须一起退出，否则舞台停在幽灵画面上
 watch(runShots, (next) => {
   const current = activeShot.value
@@ -273,6 +292,8 @@ function onProxyPaste(event: ClipboardEvent): void {
 }
 
 function onKeyDown(event: KeyboardEvent): void {
+  // 回看态不转发按键：否则方向键/字符会打到后台运行页面上
+  if (activeShot.value) return
   if (!store.sessionId) return
   // 组合中的按键属于输入法，转发拼音会变成在页面里打一串无关字母
   if (event.isComposing || composing) return
@@ -526,6 +547,32 @@ const ui = useUiStore()
           @click="activeShot = null"
         >
           <UiIcon name="times" />
+        </UiButton>
+      </div>
+
+      <!-- 快照翻页：左右逐张看，浮在画布底部中间 -->
+      <div
+        v-if="activeShot && !shotsOpen"
+        class="absolute bottom-[12px] left-1/2 z-[var(--z-popover)] inline-flex -translate-x-1/2 select-none items-center gap-[2px] rounded-[var(--r-chip)] border border-hairline bg-surface px-[4px] py-[2px] text-2 shadow-[var(--shadow-2)]"
+      >
+        <UiButton
+          variant="bare"
+          class="inline-flex cursor-pointer p-[5px] text-2 transition-colors duration-[var(--t-fast)] hover:text-1"
+          :title="t('editor.browser.shotPrev')"
+          @click="stepShot(-1)"
+        >
+          <UiIcon name="chevron-left" />
+        </UiButton>
+        <span class="min-w-[46px] text-center font-[var(--font-mono)] tabular text-[11px]">
+          {{ shotIndex + 1 }} / {{ runShots.length }}
+        </span>
+        <UiButton
+          variant="bare"
+          class="inline-flex cursor-pointer p-[5px] text-2 transition-colors duration-[var(--t-fast)] hover:text-1"
+          :title="t('editor.browser.shotNext')"
+          @click="stepShot(1)"
+        >
+          <UiIcon name="chevron-right" />
         </UiButton>
       </div>
 

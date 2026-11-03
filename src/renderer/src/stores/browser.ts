@@ -268,6 +268,16 @@ export const useBrowserStore = defineStore('browser', () => {
     await api.browser.setViewport(sessionId.value, next)
   }
 
+  /** 立刻保存当前会话的登录态（不等关闭浏览器）；无会话时返回未保存 */
+  async function saveState(): Promise<{ saved: boolean; cookies: number; key: string }> {
+    if (!sessionId.value) return { saved: false, cookies: 0, key: '' }
+    const result = await api.browser.saveState(sessionId.value)
+    if (result.saved) {
+      pushStatus('info', `登录态已保存（${result.cookies} 个 Cookie）`)
+    }
+    return result
+  }
+
   async function loadTree(): Promise<void> {
     if (!sessionId.value) return
     loadingTree.value = true
@@ -384,6 +394,7 @@ export const useBrowserStore = defineStore('browser', () => {
     reload,
     setPicking,
     applyViewport,
+    saveState,
     loadTree,
     highlight,
     elementAt,

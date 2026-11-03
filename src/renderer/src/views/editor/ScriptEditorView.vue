@@ -13,7 +13,6 @@ import { SCRIPT_EXPR_MIME } from '@/lib/expr-drop'
 import SplitHandle from '@/components/shell/SplitHandle.vue'
 import RenameWorkflowDialog from '@/components/workflow/RenameWorkflowDialog.vue'
 import UiButton from '@/ui/UiButton.vue'
-import UiChip from '@/ui/UiChip.vue'
 import UiInput from '@/ui/UiInput.vue'
 import UiSelect from '@/ui/UiSelect.vue'
 import UiField from '@/ui/UiField.vue'
@@ -24,6 +23,7 @@ import UiIconButton from '@/ui/UiIconButton.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiDialog from '@/ui/UiDialog.vue'
 import UiIcon from '@/ui/UiIcon.vue'
+import type { Crumb } from '@/ui/breadcrumb'
 import { useRunStore } from '@/stores/run'
 import { useWorkflowStore } from '@/stores/workflow'
 import { useUiStore } from '@/stores/ui'
@@ -155,12 +155,28 @@ function sourceHandleOf(node: WorkflowNode): string {
   return node.type === 'datasource.read' ? 'data' : 'result'
 }
 
+/** 节点卡宽度（210）加间距：接在上一节点右侧的水平步进 */
+const NODE_STEP_X = 280
+const NODE_STEP_Y = 130
+
+/** 新节点落在上一个节点右侧；该格已被占就向下错开一行 */
+function nextPosition(): { x: number; y: number } {
+  const last = graph.value.nodes[graph.value.nodes.length - 1]
+  if (!last) return { x: 60, y: 60 }
+  const occupied = (point: { x: number; y: number }): boolean =>
+    graph.value.nodes.some(
+      (node) =>
+        Math.abs(node.position.x - point.x) < NODE_STEP_X / 2 &&
+        Math.abs(node.position.y - point.y) < NODE_STEP_Y - 30
+    )
+  let position = { x: last.position.x + NODE_STEP_X, y: last.position.y }
+  while (occupied(position)) position = { x: position.x, y: position.y + NODE_STEP_Y }
+  return position
+}
+
 function addNode(): void {
   const last = graph.value.nodes[graph.value.nodes.length - 1]
-  const created = createNodeFromSpec('script.js', {
-    x: 60,
-    y: 60 + graph.value.nodes.length * 120
-  })
+  const created = createNodeFromSpec('script.js', nextPosition())
   graph.value.nodes.push(created as WorkflowNode)
   if (last) {
     graph.value.edges.push({
@@ -418,23 +434,28 @@ const nodeCtxKey = computed(() => {
   return typeof nodeKey === 'string' && nodeKey ? nodeKey : null
 })
 const backTo = computed(() => (backProjectId.value ? `/project/${backProjectId.value}` : '/workspace'))
+
+/** 面包屑：空间面板 ›（编排项目）› 数据加工流；末级是当前位置，不可点 */
+const breadcrumb = computed<Crumb[]>(() => {
+  const crumbs: Crumb[] = [
+    { label: '空间面板', to: '/workspace', icon: 'home', iconOnly: true }
+  ]
+  if (backProjectId.value) {
+    crumbs.push({ label: '编排项目', to: backTo.value })
+  }
+  crumbs.push({ label: '数据加工流' })
+  return crumbs
+})
 </script>
 
 <template>
   <div class="flex flex-1 min-h-0 flex-col">
-    <ContextBar
-      :title="name"
-      :breadcrumb="[{ label: backProjectId ? '编排项目' : '空间面板', to: backTo }, { label: '数据加工流' }]"
-      compact
-      back
-      @back="router.push(backTo)"
-    >
+    <ContextBar :title="name" :breadcrumb="breadcrumb" compact>
       <template #title-actions>
         <UiIconButton icon="pencil" size="sm" title="重命名" @click="renameOpen = true" />
       </template>
 
       <div class="flex items-center gap-[10px]">
-        <UiChip size="sm" icon="code">数据加工流</UiChip>
         <span v-if="dirty" class="text-[11px] text-3">未保存的修改…</span>
         <span v-else class="font-[var(--font-mono)] text-[11px] text-3">已保存 {{ formatRelative(lastSavedAt) }}</span>
       </div>
@@ -517,11 +538,13 @@ const backTo = computed(() => (backProjectId.value ? `/project/${backProjectId.v
               </UiField>
             </div>
             <!-- JS 加工节点：Monaco 编辑器 -->
+            <!-- 脚本编辑用语义配色：关键字/字符串/数字/类型各占一色，长时间写 JS 靠色相分辨结构 -->
             <MonacoEditor
               v-else-if="activeNode"
               ref="codeEditor"
               v-model="code"
               language="javascript"
+              syntax="color"
               :minimap="false"
             />
             <UiEmpty v-else compact icon="code" title="没有可编辑的节点" />

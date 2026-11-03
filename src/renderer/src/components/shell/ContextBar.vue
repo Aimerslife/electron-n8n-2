@@ -7,25 +7,26 @@
  * compact：编辑器类页面用的「密集工具条」形态（48px、标题 13px/600、hairline 收口），
  * 这类页面每一像素都该留给画布，不适合放 26px 大标题。
  *
+ * 二级页一律用面包屑（PrimeVue Breadcrumb）表达层级，不再放「返回」按钮：
+ * 回上一级点父级面包屑即可，且路径本身比一个箭头更有信息量。
+ * compact 把它们压成一行：空间面板 › 项目 › 页面工作流 │ 标题。
+ *
  * 标题旁的轻量操作（重命名铅笔）默认隐形，靠 group-hover / group-focus-within 浮现。
  */
-import UiButton from '@/ui/UiButton.vue'
-import UiIcon from '@/ui/UiIcon.vue'
+import type { Crumb } from '@/ui/breadcrumb'
+import UiBreadcrumb from '@/ui/UiBreadcrumb.vue'
 
 withDefaults(
   defineProps<{
     title?: string
-    breadcrumb?: { label: string; to?: string }[]
+    breadcrumb?: Crumb[]
     /** 眉毛行里的上下文标签（如「概览」「工作空间」） */
     eyebrow?: string
     subtitle?: string
-    back?: boolean
     compact?: boolean
   }>(),
   {}
 )
-
-const emit = defineEmits<{ back: [] }>()
 </script>
 
 <template>
@@ -36,13 +37,12 @@ const emit = defineEmits<{ back: [] }>()
       : 'items-end px-[var(--pad-page)] pt-[20px] pb-[16px]'"
   >
     <div class="flex min-w-0 items-center gap-[12px]">
-      <UiButton
-        v-if="back"
-        variant="ghost"
+      <!-- 二级页的「返回」就是面包屑的父级：compact 下压成一行，左侧不再占一个箭头按钮，也不加分割线 -->
+      <UiBreadcrumb
+        v-if="compact && breadcrumb?.length"
+        :items="breadcrumb"
         size="sm"
-        icon="arrow-left"
-        title="返回"
-        @click="emit('back')"
+        class="flex-none"
       />
 
       <div class="flex min-w-0" :class="compact ? 'flex-row items-center gap-[8px]' : 'flex-col'">
@@ -51,24 +51,14 @@ const emit = defineEmits<{ back: [] }>()
           class="mb-[6px] flex min-w-0 items-center gap-[8px]"
         >
           <span v-if="eyebrow" class="whitespace-nowrap text-[12px] font-500 text-2">{{ eyebrow }}</span>
-          <nav v-if="breadcrumb?.length" class="flex min-w-0 items-center gap-[5px]">
-            <template v-for="(crumb, index) in breadcrumb" :key="crumb.label + index">
-              <RouterLink
-                v-if="crumb.to"
-                class="cursor-pointer whitespace-nowrap text-[12px] text-2 transition-colors duration-[var(--t-fast)] hover:text-1"
-                :to="crumb.to"
-              >{{ crumb.label }}</RouterLink>
-              <span v-else class="whitespace-nowrap text-[12px] text-2">{{ crumb.label }}</span>
-              <UiIcon v-if="index < breadcrumb.length - 1" name="chevron-right" class="text-[11px] text-3" />
-            </template>
-          </nav>
+          <UiBreadcrumb v-if="breadcrumb?.length" :items="breadcrumb" class="min-w-0" />
           <slot name="status" />
         </div>
 
         <div v-if="title || $slots['title-actions']" class="group flex min-w-0 items-center gap-[2px]">
           <h1
             class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-1"
-            :class="compact ? 'text-[13px] font-600 leading-[1.4]' : 'text-[26px] font-600 leading-[1.2]'"
+            :class="compact ? 'text-[11px] font-600 leading-[1.4]' : 'text-[26px] font-600 leading-[1.2]'"
           >{{ title }}</h1>
           <!-- 铅笔保持轻量：默认灰阶三级，hover 才回到 Ink -->
           <div

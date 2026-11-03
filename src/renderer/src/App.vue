@@ -45,9 +45,15 @@ onBeforeUnmount(() => {
     <!-- 工作区表面：通铺纸白（Cursor 式边到边），结构分隔交给轨道右 hairline 与标题栏/状态栏 -->
     <div class="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden bg-[var(--surface-app)]">
       <RouterView v-slot="{ Component }">
-        <Transition name="fade" mode="out-in">
-          <component :is="Component" />
-        </Transition>
+        <!-- 刻意不用 <Transition> 包裹：Transition + KeepAlive + 动态 key 的组合在 Vue 3.5
+             下有两种死法 —— mode="out-in" 每次切换报 insertBefore/parentNode 并在真实数据
+             下打断渲染白屏（面包屑返回上级的复现路径实测踩坑）；交叉模式则残留旧页面 DOM。
+             页面切换改为瞬时替换，稳定性优先。 -->
+        <!-- 标签页保活：key = fullPath，每个标签的界面内容各自留存（配 stores/tabs.ts）；
+             max 兜底 LRU 上限，超出的旧标签实例按最久未用淘汰 -->
+        <KeepAlive :max="12">
+          <component :is="Component" :key="route.fullPath" />
+        </KeepAlive>
       </RouterView>
     </div>
   </main>

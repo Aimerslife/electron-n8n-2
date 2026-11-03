@@ -92,6 +92,12 @@ export const CH = {
     test: 'datasource:test',
     preview: 'datasource:preview'
   },
+  http: {
+    /** 请求流响应缓存列表（编辑器「缓存数据」栏） */
+    cacheList: 'http:cacheList',
+    /** 删除单条缓存（编辑器缓存记录的 × 按钮）；下次运行必然直连 */
+    cacheRemove: 'http:cacheRemove'
+  },
   browser: {
     open: 'browser:open',
     close: 'browser:close',
@@ -107,6 +113,8 @@ export const CH = {
     highlight: 'browser:highlight',
     selectorFor: 'browser:selectorFor',
     elementAt: 'browser:elementAt',
+    /** 把当前会话的登录态立刻落盘（不等关闭浏览器），编辑器里手动登录后立即保存 */
+    saveState: 'browser:saveState',
     /** 应用内下载/更新 Chromium 到浏览器目录（M9 / 文档 7.1） */
     download: 'browser:download',
     downloadStatus: 'browser:downloadStatus'

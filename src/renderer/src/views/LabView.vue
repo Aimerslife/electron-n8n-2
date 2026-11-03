@@ -34,7 +34,7 @@ function openProjectTimeline(payload: { projectId: string }): void {
 }
 
 function enterConsole(): void {
-  void router.push('/')
+  void router.push('/dashboard')
 }
 
 /* ---------------- 右下运行矩阵：模拟真实状态 ---------------- */

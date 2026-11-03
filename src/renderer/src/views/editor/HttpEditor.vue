@@ -11,6 +11,7 @@
  * （事件里的 payload 为了不撑爆 IPC/DB 会被截到 2000 字符）。
  */
 import { JSONPath } from 'jsonpath-plus'
+import { useI18n } from 'vue-i18n'
 import type { PortDef, Workflow, WorkflowGraph } from '@shared/types'
 import type { LogDetailResult } from '@shared/api'
 import {
@@ -33,9 +34,11 @@ import {
   type EnvName,
   type WorkflowEnvironment
 } from '@shared/env'
+import { COMMON_HEADER_KEYS } from '@shared/http-config'
 import ContextBar from '@/components/shell/ContextBar.vue'
 import RenameWorkflowDialog from '@/components/workflow/RenameWorkflowDialog.vue'
 import KeyValueEditor from '@/components/http/KeyValueEditor.vue'
+import HttpCachePanel from '@/components/http/HttpCachePanel.vue'
 import ExprRefPreview from '@/components/editor/ExprRefPreview.vue'
 import JsonTree from '@/components/common/JsonTree.vue'
 import UiBadge from '@/ui/UiBadge.vue'
@@ -43,7 +46,6 @@ import UiIcon from '@/ui/UiIcon.vue'
 import UiInlineError from '@/ui/UiInlineError.vue'
 import UiButton from '@/ui/UiButton.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
-import UiChip from '@/ui/UiChip.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiField from '@/ui/UiField.vue'
 import UiInput from '@/ui/UiInput.vue'
@@ -52,6 +54,7 @@ import UiSegmented from '@/ui/UiSegmented.vue'
 import UiSelect from '@/ui/UiSelect.vue'
 import UiToggle from '@/ui/UiToggle.vue'
 import type { SegmentItem } from '@/ui/types'
+import type { Crumb } from '@/ui/breadcrumb'
 import { useWorkflowStore } from '@/stores/workflow'
 import { useRunStore } from '@/stores/run'
 import { useUiStore } from '@/stores/ui'
@@ -68,6 +71,7 @@ const route = useRoute()
 const store = useWorkflowStore()
 const run = useRunStore()
 const ui = useUiStore()
+const { t } = useI18n()
 
 const NODE_TYPE = 'http.request'
 const spec = getNodeSpec(NODE_TYPE)
@@ -81,9 +85,17 @@ interface ResponseView {
   headers: Record<string, string | string[]>
   cookies: Array<Record<string, string>>
   error?: string
+  /** 缓存命中：节点输出是缓存数据（指定缓存变量时不含 body），面板按缓存语义展示 */
+  cached?: boolean
 }
 
-const config = reactive<HttpRequestConfig>(deepClone(DEFAULT_HTTP_CONFIG))
+// 深拷贝不可省：浅拷贝会让 headers/query 共享 DEFAULT_HTTP_CONFIG 里的同一个数组，
+// 改一处就污染全局默认值（init 时还会整体 Object.assign 回来）。
+// 用 ref 而不是 reactive：请求配置是一整块可整体替换的模型，脚本内统一走 config.value，
+// 模板经 setup 代理自动解包，仍写 config.xxx；两者运行时语义一致，但 ref 的类型边界清晰，
+// 语言服务也不会再把模板里的每个 config.xxx 误判成 ref 访问。
+const initialConfig: HttpRequestConfig = deepClone(DEFAULT_HTTP_CONFIG)
+const config = ref<HttpRequestConfig>(initialConfig)
 const nodeId = ref('')
 // 标题走本地状态：重命名后立即刷新，不等父容器重载工作流
 const title = ref(props.workflow.name)
@@ -124,7 +136,7 @@ function init(): void {
   if (!node) return
 
   nodeId.value = node.id
-  Object.assign(config, readHttpConfig(node.config ?? {}))
+  Object.assign(config.value, readHttpConfig(node.config ?? {}))
   node.config = serialize()
   response.value = null
   dirty.value = false
@@ -135,26 +147,26 @@ function init(): void {
 /** 只序列化契约里的字段，避免把编辑器内部的临时状态写进草稿 */
 function serialize(): Record<string, unknown> {
   return {
-    method: config.method,
-    url: config.url,
-    headers: config.headers.map((row) => ({ ...row })),
-    query: config.query.map((row) => ({ ...row })),
-    bodyType: config.bodyType,
-    body: config.body,
-    timeoutMs: config.timeoutMs,
-    followRedirect: config.followRedirect,
-    proxy: config.proxy,
-    failOnError: config.failOnError,
-    outputMappings: config.outputMappings.map((mapping) => ({ ...mapping })),
-    preRequestScript: config.preRequestScript,
-    postResponseScript: config.postResponseScript,
-    cacheEnabled: config.cacheEnabled,
-    cacheTtlSec: config.cacheTtlSec,
-    cacheKey: config.cacheKey,
+    method: config.value.method,
+    url: config.value.url,
+    headers: config.value.headers.map((row) => ({ ...row })),
+    query: config.value.query.map((row) => ({ ...row })),
+    bodyType: config.value.bodyType,
+    body: config.value.body,
+    timeoutMs: config.value.timeoutMs,
+    followRedirect: config.value.followRedirect,
+    proxy: config.value.proxy,
+    failOnError: config.value.failOnError,
+    outputMappings: config.value.outputMappings.map((mapping) => ({ ...mapping })),
+    preRequestScript: config.value.preRequestScript,
+    postResponseScript: config.value.postResponseScript,
+    cacheEnabled: config.value.cacheEnabled,
+    cacheTtlSec: config.value.cacheTtlSec,
+    cacheKey: config.value.cacheKey,
     // cacheVar 之前漏在序列化清单外，用户改了缓存变量保存即丢
-    cacheVar: config.cacheVar,
-    saveToFile: config.saveToFile,
-    saveFileName: config.saveFileName
+    cacheVar: config.value.cacheVar,
+    saveToFile: config.value.saveToFile,
+    saveFileName: config.value.saveFileName
   }
 }
 
@@ -162,7 +174,7 @@ function serialize(): Record<string, unknown> {
 function buildOutputs(): PortDef[] {
   const ports: PortDef[] = spec ? deepClone(spec.outputs) : []
   const seen = new Set(ports.map((port) => port.key))
-  for (const mapping of config.outputMappings) {
+  for (const mapping of config.value.outputMappings) {
     const key = mapping.key.trim()
     if (!key || seen.has(key)) continue
     seen.add(key)
@@ -333,6 +345,24 @@ async function send(): Promise<void> {
       return
     }
 
+    // 缓存命中（且设置了缓存变量）：输出里没有 body/raw，只有 { 缓存变量: 值 } ——
+    // 把整个输出当 body 展示，面板标注「缓存命中」，映射预览此时不可用（输出已是映射后的结果）
+    const cachedHit = !('body' in out) && !('raw' in out) && Object.keys(out).length > 0
+    if (cachedHit) {
+      response.value = {
+        status: 200,
+        durationMs: detail.record.durationMs ?? 0,
+        bytes: JSON.stringify(out).length,
+        body: out,
+        raw: '',
+        headers: {},
+        cookies: [],
+        cached: true
+      }
+      responseTab.value = 'pretty'
+      return
+    }
+
     const raw = typeof out.raw === 'string' ? out.raw : ''
     const body = out.body
 
@@ -350,6 +380,8 @@ async function send(): Promise<void> {
     ui.toast(t('editor.http.sendFailed'), 'danger', error instanceof Error ? error.message : String(error))
   } finally {
     sending.value = false
+    // 运行可能刚写入/续期了响应缓存：发送结束后刷新「缓存数据」栏
+    void cachePanelRef.value?.refresh()
   }
 }
 
@@ -387,8 +419,8 @@ const envRows = computed({
 })
 
 const requestTabs = computed<SegmentItem[]>(() => {
-  const queryCount = effectiveRows(config.query).length
-  const headerCount = effectiveRows(config.headers).length
+  const queryCount = effectiveRows(config.value.query).length
+  const headerCount = effectiveRows(config.value.headers).length
   return [
     { value: 'query', label: t('editor.http.tabs.query'), count: queryCount || undefined },
     { value: 'headers', label: 'Headers', count: headerCount || undefined },
@@ -406,10 +438,10 @@ const responseTabs = computed<SegmentItem[]>(() => [
 ])
 
 const bodyLabel = computed(() =>
-  config.bodyType === 'binary' ? t('editor.http.bodyLabelFile') : t('editor.http.bodyLabel')
+  config.value.bodyType === 'binary' ? t('editor.http.bodyLabelFile') : t('editor.http.bodyLabel')
 )
 const bodyHint = computed(() => {
-  switch (config.bodyType) {
+  switch (config.value.bodyType) {
     case 'json':
       return t('editor.http.bodyHints.json')
     case 'form':
@@ -462,6 +494,8 @@ type MappingPreview = {
 function previewMapping(mapping: OutputMapping): MappingPreview {
   const none: MappingPreview = { state: 'none', text: '', full: '' }
   if (!response.value || response.value.error) return none
+  // 缓存命中的输出已是「映射后的结果」（没有原始 body），对它再做 JSONPath 提取没有意义
+  if (response.value.cached) return none
   const path = mapping.path.trim()
   if (!path) return { ...none, state: 'empty' }
   try {
@@ -490,18 +524,18 @@ function previewMapping(mapping: OutputMapping): MappingPreview {
 
 /** 每行的预览随 path 编辑与响应变化即时重算 */
 const mappingPreviews = computed(() =>
-  config.outputMappings.map((mapping, index) => ({ mapping, index, preview: previewMapping(mapping) }))
+  config.value.outputMappings.map((mapping, index) => ({ mapping, index, preview: previewMapping(mapping) }))
 )
 
 /** 请求定义已改未重发时，提示预览基于旧响应，避免误读 */
 const previewStale = computed(() => Boolean(response.value) && dirty.value)
 
 function addMapping(): void {
-  config.outputMappings.push({ key: '', path: '', label: '' })
+  config.value.outputMappings.push({ key: '', path: '', label: '' })
 }
 
 function removeMapping(index: number): void {
-  config.outputMappings.splice(index, 1)
+  config.value.outputMappings.splice(index, 1)
 }
 
 /* ---------------------------------------------------------------- */
@@ -534,10 +568,13 @@ function onMapDrop(event: DragEvent): void {
   mappingDropActive.value = false
   if (!payload) return
   event.preventDefault()
+  // 落点已由映射面板接管：继续冒泡会被外层 useExprDrop 当成表达式拖拽，
+  // 往最近的输入框里再插一段 {{…}} / JSONPath 文本（表现为「多出一条数据」）
+  event.stopPropagation()
 
   const row = (event.target as HTMLElement | null)?.closest('.map-row') as HTMLElement | null
   const index = row?.dataset.index === undefined ? -1 : Number(row.dataset.index)
-  const existing = index >= 0 ? config.outputMappings[index] : undefined
+  const existing = index >= 0 ? config.value.outputMappings[index] : undefined
 
   if (existing) {
     existing.path = payload.path
@@ -545,7 +582,7 @@ function onMapDrop(event: DragEvent): void {
     return
   }
 
-  config.outputMappings.push({
+  config.value.outputMappings.push({
     key: uniqueMappingKey(suggestOutputKey(payload.path)),
     path: payload.path,
     label: ''
@@ -559,7 +596,7 @@ function onMapDrop(event: DragEvent): void {
 /** 输出名去重：total / total2 / total3… */
 function uniqueMappingKey(base: string): string {
   const used = new Set(
-    config.outputMappings.map((mapping) => mapping.key.trim()).filter(Boolean)
+    config.value.outputMappings.map((mapping) => mapping.key.trim()).filter(Boolean)
   )
   if (!used.has(base)) return base
   let suffix = 2
@@ -568,17 +605,17 @@ function uniqueMappingKey(base: string): string {
 }
 
 const timeoutText = computed({
-  get: () => String(config.timeoutMs),
+  get: () => String(config.value.timeoutMs),
   set: (value: string) => {
-    config.timeoutMs = Number(value.replace(/[^\d]/g, '')) || 0
+    config.value.timeoutMs = Number(value.replace(/[^\d]/g, '')) || 0
   }
 })
 
 /** 缓存有效期：0 / 留空 = 未设超时，缓存永不过期（与 readHttpConfig 的兜底保持一致） */
 const cacheTtlText = computed({
-  get: () => String(config.cacheTtlSec),
+  get: () => String(config.value.cacheTtlSec),
   set: (value: string) => {
-    config.cacheTtlSec = Math.max(0, Number(value.replace(/[^\d]/g, '')) || 0)
+    config.value.cacheTtlSec = Math.max(0, Number(value.replace(/[^\d]/g, '')) || 0)
   }
 })
 
@@ -613,36 +650,46 @@ function kvExprText(rows: KvRow[]): string {
 /** 汇总请求各输入区域中的引用，集中显示在请求面板底部，切换页签不会丢失 */
 const variableExprText = computed(() =>
   [
-    config.url,
-    config.proxy,
-    kvExprText(config.query),
-    kvExprText(config.headers),
-    config.bodyType !== 'none' ? config.body : ''
+    config.value.url,
+    config.value.proxy,
+    kvExprText(config.value.query),
+    kvExprText(config.value.headers),
+    config.value.bodyType !== 'none' ? config.value.body : ''
   ]
     .filter((value) => value && value.includes('{{'))
     .join('\n')
 )
-import { useI18n } from 'vue-i18n'
 
-const { t } = useI18n()
+/* ---------------- 缓存数据（响应缓存只读展示） ---------------- */
+
+/**
+ * 缓存栏已拆为独立子组件 HttpCachePanel（列表/匹配/诊断/删除内聚），
+ * 这里只持引用以便「发送」结束后触发刷新。
+ */
+const cachePanelRef = ref<InstanceType<typeof HttpCachePanel> | null>(null)
+
+/** 面包屑：空间面板 ›（编排项目）› 数据请求流；末级是当前位置，由 ContextBar 渲染成不可点 */
+const breadcrumb = computed<Crumb[]>(() => {
+  const crumbs: Crumb[] = [
+    { label: t('editor.common.breadcrumbWorkspace'), to: '/workspace', icon: 'home', iconOnly: true }
+  ]
+  if (backProjectId.value) {
+    crumbs.push({ label: t('project.view.title'), to: backTo.value })
+  }
+  crumbs.push({ label: t('editor.http.kind') })
+  return crumbs
+})
 
 </script>
 
 <template>
   <div class="flex flex-1 min-h-0 flex-col">
-    <ContextBar :title="title" :breadcrumb="[
-      {
-        label: backProjectId ? t('editor.common.breadcrumbProject') : t('editor.common.breadcrumbWorkspace'),
-        to: backTo
-      },
-      { label: t('editor.http.kind') }
-    ]" compact back @back="router.push(backTo)">
+    <ContextBar :title="title" :breadcrumb="breadcrumb" compact>
       <template #title-actions>
         <UiIconButton icon="pencil" size="sm" :title="t('editor.common.rename')" @click="renameOpen = true" />
       </template>
 
       <div class="flex items-center gap-[10px]">
-        <UiChip size="sm" icon="arrow-right-arrow-left">{{ t('editor.http.kind') }}</UiChip>
         <span class="text-[11px]" :class="saving ? 'text-[var(--state-running-text)]' : 'text-2'">
           {{
             saving
@@ -688,7 +735,8 @@ const { t } = useI18n()
               value-placeholder="参数值" empty-hint="没有 Query 参数" />
 
             <KeyValueEditor v-else-if="requestTab === 'headers'" v-model="config.headers" key-placeholder="Header 名"
-              value-placeholder="Header 值" empty-hint="没有自定义请求头（默认已带 Accept 与 Content-Type）" />
+              value-placeholder="Header 值" empty-hint="没有自定义请求头（默认已带 Accept 与 Content-Type）"
+              :key-suggestions="COMMON_HEADER_KEYS" />
 
             <template v-else-if="requestTab === 'body'">
               <div class="flex h-full min-h-0 flex-col gap-[12px]">
@@ -816,6 +864,10 @@ const { t } = useI18n()
             <ExprRefPreview :value="variableExprText" :label="t('editor.http.allFields')" :workflow-id="workflow.id"
               :project-id="backProjectId ?? undefined" :node-key="nodeCtxKey ?? undefined" />
           </div>
+
+          <!-- 缓存数据：响应缓存（http_cache）单独成栏（HttpCachePanel 子组件） -->
+          <HttpCachePanel v-if="config.cacheEnabled" ref="cachePanelRef" :config="config"
+            :status="response?.status ?? null" :has-error="!response || !!response.error" />
         </div>
       </UiPanel>
 
@@ -824,6 +876,7 @@ const { t } = useI18n()
         <UiPanel :title="t('editor.http.responseTitle')" flush>
           <template #actions>
             <template v-if="response">
+              <UiBadge v-if="response.cached" tone="warning">{{ t('editor.http.cacheHitBadge') }}</UiBadge>
               <UiBadge :tone="statusTone">{{ statusLabel }}</UiBadge>
               <span class="text-[11px] tabular text-2">{{ formatDuration(response.durationMs) }}</span>
               <span class="text-[11px] tabular text-2">{{ sizeText }}</span>
@@ -911,8 +964,10 @@ const { t } = useI18n()
             </p>
 
             <div v-if="config.outputMappings.length" class="flex flex-col gap-[6px]">
+              <!-- map-row 是 onMapDrop 的落点锚点：缺了它「拖到已有行 = 替换该行」永远命中不了，
+                   每次拖拽都会在末尾再 push 一条重复映射（拖一次变两条的根因） -->
               <div v-for="{ mapping, index, preview } in mappingPreviews" :key="index"
-                class="grid grid-cols-[minmax(0,130px)_minmax(0,1fr)_minmax(0,160px)_24px] items-center gap-[6px]"
+                class="map-row grid grid-cols-[minmax(0,130px)_minmax(0,1fr)_minmax(0,160px)_24px] items-center gap-[6px]"
                 :data-index="index">
                 <UiInput size="sm" block :placeholder="t('editor.http.mappingKeyPlaceholder')"
                   :model-value="mapping.key" @update:model-value="mapping.key = $event" />

@@ -19,6 +19,7 @@
 
 import AlignLeft from '@primeicons/vue/align-left'
 import AngleDoubleDown from '@primeicons/vue/angle-double-down'
+import AngleRight from '@primeicons/vue/angle-right'
 import AngleDoubleUp from '@primeicons/vue/angle-double-up'
 import ArrowDownRight from '@primeicons/vue/arrow-down-right'
 import ArrowLeft from '@primeicons/vue/arrow-left'
@@ -48,6 +49,7 @@ import Copy from '@primeicons/vue/copy'
 import Desktop from '@primeicons/vue/desktop'
 import Database from '@primeicons/vue/database'
 import Download from '@primeicons/vue/download'
+import EllipsisH from '@primeicons/vue/ellipsis-h'
 import Eraser from '@primeicons/vue/eraser'
 import Ethereum from '@primeicons/vue/ethereum'
 import ExclamationCircle from '@primeicons/vue/exclamation-circle'
@@ -133,12 +135,14 @@ export const ICONS = {
   'arrow-right': ArrowRight,
   'arrow-down-right': ArrowDownRight,
   'angle-double-down': AngleDoubleDown,
+  'angle-right': AngleRight,
   'angle-double-up': AngleDoubleUp,
   'chevron-left': ChevronLeft,
   'chevron-right': ChevronRight,
   'chevron-down': ChevronDown,
   'sort-alt': SortAlt,
   expand: Expand,
+  'ellipsis-h': EllipsisH,
 
   /* ---- 状态与反馈 ---- */
   check: Check,

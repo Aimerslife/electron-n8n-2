@@ -19,7 +19,7 @@ import UiEmpty from '@/ui/UiEmpty.vue'
 import UiIcon from '@/ui/UiIcon.vue'
 import ScriptEditorView from './editor/ScriptEditorView.vue'
 import PageEditorView from './editor/PageEditorView.vue'
-import HttpEditorView from './editor/HttpEditorView.vue'
+import HttpEditor from './editor/HttpEditor.vue'
 
 const props = defineProps<{ id: string }>()
 const store = useWorkflowStore()
@@ -69,7 +69,7 @@ watch(() => props.id, load)
 
       <PageEditorView v-else-if="workflow.type === 'page'" :workflow="workflow" />
 
-      <HttpEditorView v-else :workflow="workflow" />
+      <HttpEditor v-else :workflow="workflow" />
     </div>
 
     <template v-if="projectCtx">

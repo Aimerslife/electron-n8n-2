@@ -1,79 +1,86 @@
-import type { Component } from 'vue'
-import { createRouter, createWebHashHistory } from 'vue-router'
+import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
 
 /**
- * 懒加载路由包装器。
+ * 路由表：页面一律用 `() => import(...)` 声明。
  *
- * 为什么要包一层：动态 import 失败时 vue-router 只会把错误抛给 console，
- * RouterView 会渲染成空注释节点 —— 用户看到的是「全黑页面」，没有任何线索。
- * 这里显式把 chunk 名与真实错误名/消息打出来，便于定位（生产环境同样生效）。
+ * 为什么不能用 defineAsyncComponent 包一层（旧 lazy() 写法）：
+ * AsyncComponent 是在 RouterView **渲染阶段**才 resolve 的，与 App.vue 里
+ * `<Transition mode="out-in"> + <KeepAlive>` 组合存在已知竞争 —— 实测每次路由
+ * 切换都报 insertBefore / parentNode DOM 错误，真实数据下会直接打断渲染管线，
+ * 表现为「点面包屑回到上级页面一片空白」。
+ *
+ * 而 vue-router 4 原生支持异步组件函数：import 在**导航阶段**完成（导航守卫等待），
+ * RouterView 拿到的永远是已解析的同步组件，Transition 竞争随之消失。
+ * chunk 加载失败的可见性由下方 router.onError 等价提供。
  */
-function lazy(name: string, loader: () => Promise<unknown>) {
-  return async (): Promise<Component> => {
-    try {
-      const module = (await loader()) as { default: Component }
-      return module.default
-    } catch (error) {
-      const err = error as Error
-      console.error(
-        `[route] 加载 "${name}" 失败：${err?.name ?? 'Error'} · ${err?.message ?? String(error)}`,
-        err?.stack ?? ''
-      )
-      throw error
-    }
-  }
-}
+const routes: RouteRecordRaw[] = [
+  {
+    // 启动页：默认进入 Lab 全屏页；「进入控制台」后跳 /dashboard
+    path: '/',
+    redirect: '/lab'
+  },
+  {
+    path: '/dashboard',
+    name: 'dashboard',
+    component: () => import('@/views/DashboardView.vue')
+  },
+  {
+    path: '/workspace',
+    name: 'workspace',
+    component: () => import('@/views/WorkspaceView.vue')
+  },
+  {
+    path: '/workflow/:id',
+    name: 'workflow-editor',
+    component: () => import('@/views/WorkflowEditorView.vue'),
+    props: true
+  },
+  {
+    path: '/project/:id',
+    name: 'project-canvas',
+    component: () => import('@/views/ProjectCanvasView.vue'),
+    props: true
+  },
+  {
+    path: '/logs',
+    name: 'logs',
+    component: () => import('@/views/LogsView.vue')
+  },
+  {
+    path: '/datasources',
+    name: 'datasources',
+    component: () => import('@/views/DataSourcesView.vue')
+  },
+  {
+    path: '/settings',
+    name: 'settings',
+    component: () => import('@/views/SettingsView.vue')
+  },
+  {
+    // 测试页：全窗口展示（隐藏标题栏 / 侧栏 / 状态栏），由页面内「进入控制台」返回
+    path: '/lab',
+    name: 'lab',
+    component: () => import('@/views/LabView.vue'),
+    meta: { fullscreen: true }
+  },
+  { path: '/:pathMatch(.*)*', redirect: '/' }
+]
 
 /**
  * 使用 hash 路由：生产环境渲染进程从 file:// 加载，history 模式会失效。
  */
 export const router = createRouter({
   history: createWebHashHistory(),
-  routes: [
-    {
-      path: '/',
-      name: 'dashboard',
-      component: lazy('DashboardView', () => import('@/views/DashboardView.vue'))
-    },
-    {
-      path: '/workspace',
-      name: 'workspace',
-      component: lazy('WorkspaceView', () => import('@/views/WorkspaceView.vue'))
-    },
-    {
-      path: '/workflow/:id',
-      name: 'workflow-editor',
-      component: lazy('WorkflowEditorView', () => import('@/views/WorkflowEditorView.vue')),
-      props: true
-    },
-    {
-      path: '/project/:id',
-      name: 'project-canvas',
-      component: lazy('ProjectCanvasView', () => import('@/views/ProjectCanvasView.vue')),
-      props: true
-    },
-    {
-      path: '/logs',
-      name: 'logs',
-      component: lazy('LogsView', () => import('@/views/LogsView.vue'))
-    },
-    {
-      path: '/datasources',
-      name: 'datasources',
-      component: lazy('DataSourcesView', () => import('@/views/DataSourcesView.vue'))
-    },
-    {
-      path: '/settings',
-      name: 'settings',
-      component: lazy('SettingsView', () => import('@/views/SettingsView.vue'))
-    },
-    {
-      // 测试页：全窗口展示（隐藏标题栏 / 侧栏 / 状态栏），由页面内「进入控制台」返回
-      path: '/lab',
-      name: 'lab',
-      component: lazy('LabView', () => import('@/views/LabView.vue')),
-      meta: { fullscreen: true }
-    },
-    { path: '/:pathMatch(.*)*', redirect: '/' }
-  ]
+  routes
+})
+
+/**
+ * 动态 import 失败时 vue-router 会中止导航，RouterView 停留在旧页面且只把错误
+ * 抛给 onError —— 这里显式打出来，避免「点了没反应」却无线索（生产环境同样生效）。
+ */
+router.onError((error, to) => {
+  console.error(
+    `[route] 进入 "${to?.fullPath ?? '?'}" 失败：${error?.name ?? 'Error'} · ${error?.message ?? String(error)}`,
+    error?.stack ?? ''
+  )
 })

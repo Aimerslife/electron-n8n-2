@@ -111,7 +111,9 @@ interface DraftForm {
 const editorOpen = ref(false)
 const saving = ref(false)
 
-const form = reactive<DraftForm>({
+// 用 ref 而不是 reactive：表单是一整块可整体重置的草稿（openCreate/openEdit 会 Object.assign 覆盖），
+// 脚本内写 form.value.x，模板经 setup 代理自动解包仍写 form.x。
+const form = ref<DraftForm>({
   id: null,
   name: '',
   type: 'file',
@@ -154,7 +156,7 @@ const METHOD_OPTIONS = [
 ]
 
 function openCreate(): void {
-  Object.assign(form, {
+  Object.assign(form.value, {
     id: null,
     name: '',
     type: 'file',
@@ -183,7 +185,7 @@ function openCreate(): void {
 function openEdit(item: DataSource): void {
   const config = item.config
   const text = (key: string): string => (typeof config[key] === 'string' ? (config[key] as string) : '')
-  Object.assign(form, {
+  Object.assign(form.value, {
     id: item.id,
     name: item.name,
     type: item.type,
@@ -212,28 +214,28 @@ function openEdit(item: DataSource): void {
 
 /** 组装当前表单对应的 config（不含密码；密码单独走 secret 通道） */
 function buildConfig(): Record<string, unknown> {
-  switch (form.type) {
+  switch (form.value.type) {
     case 'file':
-      return { path: form.path, delimiter: form.delimiter, header: form.header, sheet: form.sheet }
+      return { path: form.value.path, delimiter: form.value.delimiter, header: form.value.header, sheet: form.value.sheet }
     case 'api':
       return {
-        url: form.url,
-        method: form.method,
-        dataPath: form.dataPath,
-        timeoutMs: Math.max(1000, Number(form.timeoutMs) || 30000),
+        url: form.value.url,
+        method: form.value.method,
+        dataPath: form.value.dataPath,
+        timeoutMs: Math.max(1000, Number(form.value.timeoutMs) || 30000),
         // 轮询间隔主进程有 30s 下限校验，这里也挡一道
-        poll: form.poll,
-        pollIntervalSec: Math.max(30, Number(form.pollIntervalSec) || 60)
+        poll: form.value.poll,
+        pollIntervalSec: Math.max(30, Number(form.value.pollIntervalSec) || 60)
       }
     case 'sqlite':
-      return { file: form.sqliteFile, query: form.query }
+      return { file: form.value.sqliteFile, query: form.value.query }
     case 'mysql':
       return {
-        host: form.host,
-        port: Math.max(1, Number(form.port) || 3306),
-        user: form.user,
-        database: form.database,
-        query: form.query
+        host: form.value.host,
+        port: Math.max(1, Number(form.value.port) || 3306),
+        user: form.value.user,
+        database: form.value.database,
+        query: form.value.query
       }
     default:
       return {}
@@ -241,19 +243,19 @@ function buildConfig(): Record<string, unknown> {
 }
 
 function validateDraft(): string | null {
-  if (!form.name.trim()) return t('datasource.validate.name')
-  switch (form.type) {
+  if (!form.value.name.trim()) return t('datasource.validate.name')
+  switch (form.value.type) {
     case 'file':
-      return form.path.trim() ? null : t('datasource.validate.pickFile')
+      return form.value.path.trim() ? null : t('datasource.validate.pickFile')
     case 'api':
-      return /^https?:\/\//i.test(form.url.trim()) ? null : t('datasource.validate.urlPrefix')
+      return /^https?:\/\//i.test(form.value.url.trim()) ? null : t('datasource.validate.urlPrefix')
     case 'sqlite':
-      if (!form.sqliteFile.trim()) return t('datasource.validate.pickSqliteFile')
-      return form.query.trim() ? null : t('datasource.validate.query')
+      if (!form.value.sqliteFile.trim()) return t('datasource.validate.pickSqliteFile')
+      return form.value.query.trim() ? null : t('datasource.validate.query')
     case 'mysql':
-      if (!form.user.trim()) return t('datasource.validate.user')
-      if (!form.database.trim()) return t('datasource.validate.database')
-      return form.query.trim() ? null : t('datasource.validate.query')
+      if (!form.value.user.trim()) return t('datasource.validate.user')
+      if (!form.value.database.trim()) return t('datasource.validate.database')
+      return form.value.query.trim() ? null : t('datasource.validate.query')
     default:
       return null
   }
@@ -268,13 +270,13 @@ async function save(): Promise<void> {
   saving.value = true
   try {
     const config = buildConfig()
-    if (form.id) {
-      const password = form.type === 'mysql' ? (form.password ? form.password : undefined) : undefined
-      await api.datasource.update({ id: form.id, name: form.name, config, password })
+    if (form.value.id) {
+      const password = form.value.type === 'mysql' ? (form.value.password ? form.value.password : undefined) : undefined
+      await api.datasource.update({ id: form.value.id, name: form.value.name, config, password })
       ui.toast(t('datasource.toast.updated'), 'success')
     } else {
-      const password = form.type === 'mysql' ? form.password || undefined : undefined
-      await api.datasource.create({ name: form.name, type: form.type, config, password })
+      const password = form.value.type === 'mysql' ? form.value.password || undefined : undefined
+      await api.datasource.create({ name: form.value.name, type: form.value.type, config, password })
       ui.toast(t('datasource.toast.created'), 'success')
     }
     editorOpen.value = false
@@ -301,9 +303,9 @@ async function testDraft(): Promise<void> {
   testResult.value = null
   try {
     testResult.value = await api.datasource.test({
-      type: form.type,
+      type: form.value.type,
       config: buildConfig(),
-      password: form.type === 'mysql' ? form.password || null : null
+      password: form.value.type === 'mysql' ? form.value.password || null : null
     })
   } catch (testError) {
     testResult.value = {
@@ -385,12 +387,12 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
     filters
   })
   if (!path) return
-  if (kind === 'sqlite') form.sqliteFile = path
+  if (kind === 'sqlite') form.value.sqliteFile = path
   else {
-    form.path = path
-    if (!form.name.trim()) {
+    form.value.path = path
+    if (!form.value.name.trim()) {
       const base = path.split(/[\\/]/).pop() ?? ''
-      form.name = base.replace(/\.[^.]+$/, '')
+      form.value.name = base.replace(/\.[^.]+$/, '')
     }
   }
 }

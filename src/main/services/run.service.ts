@@ -24,6 +24,7 @@ import { workflowDao } from '../store/dao/workflow.dao'
 import { projectDao } from '../store/dao/project.dao'
 import { syncProject } from './scheduler.service'
 import { PauseGate, runGraph } from '../engine/runner'
+import { pruneGraphToAncestors } from '../engine/prune'
 import { registerBuiltinExecutors } from '../engine/executors'
 import { composeProjectGraph, markProjectTested, validateProject } from './project.service'
 import { getSettings } from './config.service'
@@ -432,42 +433,6 @@ function resolveRunPlan(payload: StartRunPayload, isTest: boolean): RunPlan {
     failurePolicy: null,
     cronExpr: null,
     env: activeEnvVars(workflow.environment)
-  }
-}
-
-/**
- * 「执行到此为止」的图裁剪：保留目标节点及其全部上游（祖先闭包），删掉其余节点与边。
- *
- * 为什么裁图而不是让引擎中途刹车：裁完就是一张合法的 DAG，调度、事件、运行记录
- * 天然只含子图 —— 不需要给 runner 加「到点即停」的特殊语义，也不存在下游缺输入的歧义。
- */
-function pruneGraphToAncestors(graph: WorkflowGraph, stopAtNodeKey: string): WorkflowGraph {
-  if (!graph.nodes.some((node) => node.id === stopAtNodeKey)) {
-    throw new Error(`执行目标节点不存在：${stopAtNodeKey}（画布可能已改动，请重试）`)
-  }
-
-  const incoming = new Map<string, string[]>()
-  for (const edge of graph.edges) {
-    const list = incoming.get(edge.target) ?? []
-    list.push(edge.source)
-    incoming.set(edge.target, list)
-  }
-
-  const keep = new Set<string>([stopAtNodeKey])
-  const queue = [stopAtNodeKey]
-  while (queue.length) {
-    const key = queue.shift()!
-    for (const parent of incoming.get(key) ?? []) {
-      if (!keep.has(parent)) {
-        keep.add(parent)
-        queue.push(parent)
-      }
-    }
-  }
-
-  return {
-    nodes: graph.nodes.filter((node) => keep.has(node.id)),
-    edges: graph.edges.filter((edge) => keep.has(edge.source) && keep.has(edge.target))
   }
 }
 

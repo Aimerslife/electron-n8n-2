@@ -13,6 +13,10 @@
  * 编排运行的内层步骤事件很容易把外层的环节事件挤掉。
  */
 import type { NodeStatus, ProjectIssue, RunEvent, RunStatus, WorkflowType } from '@shared/types'
+import Sidebar from 'primevue/sidebar'
+import SidebarAside from 'primevue/sidebaraside'
+import SidebarPanel from 'primevue/sidebarpanel'
+import SidebarSpacer from 'primevue/sidebarspacer'
 import ContextBar from '@/components/shell/ContextBar.vue'
 import SplitHandle from '@/components/shell/SplitHandle.vue'
 import ProjectPalette from '@/components/project/ProjectPalette.vue'
@@ -21,9 +25,9 @@ import ProjectInspector from '@/components/project/ProjectInspector.vue'
 import ProjectOutputPanel from '@/components/project/ProjectOutputPanel.vue'
 import UiBadge from '@/ui/UiBadge.vue'
 import UiButton from '@/ui/UiButton.vue'
-import UiChip from '@/ui/UiChip.vue'
 import UiDialog from '@/ui/UiDialog.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
+import UiToggle from '@/ui/UiToggle.vue'
 import UiField from '@/ui/UiField.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import UiIcon from '@/ui/UiIcon.vue'
@@ -32,6 +36,7 @@ import UiInput from '@/ui/UiInput.vue'
 import type { IconName } from '@/ui/icons'
 import { useProjectStore } from '@/stores/project'
 import { useRunStore } from '@/stores/run'
+import { useBrowserStore } from '@/stores/browser'
 import { useUiStore } from '@/stores/ui'
 import { useWorkflowStore } from '@/stores/workflow'
 import { api, ev, onEvent } from '@/lib/api'
@@ -51,17 +56,28 @@ const route = useRoute()
 const router = useRouter()
 const store = useProjectStore()
 const run = useRunStore()
+const browser = useBrowserStore()
 const ui = useUiStore()
 const workflowStore = useWorkflowStore()
 const { t } = useI18n()
 
 const projectId = computed(() => String(route.params.id ?? ''))
+const canvasRef = ref<InstanceType<typeof ProjectCanvas> | null>(null)
 const loading = ref(true)
 const notFound = ref(false)
 const selectedKey = ref<string | null>(null)
 const inspectorWidth = ref(320)
 const outputOpen = ref(false)
 const outputHeight = ref(240)
+
+/**
+ * 左侧工作流库改用 PrimeVue v5 Sidebar（组合式：Sidebar + Spacer/Aside/Panel）承载。
+ * collapsible="offcanvas"：收起时完全让位（spacer 宽度归零、面板滑出），画布拿全宽；
+ * overlay=false：非浮层，画布在打开时仍可交互，拖拽投料不被打断；
+ * dismissable=false：不做「点外部即关」，关闭走 ContextBar 的开关按钮，批量拖放更稳。
+ * ProjectPalette 的 props/事件原样转发，组件本身零改动。
+ */
+const paletteOpen = ref(true)
 
 /* ---------------- 运行状态 ---------------- */
 
@@ -72,6 +88,11 @@ const runStatus = ref<RunUiStatus>('idle')
 const runDuration = ref<number | null>(null)
 const runError = ref<string | null>(null)
 const liveEvents = ref<RunEvent[]>([])
+/**
+ * 测试运行是否无头：无头更快，过程以节点快照投到输出面板；
+ * 关掉则弹出真实浏览器窗口，肉眼跟看每一步操作。
+ */
+const runHeadless = ref(true)
 const detailedSteps = ref<StepRunState[] | null>(null)
 let offRunEvent: (() => void) | null = null
 
@@ -201,6 +222,13 @@ async function finishRun(event: RunEvent): Promise<void> {
   runDuration.value = event.durationMs ?? null
   runError.value = event.message ?? null
 
+  // 测试运行留下的浏览器会话直接接管（画面停在最后一个节点）；其余解除镜像，保留最后一帧
+  if (typeof event.browserSessionId === 'string' && event.browserSessionId) {
+    browser.adoptSession(event.browserSessionId)
+  } else {
+    browser.detachRun()
+  }
+
   // 取完整数据（事件里的 payload 是摘要，会被引擎按 2000 字符截断）
   if (activeRunId.value) {
     const detail = await api.log.detail(activeRunId.value).catch(() => null)
@@ -238,17 +266,22 @@ function select(nodeKey: string): void {
   selectedKey.value = nodeKey || null
 }
 
+/** 点击添加的落点：当前画布视口中心；连续添加按节点数沿对角线轻微错开，避免完全重叠 */
+function centerDrop(): { x: number; y: number } {
+  const center = canvasRef.value?.centerPosition() ?? { x: 240, y: 160 }
+  const cascade = (store.canvas.nodes.length % 4) * 36
+  return { x: Math.round(center.x + cascade), y: Math.round(center.y + cascade) }
+}
+
 function addWorkflow(workflowId: string): void {
-  const index = store.canvas.nodes.length
-  const nodeKey = store.addNode(workflowId, { x: 80 + index * 32, y: 80 + index * 28 })
+  const nodeKey = store.addNode(workflowId, centerDrop())
   if (nodeKey) {
     selectedKey.value = nodeKey
   }
 }
 
 function addProject(projectId: string): void {
-  const index = store.canvas.nodes.length
-  const nodeKey = store.addProjectNode(projectId, { x: 80 + index * 32, y: 80 + index * 28 })
+  const nodeKey = store.addProjectNode(projectId, centerDrop())
   if (nodeKey) {
     selectedKey.value = nodeKey
   }
@@ -332,9 +365,12 @@ async function testRun(openOutput = true, stopAtNodeKey?: string): Promise<void>
       projectId: projectId.value,
       isTest: true,
       trigger: 'manual',
-      stopAtNodeKey
+      stopAtNodeKey,
+      headless: runHeadless.value
     })
     activeRunId.value = runId
+    // 运行画面投到内嵌舞台：无头模式就在内嵌浏览器上看运行过程
+    browser.attachRun(runId)
   } catch (error) {
     runStatus.value = 'failed'
     runError.value = error instanceof Error ? error.message : String(error)
@@ -374,6 +410,8 @@ async function formalRun(): Promise<void> {
   try {
     const runId = await run.start({ projectId: projectId.value, isTest: false, trigger: 'manual' })
     activeRunId.value = runId
+    // 运行画面投到内嵌舞台：无头模式就在内嵌浏览器上看运行过程
+    browser.attachRun(runId)
     ui.toast(t('project.view.toasts.formalStarted'), 'running', t('project.view.toasts.formalStartedDetail'))
   } catch (error) {
     runStatus.value = 'failed'
@@ -415,12 +453,11 @@ provide(nodeRunKey, runFromNode)
   </UiEmpty>
 
   <div v-else class="flex flex-1 min-h-0 flex-col">
-    <ContextBar :title="store.project?.name ?? t('project.view.title')" compact back :breadcrumb="[
-      { label: t('editor.common.breadcrumbWorkspace'), to: '/workspace' },
+    <ContextBar :title="store.project?.name ?? t('project.view.title')" compact :breadcrumb="[
+      { label: t('editor.common.breadcrumbWorkspace'), to: '/workspace', icon: 'home', iconOnly: true },
       { label: t('project.view.title') }
-    ]" @back="router.push('/workspace')">
+    ]">
       <div class="flex items-center gap-[8px]">
-        <UiChip size="md" icon="th-large">{{ t('project.view.title') }}</UiChip>
         <UiBadge size="md" :tone="store.status === 'published' ? 'inverse' : 'muted'">
           {{ statusLabel }}
         </UiBadge>
@@ -463,6 +500,8 @@ provide(nodeRunKey, runFromNode)
       </div>
 
       <template #actions>
+        <UiIconButton icon="sidebar" size="sm" 
+          :title="t('project.view.palette')" @click="paletteOpen = !paletteOpen" />
         <UiIconButton :icon="outputOpen ? 'angle-double-down' : 'angle-double-up'" size="sm"
           :title="t('project.view.outputPanel')" @click="outputOpen = !outputOpen" />
         <UiButton variant="secondary" size="sm" icon="box" :disabled="!store.canPublish" :loading="store.publishing"
@@ -479,6 +518,13 @@ provide(nodeRunKey, runFromNode)
             " @click="formalRun">
           {{ t('project.view.formalRun') }}
         </UiButton>
+        <div
+          class="mr-[6px] inline-flex select-none items-center gap-[6px] whitespace-nowrap text-[11px] text-2"
+          :title="t('editor.common.browserWindowHint')"
+        >
+          <UiToggle :model-value="!runHeadless" @update:model-value="runHeadless = !$event" />
+          <span>{{ t('editor.common.browserWindow') }}</span>
+        </div>
         <UiButton variant="primary" size="sm" icon="play" :loading="running" @click="testRun()">
           {{ t('editor.common.testRun') }}
         </UiButton>
@@ -486,18 +532,35 @@ provide(nodeRunKey, runFromNode)
     </ContextBar>
 
     <div class="flex flex-1 min-h-0">
-      <ProjectPalette
-        :workflows="store.workflows"
-        :projects="store.projects"
-        :current-project-id="store.project?.id"
-        @add="addWorkflow"
-        @add-project="addProject"
-        @create="openCreate"
-      />
+      <!-- 工作流库：PrimeVue v5 Sidebar 左侧停靠栏（组合式 Spacer/Aside/Panel），收起时滑出并让出宽度 -->
+      <Sidebar
+        v-model:open="paletteOpen"
+        side="left"
+        :width="'236px'"
+        collapsible="offcanvas"
+        :overlay="false"
+        :dismissable="false"
+        class="min-h-0 self-stretch"
+      >
+        <SidebarSpacer />
+        <SidebarAside>
+          <SidebarPanel>
+            <ProjectPalette
+              class="flex-1"
+              :workflows="store.workflows"
+              :projects="store.projects"
+              :current-project-id="store.project?.id"
+              @add="addWorkflow"
+              @add-project="addProject"
+              @create="openCreate"
+            />
+          </SidebarPanel>
+        </SidebarAside>
+      </Sidebar>
 
       <div class="flex flex-1 min-w-0 min-h-0 flex-col">
-        <ProjectCanvas :states="store.nodeStates" :statuses="statuses" :errors="errors" :selected-key="selectedKey"
-          @select="select" @remove="removeNode" />
+        <ProjectCanvas ref="canvasRef" :states="store.nodeStates" :statuses="statuses" :errors="errors"
+          :selected-key="selectedKey" @select="select" @remove="removeNode" />
 
         <template v-if="outputOpen">
           <SplitHandle v-model="outputHeight" orientation="horizontal" :min="150" :max="560" reverse />

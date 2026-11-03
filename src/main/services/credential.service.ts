@@ -13,7 +13,7 @@ import type { CredentialCreatePayload, CredentialUpdatePayload } from '@shared/a
 import { credentialDao, type CredentialRow } from '../store/dao/credential.dao'
 import { getSettings } from './config.service'
 import { getDb } from '../store/db'
-import { hasStorageState, removeStorageState } from '../playwright/storage-state'
+import { clearStorageState, hasStorageState, removeStorageState } from '../playwright/storage-state'
 import { browserPool } from '../playwright/pool'
 import { mainLog } from '../utils/logger'
 import { nowIso } from '../utils/id'
@@ -183,10 +183,13 @@ export const credentialService = {
   /**
    * 清除登录态。
    *
-   * 三件事缺一不可，少任何一步都会出现「清空后仍然检测到已登录」：
+   * 四件事缺一不可，少任何一步都会出现「清空后仍然检测到已登录」：
    *  1. 关掉仍在复用该凭证的浏览器会话 —— 否则它们关闭时会把 Cookie 原样写回去；
    *  2. 删凭证键的快照；
-   *  3. 删该凭证下各工作流的历史快照（`loadStorage()` 的回退来源）。
+   *  3. 删该凭证下各工作流的历史快照（`loadStorage()` 的回退来源）；
+   *  4. 留下清除标记 —— 清完之后编辑器会立刻重开 authed 会话，光访问登录页就会种下匿名
+   *     Cookie，关闭时的自动落盘会写出一份空壳快照；标记让自动落盘失效，直到用户重新登录
+   *     并显式「保存登录态」（或检测节点判定已登录后刷新）。
    */
   async clearState(id: string): Promise<void> {
     const row = requireRow(id)
@@ -196,8 +199,8 @@ export const credentialService = {
     const closedByWorkflow = await browserPool.closeForWorkflows(workflowIds).catch(() => 0)
     const closed = closedByCredential + closedByWorkflow
 
-    removeStorageState(workspaceDir, id)
-    workflowIds.forEach((workflowId) => removeStorageState(workspaceDir, workflowId))
+    clearStorageState(workspaceDir, id)
+    workflowIds.forEach((workflowId) => clearStorageState(workspaceDir, workflowId))
     credentialDao.update(row.id, { storageStatePath: null })
     mainLog.info('登录态快照已清除', {
       credential: row.id,

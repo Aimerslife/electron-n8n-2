@@ -40,6 +40,9 @@ const nodeTypes = { prj: markRaw(ProjectNodeCard) }
 const edgeTypes = { prj: markRaw(ProjectEdge) }
 const { screenToFlowCoordinate, zoomIn, zoomOut, fitView } = useVueFlow()
 
+/** 画布视口容器：计算「当前视口中心」用 */
+const paneEl = ref<HTMLElement | null>(null)
+
 // 用 `ref([]) as Ref<T>` 而不是 `ref<T[]>([])`：Vue 的 UnwrapRef 会在 Vue Flow 的
 // 复杂泛型上触发 "Type instantiation is excessively deep"。
 const flowNodes = ref([]) as Ref<Node[]>
@@ -152,7 +155,19 @@ watch(structureKey, syncFlow, { immediate: true })
 watch(() => [props.statuses, props.errors], patchStatuses, { deep: true })
 watch(() => props.selectedKey, patchSelection)
 
-defineExpose({ sync: syncFlow })
+/**
+ * 当前视口中心的画布坐标：点击添加的新节点落在这里（跟随平移/缩放，
+ * 而不是固定 80,80 斜排——用户添加时视线在画布中央）。
+ */
+function centerPosition(): { x: number; y: number } {
+  const rect = paneEl.value?.getBoundingClientRect()
+  const point = rect
+    ? screenToFlowCoordinate({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
+    : { x: 240, y: 160 }
+  return { x: Math.round(point.x), y: Math.round(point.y) }
+}
+
+defineExpose({ sync: syncFlow, centerPosition })
 
 /* ---------------- 连线 ---------------- */
 
@@ -326,7 +341,7 @@ function autoLayout(): void {
       <UiIconButton icon="expand" size="sm" title="适配视图" @click="fitView({ padding: 0.2 })" />
     </header>
 
-    <div class="dot-grid relative flex-1 min-h-0 bg-[var(--surface-sunken)] [&_.vue-flow__edge-labels]:z-[1]">
+    <div ref="paneEl" class="dot-grid relative flex-1 min-h-0 bg-[var(--surface-sunken)] [&_.vue-flow__edge-labels]:z-[1]">
       <VueFlow
         v-if="store.canvas.nodes.length"
         :nodes="flowNodes"

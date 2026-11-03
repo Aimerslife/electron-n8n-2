@@ -80,6 +80,32 @@ export const HTTP_CACHE_TTL_MAX_SEC = 60 * 60 * 24 * 30
 
 export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const
 
+/** 常用请求头键名：编辑器键输入的下拉候选（按子串过滤，也支持手输任意键名） */
+export const COMMON_HEADER_KEYS = [
+  'Accept',
+  'Accept-Encoding',
+  'Accept-Language',
+  'Authorization',
+  'Cache-Control',
+  'Connection',
+  'Content-Encoding',
+  'Content-Type',
+  'Cookie',
+  'Host',
+  'If-None-Match',
+  'Origin',
+  'Proxy-Authorization',
+  'Range',
+  'Referer',
+  'User-Agent',
+  'X-API-Key',
+  'X-Auth-Token',
+  'X-CSRF-Token',
+  'X-Forwarded-For',
+  'X-Request-Id',
+  'X-Requested-With'
+] as const
+
 export const HTTP_BODY_TYPE_LABEL: Record<HttpBodyType, string> = {
   none: '无',
   json: 'JSON',

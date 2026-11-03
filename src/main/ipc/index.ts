@@ -5,6 +5,7 @@ import { registerRunIpc } from './run.ipc'
 import { registerBrowserIpc } from './browser.ipc'
 import { registerDataSourceIpc } from './datasource.ipc'
 import { registerCredentialIpc } from './credential.ipc'
+import { registerHttpIpc } from './http.ipc'
 import { mainLog } from '../utils/logger'
 
 /**
@@ -20,5 +21,6 @@ export function registerAllIpc(): void {
   registerBrowserIpc()
   registerCredentialIpc()
   registerDataSourceIpc()
+  registerHttpIpc()
   mainLog.info('IPC 路由注册完成')
 }

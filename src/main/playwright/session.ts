@@ -24,6 +24,7 @@ import type {
   Viewport
 } from '@shared/browser'
 import { PICKER_INIT_SCRIPT } from './picker-script'
+import { frameChainOf } from './frame-chain'
 import { resolveBrowserExecutable } from './resolve'
 import { listDescendants } from '../utils/proc'
 import { generateSelectors, type PickedElementInfo } from './selector-gen'
@@ -228,26 +229,29 @@ export class BrowserSession {
     saved: boolean
     cookies: number
     updatedAt: string | null
+    key: string
   }> {
+    const key = this.storageStateKey
     if (this.options.loginMode !== 'authed' || !this.context) {
-      return { saved: false, cookies: 0, updatedAt: null }
+      return { saved: false, cookies: 0, updatedAt: null, key }
     }
     try {
       const state = await this.context.storageState()
       const cookies = state.cookies?.length ?? 0
       if (!hasUsableStorageState(state)) {
-        return { saved: false, cookies: 0, updatedAt: null }
+        return { saved: false, cookies: 0, updatedAt: null, key }
       }
-      saveStorageState(this.options.workspaceDir, this.storageStateKey, state)
+      // 显式刷新：解除「手动清除」标记，登录态从这里重新生效
+      saveStorageState(this.options.workspaceDir, key, state, { explicit: true })
       browserLog.info('登录态快照已刷新', {
         workflow: this.options.workflowId,
         credential: this.options.credentialId ?? null,
         cookies
       })
-      return { saved: true, cookies, updatedAt: new Date().toISOString() }
+      return { saved: true, cookies, updatedAt: new Date().toISOString(), key }
     } catch (error) {
       browserLog.warn('刷新登录态快照失败', error)
-      return { saved: false, cookies: 0, updatedAt: null }
+      return { saved: false, cookies: 0, updatedAt: null, key }
     }
   }
 
@@ -477,22 +481,12 @@ export class BrowserSession {
 
   /**
    * 收集「从主文档到该 frame」的 iframe 选择器链（最外层在前）。
-   *
-   * 任何一层解析失败都返回空数组：宁可不回填，也不能给出指错 frame 的半截链 ——
-   * 那会让节点在错误的文档里查找元素，排查成本远高于手填一次。
+   * 解析失败返回空数组：宁可不回填，也不能给出指错 frame 的半截链。
    */
   private async framePathOf(frame: Frame): Promise<string[]> {
     const main = this.page?.mainFrame()
     if (!main || frame === main) return []
-    const reversed: string[] = []
-    let current: Frame | null = frame
-    while (current && current !== main) {
-      const selector = await this.frameSelectorOf(current)
-      if (!selector) return []
-      reversed.push(selector)
-      current = current.parentFrame()
-    }
-    return reversed.reverse()
+    return frameChainOf(frame)
   }
 
   /**
@@ -518,70 +512,8 @@ export class BrowserSession {
 
   /**
    * 取「父文档中指向该 iframe 元素」的选择器。
-   *
-   * 用 Playwright 的 `frameElement()` 拿元素句柄，再在父 frame 里生成选择器：
-   * 跨域 iframe 里读不到 `window.frameElement`，但协议层返回的句柄不受同源限制。
+   * 实现已抽到 frame-chain.ts，拾取与执行两侧共用。
    */
-  private async frameSelectorOf(frame: Frame): Promise<string> {
-    const handle = await frame.frameElement().catch(() => null)
-    if (!handle) return ''
-    try {
-      /**
-       * 在父文档执行：优先稳定 id / name，其次退化成 nth-of-type 路径。
-       * 函数会被序列化到页面上下文，因此不能引用外部变量（forcePath 通过参数传入）。
-       */
-      const buildSelector = (el: unknown, forcePath: boolean): string => {
-        type ElementLike = {
-          id: string
-          tagName: string
-          nodeType: number
-          getAttribute(name: string): string | null
-          previousElementSibling: ElementLike | null
-          parentElement: ElementLike | null
-        }
-        const escape = (value: string): string => {
-          const css = (globalThis as unknown as { CSS?: { escape?: (input: string) => string } }).CSS
-          if (css && typeof css.escape === 'function') return css.escape(value)
-          return value.replace(/([^\w-])/g, '\\$1')
-        }
-        const start = el as ElementLike
-        if (!forcePath && start.id && start.id.length <= 80) return `#${escape(start.id)}`
-        if (!forcePath) {
-          const name = start.getAttribute('name')
-          if (name) return `iframe[name="${name.replace(/"/g, '\\"')}"]`
-        }
-        const parts: string[] = []
-        let current: ElementLike | null = start
-        while (current && current.nodeType === 1 && parts.length < 8) {
-          if (!forcePath && current !== start && current.id) {
-            parts.unshift(`#${escape(current.id)}`)
-            break
-          }
-          let index = 1
-          let sibling = current.previousElementSibling
-          while (sibling) {
-            if (sibling.tagName === current.tagName) index += 1
-            sibling = sibling.previousElementSibling
-          }
-          parts.unshift(`${current.tagName.toLowerCase()}:nth-of-type(${index})`)
-          current = current.parentElement
-        }
-        return parts.join(' > ')
-      }
-
-      const parent = frame.parentFrame()
-      const preferred = await handle.evaluate(buildSelector, false).catch(() => '')
-      if (!preferred) return ''
-      if (!parent) return preferred
-      // id / name 也可能不唯一：回测一次，不唯一就退化成完整 nth-of-type 路径
-      const count = await parent.locator(preferred).count().catch(() => 0)
-      if (count === 1) return preferred
-      const fallback = await handle.evaluate(buildSelector, true).catch(() => '')
-      return fallback || preferred
-    } finally {
-      await handle.dispose().catch(() => undefined)
-    }
-  }
 
   async setPicking(enabled: boolean): Promise<void> {
     this.picking = enabled
@@ -840,12 +772,20 @@ export class BrowserSession {
            *（表现正是「清空登录态后依然检测到已登录」）。
            */
           if (hasUsableStorageState(state)) {
-            saveStorageState(this.options.workspaceDir, this.storageStateKey, state)
-            browserLog.info('登录态快照已保存', {
-              workflow: this.options.workflowId,
-              credential: this.options.credentialId ?? null,
-              cookies
-            })
+            const saved = saveStorageState(this.options.workspaceDir, this.storageStateKey, state)
+            if (saved.skipped) {
+              browserLog.info('登录态已被手动清除，跳过关闭时自动保存', {
+                workflow: this.options.workflowId,
+                credential: this.options.credentialId ?? null,
+                cookies
+              })
+            } else {
+              browserLog.info('登录态快照已保存', {
+                workflow: this.options.workflowId,
+                credential: this.options.credentialId ?? null,
+                cookies
+              })
+            }
           } else {
             browserLog.info('会话未持有任何登录信息，跳过登录态保存')
           }

@@ -29,7 +29,8 @@ import type {
   WorkflowSummary,
   WorkflowType,
   WorkflowVersion,
-  WorkspaceStats
+  WorkspaceStats,
+  HttpCacheRecord
 } from './types'
 import type {
   BrowserInputKeyboard,
@@ -304,6 +305,10 @@ export interface ApiMap {
   }
   'datasource:preview': { req: { id: string; limit?: number }; res: DataSourcePreviewResult }
 
+  // --- http（M5 请求流） ---
+  'http:cacheList': { req: void; res: HttpCacheRecord[] }
+  'http:cacheRemove': { req: { key: string }; res: void }
+
   // --- browser ---
   'browser:open': {
     req: {
@@ -348,6 +353,22 @@ export interface ApiMap {
   'browser:elementAt': {
     req: { sessionId: string; x: number; y: number }
     res: { element: DomElementInfo | null }
+  }
+  /**
+   * 立刻把当前会话的登录态落盘（不等关闭浏览器）。
+   *
+   * 编辑器里手动登录后调它，快照马上写盘、凭证列表当场刷新，
+   * 不必退出页面让会话在 close 时被动保存。
+   */
+  'browser:saveState': {
+    req: { sessionId: string }
+    res: {
+      saved: boolean
+      cookies: number
+      updatedAt: string | null
+      /** 实际写入的键：凭证 id（绑了凭证）或工作流 id；与界面当前凭证不一致说明会话还绑着旧凭证 */
+      key: string
+    }
   }
   /** 应用内下载/更新 Chromium：start 触发（进行中重复调用返回当前状态），cancel 中止 */
   'browser:download': { req: { action: 'start' | 'cancel' }; res: BrowserDownloadStatus }

@@ -13,8 +13,9 @@ import UiIcon from '@/ui/UiIcon.vue'
 import UiButton from '@/ui/UiButton.vue'
 import UiDialog from '@/ui/UiDialog.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
+import UiKbd from '@/ui/UiKbd.vue'
 import UiSegmented from '@/ui/UiSegmented.vue'
-import UiToggle from '@/ui/UiToggle.vue'
+import { deepClone } from '@/lib/clone'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()
@@ -27,10 +28,6 @@ const props = defineProps<{
   workflowType: WorkflowType
   /** 允许手动接线（条件分支这类多出口节点必须靠它，默认只读） */
   editable?: boolean
-  /** 测试运行进行中：工具条上的「测试运行」按钮显示加载态 */
-  running?: boolean
-  /** 测试运行时是否弹出真实浏览器窗口（false = 只看上方实时画面） */
-  showBrowser?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -41,11 +38,15 @@ const emit = defineEmits<{
   removeEdge: [id: string]
   /** 结构即将变化（拖拽开始等）：宿主在此时记一次撤销快照 */
   beforeChange: []
-  /** 工具条上的「测试运行」：由页面编辑器执行整条流程 */
-  testRun: []
-  'update:showBrowser': [value: boolean]
   moved: []
   layout: []
+  /** 已把选中节点放进剪贴板（参数为节点名，供宿主提示） */
+  copied: [name: string]
+  /**
+   * 请求粘贴。宿主负责生成新 id 与落位：
+   * round 是本次复制后的第几次粘贴，宿主用它递增偏移，避免连续粘贴叠成一坨。
+   */
+  pasteNode: [source: WorkflowNode, round: number]
   connect: [
     payload: {
       source: string
@@ -229,29 +230,78 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 /**
- * 最近一次指针按下是否落在画布内。
+ * 最近一次指针按下是否落在本画布内。
  *
  * 不把 keydown 绑在画布容器上：Vue Flow 的节点/连线都不是可聚焦元素，点完它们焦点会回到
  * body，容器上的监听收不到按键。改成 window 监听 + 「最近一次点的是画布」这一前置条件，
  * 既能在点完节点/连线后立刻生效，又不会在右侧配置面板里敲字时误删。
+ *
+ * 用 `contains` 而不是 `closest('.vue-flow')`：页面里可能同时存在多个 Vue Flow 实例，
+ * 点在别的画布上不能让这里也变成「已激活」，否则 Del / Ctrl+V 会在看不见的地方生效。
  */
 const canvasActive = ref(false)
 
 function trackCanvasPointer(event: PointerEvent): void {
   const el = event.target as HTMLElement | null
-  canvasActive.value = !!el && !isTypingTarget(el) && !!el.closest('.vue-flow')
+  canvasActive.value = !!el && !isTypingTarget(el) && !!canvasEl.value?.contains(el)
+}
+
+/* ---------------- 复制 / 粘贴 ---------------- */
+/**
+ * 节点剪贴板放模块级而不是组件内：面板收起、画布重新挂载后仍能继续粘贴，
+ * 也允许把节点复制到另一个工作流的画布上。
+ */
+let nodeClipboard: WorkflowNode | null = null
+/** 同一份复制内容连续粘贴的次数，交给宿主算递增偏移 */
+let pasteRound = 0
+
+/** 复制当前选中节点（含完整配置）；返回是否真的复制了 */
+function copySelected(): boolean {
+  const source = props.nodes.find((node) => node.id === props.selectedId)
+  if (!source) return false
+  nodeClipboard = deepClone(source)
+  pasteRound = 0
+  emit('copied', source.name)
+  return true
+}
+
+/** 粘贴：只交出快照，新 id 与落位由宿主决定 */
+function pasteClipboard(): boolean {
+  if (!nodeClipboard) return false
+  pasteRound += 1
+  emit('pasteNode', deepClone(nodeClipboard), pasteRound)
+  return true
 }
 
 /**
- * Del 的作用对象按「由细到粗」判定：
- * 1. 选中了连线 → 删连线（最贴近选中意图，误删代价也最小）；
- * 2. 否则删当前选中节点（只读画布不允许）。
+ * 画布快捷键。
+ *
+ * 顺序按「组合键优先」：Ctrl/Cmd+C / V 只在最近交互过本画布时接管，
+ * 别处（地址栏、日志、源码面板）的复制粘贴不能被画布抢走。
  */
 function onCanvasKeyDown(event: KeyboardEvent): void {
   if (!canvasActive.value) return
   if (isTypingTarget(event.target)) return
+
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+    const key = event.key.toLowerCase()
+    if (key === 'c' && copySelected()) {
+      event.preventDefault()
+      return
+    }
+    if (key === 'v' && pasteClipboard()) {
+      event.preventDefault()
+      return
+    }
+  }
+
   if (event.key !== 'Delete' && event.key !== 'Backspace') return
 
+  /**
+   * Del 的作用对象按「由细到粗」判定：
+   * 1. 选中了连线 → 删连线（最贴近选中意图，误删代价也最小）；
+   * 2. 否则删当前选中节点（只读画布不允许）。
+   */
   if (selectedEdgeId.value) {
     event.preventDefault()
     emit('removeEdge', selectedEdgeId.value)
@@ -265,8 +315,16 @@ function onCanvasKeyDown(event: KeyboardEvent): void {
   emit('removeNode', props.selectedId)
 }
 
-onMounted(() => window.addEventListener('keydown', onCanvasKeyDown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onCanvasKeyDown))
+onMounted(() => {
+  window.addEventListener('keydown', onCanvasKeyDown)
+  // pointerdown 挂 window：点在本画布外任意处都立刻解除激活，避免在浏览器画布上误删/误粘
+  window.addEventListener('pointerdown', trackCanvasPointer, true)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onCanvasKeyDown)
+  window.removeEventListener('pointerdown', trackCanvasPointer, true)
+})
 
 function autoLayout(): void {
   emit('layout')
@@ -275,6 +333,16 @@ function autoLayout(): void {
     window.setTimeout(() => fitView({ padding: 0.2 }), 40)
   }, 30)
 }
+
+/* ---------------- 快捷键提示 ---------------- */
+/** 修饰键跟随平台：macOS 上写 ⌘ 才不会被误读成要按 Ctrl */
+const modKey = navigator.userAgent.includes('Mac') ? '⌘' : 'Ctrl'
+const shortcutHints = computed(() => [
+  { keys: `${modKey}+C`, label: t('editor.flow.shortcutCopy') },
+  { keys: `${modKey}+V`, label: t('editor.flow.shortcutPaste') },
+  { keys: 'Del', label: t('editor.flow.shortcutDelete') },
+  { keys: `${modKey}+Z`, label: t('editor.flow.shortcutUndo') }
+])
 </script>
 
 <template>
@@ -282,28 +350,13 @@ function autoLayout(): void {
     <header class="flex h-[34px] flex-none items-center gap-[8px] border-b border-hairline bg-surface px-[10px]">
       <span class="section-label">{{ t('editor.flow.title') }}</span>
       <span class="font-[var(--font-mono)] text-[11px] text-3">{{ t('editor.flow.nodeCount', { count: nodes.length }) }}</span>
-      <span class="flex-1" />
-      <!-- 有头运行：开着它测试运行会弹真实浏览器窗口，关掉则只看上方实时投屏 -->
-      <div class="inline-flex select-none items-center gap-[6px] whitespace-nowrap text-[11px] text-2" :title="t('editor.flow.showBrowserHint')">
-        <UiToggle
-          :model-value="showBrowser === true"
-          :label="t('editor.flow.showBrowser')"
-          @update:model-value="emit('update:showBrowser', $event)"
-        />
-        <span>{{ t('editor.flow.showBrowser') }}</span>
+      <!-- 快捷键标识：只读画布没有编辑动作，就不列这些键 -->
+      <div v-if="editable" class="shortcuts">
+        <UiKbd v-for="hint in shortcutHints" :key="hint.keys" :title="hint.label">{{ hint.keys }}</UiKbd>
       </div>
+      <span class="flex-1" />
       <UiButton variant="secondary" size="x-sm" icon="plus" @click="paletteOpen = true">
         {{ t('editor.flow.addNode') }}
-      </UiButton>
-      <UiButton
-        variant="primary"
-        size="x-sm"
-        icon="play"
-        :loading="running"
-        :disabled="!nodes.length"
-        @click="emit('testRun')"
-      >
-        {{ t('editor.common.testRun') }}
       </UiButton>
       <UiIconButton icon="list" size="sm" :title="t('editor.flow.autoLayout')" @click="autoLayout" />
       <UiIconButton icon="search-minus" size="sm" :title="t('project.canvas.zoomOut')" @click="zoomOut()" />
@@ -314,7 +367,6 @@ function autoLayout(): void {
     <div
       ref="canvasEl"
       class="dot-grid relative flex-1 min-h-0 bg-[var(--surface-sunken)] [&_.vue-flow__edge]:cursor-pointer [&_.vue-flow__edge-interaction]:[stroke-width:18px] [&_.vue-flow__edge-interaction]:[stroke:transparent] [&_.vue-flow__edge:hover_.vue-flow__edge-path]:[stroke:var(--state-running)] [&_.vue-flow__edge:hover_.vue-flow__edge-path]:[stroke-width:2.5px]"
-      @pointerdown.capture="trackCanvasPointer"
     >
       <VueFlow
         v-if="nodes.length"
@@ -376,6 +428,23 @@ function autoLayout(): void {
     </UiDialog>
   </section>
 </template>
+
+<style scoped>
+/* 快捷键标识：键帽样式在 UiKbd 里，这里只负责排布 */
+.shortcuts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
+}
+
+/* 底部画布很窄时优先保证缩放/布局按钮可点，键帽提示直接隐藏 */
+@media (max-width: 900px) {
+  .shortcuts {
+    display: none;
+  }
+}
+</style>
 
 
 

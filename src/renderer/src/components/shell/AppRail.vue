@@ -76,7 +76,7 @@ interface RailItem {
   match: string
 }
 const items: RailItem[] = [
-  { key: 'run', label: '运行', icon: 'home', to: '/', match: '/' },
+  { key: 'run', label: '运行', icon: 'home', to: '/dashboard', match: '/dashboard' },
   { key: 'workspace', label: '空间', icon: 'sparkles', to: '/workspace', match: '/workspace' },
   { key: 'logs', label: '日志', icon: 'clipboard', to: '/logs', match: '/logs' },
   { key: 'datasources', label: '数据源', icon: 'database', to: '/datasources', match: '/datasources' },
@@ -84,9 +84,7 @@ const items: RailItem[] = [
 ]
 
 const activeKey = computed(
-  () =>
-    items.find((i) => i.match !== '/' && route.path.startsWith(i.match))?.key ??
-    (route.path === '/' ? 'run' : '')
+  () => items.find((i) => route.path.startsWith(i.match))?.key ?? ''
 )
 
 const version = computed(() => settings.appInfo?.appVersion ?? '0.0.0')

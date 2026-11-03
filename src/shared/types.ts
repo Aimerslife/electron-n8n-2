@@ -54,6 +54,19 @@ export interface PortDef {
   custom?: boolean
 }
 
+/** 请求流响应缓存记录（http_cache 表）：编辑器的「缓存数据」栏与主进程执行器共用一份契约 */
+export interface HttpCacheRecord {
+  key: string
+  method: string
+  url: string
+  status: number
+  /** 命中时原样交给下游的节点输出（status/body/headers/cookies/raw + 输出映射；指定缓存变量时为 { 变量: 值 }） */
+  output: unknown
+  createdAt: string
+  /** 过期时间（毫秒时间戳）；0 = 永不过期 */
+  expiresAt: number
+}
+
 export interface NodeRetryPolicy {
   count: number
   intervalMs: number

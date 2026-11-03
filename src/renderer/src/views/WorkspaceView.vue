@@ -502,7 +502,7 @@ function setFilter(value: WorkflowType | 'all'): void {
                 :checked="selectedIds.includes(item.id)"
                 @change="toggleSelect(item.id)" />
             </span>
-            <span class="inline-flex h-[24px] w-fit items-center whitespace-nowrap rounded-[var(--r-chip)] bg-subtle px-[10px] text-[12px] font-500 text-2" :title="TYPE_META[item.type].hint">
+            <span class="inline-flex h-[24px] w-fit items-center whitespace-nowrap rounded-[var(--r-chip)] bg-subtle px-[10px] text-[11px] font-500 text-2" :title="TYPE_META[item.type].hint">
               <UiIcon :name="TYPE_META[item.type].icon" class="mr-[4px]" />
               {{ TYPE_META[item.type].label }}
             </span>
@@ -511,7 +511,7 @@ function setFilter(value: WorkflowType | 'all'): void {
               <div class="group flex min-w-0 items-center gap-[2px]">
                 <UiButton
                   variant="bare"
-                  class="min-w-0 max-w-full cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap p-0 text-left text-[13px] font-500 text-1 hover:underline hover:[text-underline-offset:2px]"
+                  class="min-w-0 max-w-full cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap p-0 text-left text-[12px] font-500 text-1 hover:underline hover:[text-underline-offset:2px]"
                   :title="item.name"
                   @click="router.push(`/workflow/${item.id}`)"
                 >
