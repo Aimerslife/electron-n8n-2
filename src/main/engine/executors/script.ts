@@ -36,10 +36,17 @@ export const scriptExecutor: NodeExecutor = {
     const result = await runInSandbox({
       code,
       input: ctx.inputs.input ?? null,
+      // 循环体上下文：当前迭代项（含 __index）。body 内非首节点的 input 是上游输出，
+      // 脚本经 $item 才能拿到迭代数据（如「按 orderNo 在行文本数组里找行号」）
+      item: ctx.runInput ?? null,
       source,
       timeoutMs,
       memoryMb,
-      onLog: (level, message) => ctx.logger(message, { level })
+      onLog: (level, message) => ctx.logger(message, { level }),
+      // 提供落盘目录后脚本获得 html2png() 内建 API：HTML 在主进程离屏窗口渲染，
+      // PNG 落盘后返回 { image, path, width, height }——脚本可 return 数据+图片一体输出
+      downloadDir: ctx.downloadDir,
+      signal: ctx.signal
     })
 
     if (!result.ok) {

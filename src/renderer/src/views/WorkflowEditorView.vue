@@ -39,6 +39,8 @@ const projectCtx = computed(() => {
 })
 
 const upstreamWidth = ref(280)
+/** 上游数据面板收起态：宽度让给编辑器，右侧只留一条可点击展开的窄条 */
+const upstreamCollapsed = ref(false)
 
 /** 容器级拖拽落点：面板字段拖到编辑器任意输入框，在光标处插入 {{input.x}} */
 const host = ref<HTMLElement | null>(null)
@@ -73,9 +75,23 @@ watch(() => props.id, load)
     </div>
 
     <template v-if="projectCtx">
-      <SplitHandle v-model="upstreamWidth" :min="240" :max="460" reverse />
-      <UpstreamDataPanel :style="{ width: `${upstreamWidth}px` }" :project-id="projectCtx.projectId"
-        :node-key="projectCtx.nodeKey" />
+      <!-- 收起态：窄条即展开入口，避免面板消失后无处可回 -->
+      <button
+        v-if="upstreamCollapsed"
+        class="flex w-[26px] flex-none cursor-pointer flex-col items-center gap-[8px] border-l border-hairline py-[10px] text-3 surface-panel transition-colors duration-[var(--t-fast)] hover:text-1"
+        title="展开上游数据"
+        aria-label="展开上游数据"
+        @click="upstreamCollapsed = false"
+      >
+        <UiIcon name="chevron-left" />
+        <span class="text-[10px] tracking-[0.08em] [writing-mode:vertical-rl]">上游数据</span>
+      </button>
+
+      <template v-else>
+        <SplitHandle v-model="upstreamWidth" :min="240" :max="460" reverse />
+        <UpstreamDataPanel :style="{ width: `${upstreamWidth}px` }" :project-id="projectCtx.projectId"
+          :node-key="projectCtx.nodeKey" @collapse="upstreamCollapsed = true" />
+      </template>
     </template>
   </div>
 

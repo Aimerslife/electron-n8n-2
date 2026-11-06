@@ -124,7 +124,7 @@ function removeRow(index: number): void {
         <!-- 键列：传了候选 = AutoComplete（手输 + 下拉），否则纯手输 -->
         <div
           v-if="keySuggestions"
-          class="flex h-[var(--h-input-sm)] min-w-0 items-center gap-[2px] rounded-[var(--r-field)] border border-hairline bg-surface px-[8px] transition-[border-color,box-shadow] duration-[var(--t-fast)] hover:border-[var(--border-strong)] focus-within:border-[var(--ring-border)] focus-within:[box-shadow:0_0_0_3px_var(--ring-color)]"
+          class="flex h-[var(--h-input-sm)] min-w-0 items-center gap-[2px] rounded-[var(--r-input)] border border-hairline bg-surface px-[8px] transition-[border-color,box-shadow] duration-[var(--t-fast)] hover:border-[var(--border-strong)] focus-within:border-[var(--ring-border)] focus-within:[box-shadow:0_0_0_3px_var(--ring-color)]"
         >
           <AutoComplete
             class="min-w-0 flex-1"

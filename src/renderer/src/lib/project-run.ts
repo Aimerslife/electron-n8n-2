@@ -59,7 +59,12 @@ export function stepStatesFromEvents(events: RunEvent[], allow?: Set<string>): S
     const step = map.get(key) ?? emptyStep(key)
     if (event.nodeName) step.name = event.nodeName
 
-    if (event.type === 'node:start') step.status = 'running'
+    if (event.type === 'node:start') {
+      step.status = 'running'
+      // start 事件携带进入节点时的输入快照（payload.inputs）：成功节点也留得住
+      // 「上游喂了什么」，循环节点编辑器的上游数据面板依赖它
+      step.inputs = readInputs(event.payload) ?? step.inputs
+    }
     if (event.type === 'node:success') {
       step.status = 'success'
       step.output = event.payload ?? null
@@ -94,7 +99,10 @@ export function stepStatesFromDetail(
     const step = map.get(key) ?? emptyStep(key)
     if (event.nodeName) step.name = event.nodeName
 
-    if (event.event === 'start') step.status = 'running'
+    if (event.event === 'start') {
+      step.status = 'running'
+      step.inputs = readInputs(event.payload) ?? step.inputs
+    }
     if (event.event === 'success') {
       step.status = 'success'
       step.durationMs = event.durationMs ?? step.durationMs

@@ -39,8 +39,15 @@ const stubLogger = {
     }))
     b.onLoad({ filter: /.*/, namespace: 'logger-stub' }, () => ({
       loader: 'js',
-      contents:
-        'export const engineLog = { warn() {}, error() {}, info() {} }'
+      // 与 src/main/utils/logger.ts 的导出保持一致：少一个导出，全量测试就在打包阶段失败
+      contents: [
+        'const noop = { info() {}, warn() {}, error() {}, debug() {}, success() {} }',
+        'export const logger = noop',
+        'export const mainLog = noop',
+        'export const engineLog = noop',
+        'export const browserLog = noop',
+        'export const dbLog = noop'
+      ].join('\n')
     }))
   }
 }

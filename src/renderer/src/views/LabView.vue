@@ -9,7 +9,7 @@
  */
 import Button from 'primevue/button'
 import Card from 'primevue/card'
-import type { WorkspaceStats } from '@shared/types'
+import type { RunRecord, WorkspaceStats } from '@shared/types'
 import { api } from '@/lib/api'
 import { formatMemory, formatPercent } from '@/lib/format'
 import UiIcon from '@/ui/UiIcon.vue'
@@ -37,7 +37,7 @@ function enterConsole(): void {
   void router.push('/dashboard')
 }
 
-/* ---------------- 右下运行矩阵：模拟真实状态 ---------------- */
+/* ---------------- 右下运行矩阵：真实运行历史（log:list 按时间分桶） ---------------- */
 
 type MatrixStatus = 'running' | 'low' | 'paused' | 'error'
 
@@ -51,22 +51,82 @@ const MATRIX_CLASS: Record<MatrixStatus, string> = {
 
 const MATRIX_LEGEND: Array<{ key: MatrixStatus; label: string; dot: string }> = [
   { key: 'running', label: '正常', dot: 'bg-[var(--state-success)]' },
-  { key: 'low', label: '内存不足', dot: 'bg-[var(--state-warning)]' },
+  { key: 'low', label: '内存紧张', dot: 'bg-[var(--state-warning)]' },
   { key: 'error', label: '错误', dot: 'bg-[var(--state-danger)]' },
-  { key: 'paused', label: '暂停', dot: 'bg-[var(--state-idle)]' }
+  { key: 'paused', label: '空闲', dot: 'bg-[var(--state-idle)]' }
 ]
 
-function seedMatrixStatus(): MatrixStatus {
-  const roll = Math.random()
-  if (roll < 0.04) return 'error'
-  if (roll < 0.12) return 'low'
-  if (roll < 0.32) return 'paused'
-  return 'running'
+/** 3 行 × 24 列 = 72 桶，每桶 15 分钟 → 覆盖最近 18 小时；行优先自旧向新，右下角是「现在」 */
+const BUCKET_MS = 15 * 60_000
+const CELL_COUNT = 72
+/** 桶内峰值内存达到限额的 80% 记为「内存紧张」 */
+const LOW_MEMORY_RATIO = 0.8
+
+const matrixCells = ref<MatrixStatus[]>(
+  Array.from({ length: CELL_COUNT }, () => 'paused' as MatrixStatus)
+)
+/** 矩阵窗口内的真实运行记录（桶着色 + 头部成功率 / 中位耗时共用一份） */
+const historyRuns = ref<RunRecord[]>([])
+
+/** 记录落到哪个 15 分钟桶（行优先自旧向新）；不在窗口内返回 -1 */
+function bucketIndexOf(startedAt: string, now: number): number {
+  const ts = Date.parse(startedAt)
+  if (!Number.isFinite(ts)) return -1
+  const age = now - ts
+  if (age < 0 || age >= CELL_COUNT * BUCKET_MS) return -1
+  return Math.floor(age / BUCKET_MS)
 }
 
-/** 3 行 × 24 列，按真实运行情况滚动变化 */
-const matrixCells = ref<MatrixStatus[]>(Array.from({ length: 72 }, () => seedMatrixStatus()))
-let matrixTimer: number | undefined
+async function refreshHistory(): Promise<void> {
+  const now = Date.now()
+  try {
+    const res = await api.log.list({
+      from: new Date(now - CELL_COUNT * BUCKET_MS).toISOString(),
+      to: new Date(now).toISOString(),
+      limit: 500
+    })
+    historyRuns.value = res?.items ?? []
+    rebuildMatrix()
+  } catch {
+    // 保留上一帧：矩阵是观感组件，瞬时 IPC 失败不清空历史
+  }
+}
+
+/**
+ * 桶状态优先级：错误 > 进行中 > 内存紧张 > 正常完成（正常）> 空闲。
+ * 「进行中」来自运行实例（事件实时推送，见下方 watch）；其余来自已落库的运行记录。
+ * 测试运行不入库口径（log:list 默认排除 isTest），矩阵只反映真实系统运行。
+ */
+function rebuildMatrix(): void {
+  const now = Date.now()
+  const limitMb = settingsStore.settings?.memoryLimitMb ?? 0
+  const buckets: Array<{ runs: RunRecord[]; live: string[] }> = Array.from(
+    { length: CELL_COUNT },
+    () => ({ runs: [], live: [] })
+  )
+  for (const run of historyRuns.value) {
+    const idx = bucketIndexOf(run.startedAt, now)
+    if (idx >= 0) buckets[idx].runs.push(run)
+  }
+  for (const inst of runStore.instances) {
+    const idx = bucketIndexOf(inst.startedAt, now)
+    if (idx >= 0) buckets[idx].live.push(inst.status)
+  }
+  matrixCells.value = buckets.map(({ runs, live }) => {
+    if (runs.some((run) => run.status === 'failed' || run.status === 'stopped')) return 'error'
+    if (live.some((status) => status === 'running' || status === 'queued')) return 'running'
+    if (
+      limitMb > 0 &&
+      runs.some(
+        (run) => typeof run.peakMemoryMb === 'number' && run.peakMemoryMb >= limitMb * LOW_MEMORY_RATIO
+      )
+    ) {
+      return 'low'
+    }
+    if (runs.length) return 'running'
+    return 'paused'
+  })
+}
 
 const matrixCounts = computed(() => {
   const counts: Record<MatrixStatus, number> = { running: 0, low: 0, paused: 0, error: 0 }
@@ -74,15 +134,26 @@ const matrixCounts = computed(() => {
   return counts
 })
 
-function stepMatrix(): void {
-  if (document.hidden) return
-  const next = matrixCells.value.slice()
-  const changes = 2 + Math.floor(Math.random() * 2)
-  for (let index = 0; index < changes; index += 1) {
-    next[Math.floor(Math.random() * next.length)] = seedMatrixStatus()
-  }
-  matrixCells.value = next
-}
+/** 头部统计：矩阵窗口（18h）内的真实成功率与中位耗时 */
+const successRateText = computed(() => {
+  const runs = historyRuns.value
+  if (!runs.length) return '—'
+  const ok = runs.filter((run) => run.status === 'success').length
+  return formatPercent(ok / runs.length)
+})
+
+const medianDurationText = computed(() => {
+  const durations = historyRuns.value
+    .map((run) => run.durationMs)
+    .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0)
+    .sort((a, b) => a - b)
+  if (!durations.length) return '—'
+  const mid =
+    durations.length % 2
+      ? durations[(durations.length - 1) / 2]
+      : (durations[durations.length / 2 - 1] + durations[durations.length / 2]) / 2
+  return mid >= 1000 ? `${(mid / 1000).toFixed(1)}s` : `${Math.round(mid)}ms`
+})
 
 /* ---------------- 实时数据：整机指标 + 工作流运行 ---------------- */
 
@@ -90,6 +161,7 @@ const stats = ref<WorkspaceStats | null>(null)
 const runStore = useRunStore()
 const settingsStore = useSettingsStore()
 let statsTimer: number | undefined
+let historyTimer: number | undefined
 
 async function refreshStats(): Promise<void> {
   try {
@@ -117,30 +189,33 @@ const successText = computed(() =>
   stats.value?.runCountToday ? formatPercent(stats.value.successRateToday) : '—'
 )
 /**
- * 运行实例：与运行面板同口径 —— 运行中/排队 + 成功后常驻卡片（按项目去重）。
- * 暂停的项目不算「在跑」（它的卡片回落到已发布列表），所以这里也不计。
+ * 正在运行的工作流数（而不是运行实例卡片）：只数 running / queued 的运行——
+ *  - 单工作流运行：它自己就是一条工作流，按 workflowId 计；
+ *  - 编排（项目）运行：实例只是项目的聚合投影，真正的工作流是画布上引用的
+ *    那些（含循环体/嵌套项目），按实例的 orchestrated 清单计——
+ *    项目在跑，它的每个工作流都算运行中，串行编排也不会只数到 1。
+ * 成功后常驻的卡片、暂停的项目都不代表「有工作流在跑」，不计。
  */
-const activeInstanceCount = computed(() => {
-  const live = runStore.instances.filter(
-    (item) => item.status === 'running' || item.status === 'queued'
-  )
-  const liveProjects = new Set(live.map((item) => item.projectId).filter(Boolean))
-  const pausedProjects = new Set(
-    runStore.instances
-      .filter((item) => item.status === 'paused')
-      .map((item) => item.projectId)
-      .filter(Boolean)
-  )
-  const cards = runStore.finished.filter(
-    (item) => !(item.projectId && (liveProjects.has(item.projectId) || pausedProjects.has(item.projectId)))
-  )
-  return live.length + cards.length
+const runningWorkflowCount = computed(() => {
+  const seen = new Set<string>()
+  for (const item of runStore.instances) {
+    if (item.status !== 'running' && item.status !== 'queued') continue
+    if (item.orchestrated?.length) {
+      for (const wf of item.orchestrated) seen.add(wf.workflowId || wf.workflowName)
+    } else {
+      seen.add(item.workflowId || item.workflowName || item.runId)
+    }
+  }
+  return seen.size
 })
 
 const workflowCount = computed(() => stats.value?.workflowCount ?? 0)
 const projectCount = computed(() => stats.value?.projectCount ?? 0)
 const appMemoryMb = computed(() => stats.value?.appMemoryMb ?? 0)
 const memoryLimitMb = computed(() => settingsStore.settings?.memoryLimitMb ?? 0)
+
+// 实例状态是事件驱动的：运行开始 / 结束 / 暂停都即时反映到「当前桶」，不必等下一轮拉取
+watch(runStore.instances, rebuildMatrix)
 
 /* 60s 波形：30 点 × 2s 采样 */
 const WAVE_W = 260
@@ -209,7 +284,9 @@ function updateStageScale(): void {
 }
 
 onMounted(async () => {
-  matrixTimer = window.setInterval(stepMatrix, 1600)
+  // 矩阵历史：启动拉一次，之后 60s 刷新（桶粒度 15 分钟，无需更高频）
+  void refreshHistory()
+  historyTimer = window.setInterval(() => void refreshHistory(), 60_000)
   seedRobotMotes()
   attachRobotParallax()
   // 本地动画状态随上次卸载丢失：从全局点亮状态恢复（在其他页面点亮的机器人，回来仍是醒的）
@@ -235,7 +312,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.clearInterval(statsTimer)
-  window.clearInterval(matrixTimer)
+  window.clearInterval(historyTimer)
   // 动画随页面卸载中断，全局状态按「当前去向」落定，保证点亮在其他页面留存：
   // 唤醒中离开 = 已点亮；休眠中离开 = 已熄灭（setPower(false) 的兜底会归零残留亮度）
   if (robotState.value === 'waking') {
@@ -522,17 +599,18 @@ function attachRobotParallax(): void {
       <!-- 导航（全屏页里兼作窗口拖拽区） -->
       <header class="h-[64px] flex-none [-webkit-app-region:drag]">
         <!-- 左右留白随窗口收缩：宽屏 80px，小窗口最少 16px（clamp 中间按 5vw 过渡） -->
-        <div class="mx-auto flex h-full w-full max-w-[1440px] items-center gap-[clamp(10px,1.5vw,20px)] px-[clamp(16px,5vw,80px)]">
+        <div
+          class="mx-auto flex h-full w-full max-w-[1440px] items-center gap-[clamp(10px,1.5vw,20px)] px-[clamp(16px,5vw,80px)]">
           <span
             class="[font-family:var(--font-mono)] text-[15px] font-600 tracking-[0.14em] text-[var(--text-primary)]">
             MANIFOLD
           </span>
           <Button unstyled
-            class="group inline-flex cursor-pointer items-center gap-[8px] border-0 bg-transparent p-0 text-[13px] font-500 text-[var(--text-primary)] [-webkit-app-region:no-drag]"
+            class="group inline-flex cursor-pointer items-center gap-[8px] border-0 bg-transparent p-0 text-[13px] font-500 text-[var(--text-primary)] transition-[color,text-shadow] duration-[250ms] [-webkit-app-region:no-drag] hover:text-[var(--viz-amber)] hover:[text-shadow:0_0_10px_rgba(245,158,11,0.45),0_0_22px_rgba(245,158,11,0.25)]"
             @click="enterConsole">
             进入控制台
-            <UiIcon name="arrow-right"
-              class="text-[14px] transition-transform duration-[250ms] group-hover:translate-x-[3px]" />
+            <UiIcon name="angle-double-right"
+              class="text-[14px] transition-[transform,color,text-shadow] duration-[250ms] group-hover:translate-x-[3px] group-hover:text-[var(--viz-amber)] group-hover:[text-shadow:0_0_10px_rgba(245,158,11,0.6)]" />
           </Button>
         </div>
       </header>
@@ -544,159 +622,162 @@ function attachRobotParallax(): void {
           <div ref="stageEl" class="w-full" :style="{ transform: `scale(${stageScale})` }">
             <div
               class="lab-lit-scope grid grid-cols-1 gap-x-[clamp(16px,2.5vw,32px)] gap-y-[clamp(12px,2vh,20px)] lg:grid-cols-12">
-          <div class="lg:col-span-4">
-            <div
-              class="[font-family:var(--font-mono)] text-[10px] font-600 tracking-[0.18em] text-[var(--text-tertiary)]">
-              WORKFLOW AUTOMATION
-            </div>
-            <h1 class="m-0 mt-[10px] text-[30px] font-600 leading-[1.3] tracking-[-0.005em] text-[var(--text-primary)]">
-              流程会自己往前走
-            </h1>
-            <p class="m-0 mt-[10px]  text-[13px] leading-[23px] text-[var(--text-secondary)]">
-              你写下规则，它负责跑完。编排、重试、回报，都在后台自己发生。
-            </p>
-          </div>
+              <div class="lg:col-span-4">
+                <div
+                  class="[font-family:var(--font-mono)] text-[10px] font-600 tracking-[0.18em] text-[var(--text-tertiary)]">
+                  WORKFLOW AUTOMATION
+                </div>
+                <h1
+                  class="m-0 mt-[10px] text-[30px] font-600 leading-[1.3] tracking-[-0.005em] text-[var(--text-primary)]">
+                  流程会自己往前走
+                </h1>
+                <p class="m-0 mt-[10px]  text-[13px] leading-[23px] text-[var(--text-secondary)]">
+                  你写下规则，它负责跑完。编排、重试、回报，都在后台自己发生。
+                </p>
+              </div>
 
-          <!-- 右上角看板：大卡波形 + 小卡数字 -->
-          <div
-            class="flex w-full flex-col gap-[16px] sm:flex-row lg:col-span-7 lg:col-start-6 lg:row-start-1 lg:self-start">
-            <!-- 大：真实整机 CPU / 内存波形 -->
-            <div class="min-w-0 flex-1">
-              <Card :pt="CARD_PT">
-                <template #content>
-                  <div class="flex items-center justify-between">
-                    <span class="text-[12.5px] font-500 text-[var(--text-primary)]">系统负载</span>
-                    <span class="inline-flex items-center gap-[5px] text-[10.5px] text-[var(--text-primary)]">
-                      <span class="h-[5px] w-[5px] rounded-full bg-[var(--text-primary)]" />
-                      本机实时
-                    </span>
-                  </div>
-
-                  <div class="mt-[10px]">
-                    <div class="flex items-baseline justify-between">
-                      <span
-                        class="[font-family:var(--font-mono)] text-[9px] tracking-[0.1em] text-[var(--text-tertiary)]">CPU</span>
-                      <span class="[font-family:var(--font-mono)] text-[15px] font-600 text-[var(--text-primary)]">{{
-                        systemCpu
-                      }}%</span>
-                    </div>
-                    <svg class="mt-[4px] block h-[34px] w-full" viewBox="0 0 260 48" preserveAspectRatio="none"
-                      aria-hidden="true">
-                      <path d="M0 12 H260 M0 24 H260 M0 36 H260" fill="none" stroke="var(--canvas-grid)"
-                        stroke-width="0.5" />
-                      <path v-if="cpuArea" :d="cpuArea" fill="var(--text-primary)" fill-opacity="0.05" />
-                      <path v-if="cpuPath" :d="cpuPath" fill="none" stroke="var(--text-primary)" stroke-width="1.4"
-                        vector-effect="non-scaling-stroke" />
-                    </svg>
-                  </div>
-
-                  <div class="mt-[8px]">
-                    <div class="flex items-baseline justify-between gap-[8px]">
-                      <span
-                        class="[font-family:var(--font-mono)] text-[9px] tracking-[0.1em] text-[var(--text-tertiary)]">内存</span>
-                      <span class="flex items-baseline gap-[10px]">
-                        <em class="[font-family:var(--font-mono)] text-[9px] not-italic text-[var(--text-tertiary)]">{{
-                          memoryText }}</em>
-                        <b class="[font-family:var(--font-mono)] text-[15px] font-600 text-[var(--text-primary)]">{{
-                          memoryPercent }}%</b>
-                      </span>
-                    </div>
-                    <svg class="mt-[4px] block h-[34px] w-full" viewBox="0 0 260 48" preserveAspectRatio="none"
-                      aria-hidden="true">
-                      <path d="M0 12 H260 M0 24 H260 M0 36 H260" fill="none" stroke="var(--canvas-grid)"
-                        stroke-width="0.5" />
-                      <path v-if="memArea" :d="memArea" fill="var(--text-tertiary)" fill-opacity="0.08" />
-                      <path v-if="memPath" :d="memPath" fill="none" stroke="var(--text-tertiary)" stroke-width="1.4"
-                        vector-effect="non-scaling-stroke" />
-                    </svg>
-                  </div>
-                </template>
-              </Card>
-            </div>
-
-            <!-- 小：工作流运行数字 -->
-            <div class="w-full flex-none sm:w-[220px]">
-              <Card :pt="CARD_PT">
-                <template #content>
-                  <div class="flex h-full flex-col">
-                    <div class="flex items-center justify-between">
-                      <span class="text-[12.5px] font-500 text-[var(--text-primary)]">工作流运行</span>
-                      <span class="inline-flex items-center gap-[5px] text-[10.5px] text-[var(--text-primary)]">
-                        <span class="h-[5px] w-[5px] rounded-full bg-[var(--text-primary)]" />
-                        实时
-                      </span>
-                    </div>
-                    <!-- 四个面板状态：与运行面板的 KPI 卡片同口径 -->
-                    <div class="mt-[10px] grid flex-1 grid-cols-2 gap-x-[12px] gap-y-[10px]">
-                      <div>
-                        <b
-                          class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
-                            activeInstanceCount }}</b>
-                        <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">运行实例</span>
-                      </div>
-                      <div>
-                        <b
-                          class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
-                            runToday }}</b>
-                        <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">
-                          今日运行 · {{ successText }}
+              <!-- 右上角看板：大卡波形 + 小卡数字 -->
+              <div
+                class="flex w-full flex-col gap-[16px] sm:flex-row lg:col-span-7 lg:col-start-6 lg:row-start-1 lg:self-start">
+                <!-- 大：真实整机 CPU / 内存波形 -->
+                <div class="min-w-0 flex-1">
+                  <Card :pt="CARD_PT">
+                    <template #content>
+                      <div class="flex items-center justify-between">
+                        <span class="text-[12.5px] font-500 text-[var(--text-primary)]">系统负载</span>
+                        <span class="inline-flex items-center gap-[5px] text-[10.5px] text-[var(--text-primary)]">
+                          <span class="h-[5px] w-[5px] rounded-full bg-[var(--text-primary)]" />
+                          本机实时
                         </span>
                       </div>
-                      <div>
-                        <b
-                          class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">
-                          {{ workflowCount }}<small class="text-[12px] font-500 text-[var(--text-tertiary)]">/{{
-                            projectCount
-                          }}</small>
-                        </b>
-                        <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">工作流 / 项目</span>
-                      </div>
-                      <div>
-                        <b
-                          class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
-                            formatMemory(appMemoryMb) }}</b>
-                        <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">内存水位</span>
-                      </div>
-                    </div>
 
-                    <div
-                      class="mt-[10px] border-t border-[var(--border-subtle)] pt-[8px] [font-family:var(--font-mono)] text-[9px] tracking-[0.08em] text-[var(--text-tertiary)]">
-                      {{ memoryLimitMb ? `MEM LIMIT ${formatMemory(memoryLimitMb)}` : 'NO MEM LIMIT' }}
-                    </div>
-                  </div>
-                </template>
-              </Card>
-            </div>
-          </div>
+                      <div class="mt-[10px]">
+                        <div class="flex items-baseline justify-between">
+                          <span
+                            class="[font-family:var(--font-mono)] text-[9px] tracking-[0.1em] text-[var(--text-tertiary)]">CPU</span>
+                          <span
+                            class="[font-family:var(--font-mono)] text-[15px] font-600 text-[var(--text-primary)]">{{
+                              systemCpu
+                            }}%</span>
+                        </div>
+                        <svg class="mt-[4px] block h-[34px] w-full" viewBox="0 0 260 48" preserveAspectRatio="none"
+                          aria-hidden="true">
+                          <path d="M0 12 H260 M0 24 H260 M0 36 H260" fill="none" stroke="var(--canvas-grid)"
+                            stroke-width="0.5" />
+                          <path v-if="cpuArea" :d="cpuArea" fill="var(--text-primary)" fill-opacity="0.05" />
+                          <path v-if="cpuPath" :d="cpuPath" fill="none" stroke="var(--text-primary)" stroke-width="1.4"
+                            vector-effect="non-scaling-stroke" />
+                        </svg>
+                      </div>
 
-          <!-- 机器人：铁皮七号 · 芯核点亮（点击抬头 / 低头） -->
-          <div class="lab-robot relative mx-auto lg:col-span-4 lg:row-start-2 lg:mx-0 lg:self-end">
-            <div ref="robotRoot" class="robot-stage" role="button" tabindex="0" aria-label="点击机器人，让它抬起头或低下头"
-              @click="toggleRobot" @keydown.enter.prevent="toggleRobot" @keydown.space.prevent="toggleRobot">
-              <div class="robot-visual">
-                <div class="robot-frame">
-                  <img v-for="(src, index) in ROBOT_FRAMES" :key="index" class="robot-frame__img" :src="src"
-                    :alt="index === 0 ? '铁皮机器人' : ''" />
+                      <div class="mt-[8px]">
+                        <div class="flex items-baseline justify-between gap-[8px]">
+                          <span
+                            class="[font-family:var(--font-mono)] text-[9px] tracking-[0.1em] text-[var(--text-tertiary)]">内存</span>
+                          <span class="flex items-baseline gap-[10px]">
+                            <em
+                              class="[font-family:var(--font-mono)] text-[9px] not-italic text-[var(--text-tertiary)]">{{
+                                memoryText }}</em>
+                            <b class="[font-family:var(--font-mono)] text-[15px] font-600 text-[var(--text-primary)]">{{
+                              memoryPercent }}%</b>
+                          </span>
+                        </div>
+                        <svg class="mt-[4px] block h-[34px] w-full" viewBox="0 0 260 48" preserveAspectRatio="none"
+                          aria-hidden="true">
+                          <path d="M0 12 H260 M0 24 H260 M0 36 H260" fill="none" stroke="var(--canvas-grid)"
+                            stroke-width="0.5" />
+                          <path v-if="memArea" :d="memArea" fill="var(--text-tertiary)" fill-opacity="0.08" />
+                          <path v-if="memPath" :d="memPath" fill="none" stroke="var(--text-tertiary)" stroke-width="1.4"
+                            vector-effect="non-scaling-stroke" />
+                        </svg>
+                      </div>
+                    </template>
+                  </Card>
+                </div>
+
+                <!-- 小：工作流运行数字 -->
+                <div class="w-full flex-none sm:w-[220px]">
+                  <Card :pt="CARD_PT">
+                    <template #content>
+                      <div class="flex h-full flex-col">
+                        <div class="flex items-center justify-between">
+                          <span class="text-[12.5px] font-500 text-[var(--text-primary)]">工作流运行</span>
+                          <span class="inline-flex items-center gap-[5px] text-[10.5px] text-[var(--text-primary)]">
+                            <span class="h-[5px] w-[5px] rounded-full bg-[var(--text-primary)]" />
+                            实时
+                          </span>
+                        </div>
+                        <!-- 四个面板状态：与运行面板的 KPI 卡片同口径 -->
+                        <div class="mt-[10px] grid flex-1 grid-cols-2 gap-x-[12px] gap-y-[10px]">
+                          <div>
+                            <b
+                              class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
+                                runningWorkflowCount }}</b>
+                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">运行工作流</span>
+                          </div>
+                          <div>
+                            <b
+                              class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
+                                runToday }}</b>
+                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">
+                              今日运行 · {{ successText }}
+                            </span>
+                          </div>
+                          <div>
+                            <b
+                              class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">
+                              {{ workflowCount }}<small class="text-[12px] font-500 text-[var(--text-tertiary)]">/{{
+                                projectCount
+                                }}</small>
+                            </b>
+                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">工作流 / 项目</span>
+                          </div>
+                          <div>
+                            <b
+                              class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
+                                formatMemory(appMemoryMb) }}</b>
+                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">内存水位</span>
+                          </div>
+                        </div>
+
+                        <div
+                          class="mt-[10px] border-t border-[var(--border-subtle)] pt-[8px] [font-family:var(--font-mono)] text-[9px] tracking-[0.08em] text-[var(--text-tertiary)]">
+                          {{ memoryLimitMb ? `MEM LIMIT ${formatMemory(memoryLimitMb)}` : 'NO MEM LIMIT' }}
+                        </div>
+                      </div>
+                    </template>
+                  </Card>
                 </div>
               </div>
 
-              <div class="robot-lights">
-                <div class="robot-lit robot-c-off" />
-                <div class="robot-lit robot-c-cone" />
-                <div class="robot-lit robot-c-bloom" />
-                <div class="robot-lit robot-c-pool" />
-                <div class="robot-lit robot-c-flare" />
-                <div class="robot-lit robot-c-halo" />
-                <div class="robot-lit robot-c-core" />
-                <div class="robot-lit robot-eye robot-eye--l" />
-                <div class="robot-lit robot-eye robot-eye--r" />
-                <div ref="robotMotesEl" class="robot-motes" :class="{ 'is-on': robotState === 'awake' }" />
-              </div>
-            </div>
-          </div>
+              <!-- 机器人：铁皮七号 · 芯核点亮（点击抬头 / 低头） -->
+              <div class="lab-robot relative mx-auto lg:col-span-4 lg:row-start-2 lg:mx-0 lg:self-end">
+                <div ref="robotRoot" class="robot-stage" role="button" tabindex="0" aria-label="点击机器人，让它抬起头或低下头"
+                  @click="toggleRobot" @keydown.enter.prevent="toggleRobot" @keydown.space.prevent="toggleRobot">
+                  <div class="robot-visual">
+                    <div class="robot-frame">
+                      <img v-for="(src, index) in ROBOT_FRAMES" :key="index" class="robot-frame__img" :src="src"
+                        :alt="index === 0 ? '铁皮机器人' : ''" />
+                    </div>
+                  </div>
 
-          <!-- 流程链 -->
-          <!-- <div class="w-full lg:col-span-7 lg:col-start-5 lg:row-start-2 lg:self-center">
+                  <div class="robot-lights">
+                    <div class="robot-lit robot-c-off" />
+                    <div class="robot-lit robot-c-cone" />
+                    <div class="robot-lit robot-c-bloom" />
+                    <div class="robot-lit robot-c-pool" />
+                    <div class="robot-lit robot-c-flare" />
+                    <div class="robot-lit robot-c-halo" />
+                    <div class="robot-lit robot-c-core" />
+                    <div class="robot-lit robot-eye robot-eye--l" />
+                    <div class="robot-lit robot-eye robot-eye--r" />
+                    <div ref="robotMotesEl" class="robot-motes" :class="{ 'is-on': robotState === 'awake' }" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- 流程链 -->
+              <!-- <div class="w-full lg:col-span-7 lg:col-start-5 lg:row-start-2 lg:self-center">
             <div
               class="[font-family:var(--font-mono)] text-[10px] font-500 tracking-[0.16em] text-[var(--text-tertiary)]">
               运行中的流程
@@ -746,69 +827,65 @@ function attachRobotParallax(): void {
               </div>
             </div>
           </div> -->
-          <!-- 实例运行时序（中部）：机器人右侧、运行矩阵左侧的中央带，点横条查看该次运行日志 -->
-          <section
-            class="lab-lit-panel w-full lg:col-span-7 lg:col-start-5 lg:row-start-2 lg:self-center"
-            :class="{ 'is-lit': litPanel }"
-            :style="litPanel ? litGlow : undefined">
-            <RunTimeline @open="openProjectTimeline" />
-          </section>
+              <!-- 实例运行时序（中部）：机器人右侧、运行矩阵左侧的中央带，点横条查看该次运行日志 -->
+              <section class="lab-lit-panel w-full lg:col-span-7 lg:col-start-5 lg:row-start-2 lg:self-center"
+                :class="{ 'is-lit': litPanel }" :style="litPanel ? litGlow : undefined">
+                <RunTimeline @open="openProjectTimeline" />
+              </section>
 
-          <!-- 运行矩阵（右下）：左侧并排一颗缩小版启动按钮 -->
-          <section
-            class="lab-lit-panel ml-auto w-full lg:col-span-5 lg:col-start-8 lg:row-start-3 lg:self-end"
-            :class="{ 'is-lit': litPanel }"
-            :style="litPanel ? litGlow : undefined"
-            aria-label="运行矩阵">
-            <div class="flex items-start gap-[clamp(12px,1.6vw,24px)]">
-              <!-- 缩小到 sm（96px）：只为呼应矩阵，不再做主视觉 -->
-              <UiLaunchButton v-model:active="robotLaunchActive" size="sm" class="mt-[2px] flex-none" />
+              <!-- 运行矩阵（右下）：左侧并排一颗缩小版启动按钮 -->
+              <section class="lab-lit-panel ml-auto w-full lg:col-span-5 lg:col-start-8 lg:row-start-3 lg:self-end"
+                :class="{ 'is-lit': litPanel }" :style="litPanel ? litGlow : undefined" aria-label="运行矩阵">
+                <div class="flex items-start gap-[clamp(12px,1.6vw,24px)]">
+                  <!-- 缩小到 sm（96px）：只为呼应矩阵，不再做主视觉 -->
+                  <UiLaunchButton v-model:active="robotLaunchActive" size="sm" class="mt-[2px] flex-none" />
 
-              <div class="min-w-0 flex-1">
-            <!-- 头部：标题在左、两个统计数字在右 -->
-            <div class="flex items-start justify-between gap-[16px]">
-              <div class="min-w-0">
-                <h3 class="m-0 text-[12.5px] font-500 text-[var(--text-primary)]">运行矩阵</h3>
-                <p class="m-0 mt-[6px] text-[10.5px] text-[var(--text-tertiary)]">
-                  最近 24 小时 · 每格 15 分钟 · 实时状态
-                </p>
-              </div>
+                  <div class="min-w-0 flex-1">
+                    <!-- 头部：标题在左、两个统计数字在右 -->
+                    <div class="flex items-start justify-between gap-[16px]">
+                      <div class="min-w-0">
+                        <h3 class="m-0 text-[12.5px] font-500 text-[var(--text-primary)]">运行矩阵</h3>
+                        <p class="m-0 mt-[6px] text-[10.5px] text-[var(--text-tertiary)]">
+                          最近 18 小时 · 每格 15 分钟 · 实时状态
+                        </p>
+                      </div>
 
-              <div class="flex flex-none gap-[26px]">
-                <div class="text-right">
-                  <b
-                    class="block [font-family:var(--font-mono)] text-[17px] font-600 leading-[1.3] text-[var(--text-primary)]">99.42%</b>
-                  <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">整体成功率</span>
+                      <div class="flex flex-none gap-[26px]">
+                        <div class="text-right">
+                          <b
+                            class="block [font-family:var(--font-mono)] text-[17px] font-600 leading-[1.3] text-[var(--text-primary)]">{{
+                              successRateText }}</b>
+                          <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">整体成功率</span>
+                        </div>
+                        <div class="text-right">
+                          <b
+                            class="block [font-family:var(--font-mono)] text-[17px] font-600 leading-[1.3] text-[var(--text-primary)]">{{
+                              medianDurationText }}</b>
+                          <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">中位耗时</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- 24 列状态格：作为独立块铺满整行，不再挤在右侧统计列里 -->
+                    <div class="mt-[10px] grid w-full grid-cols-[repeat(24,minmax(0,1fr))] gap-[6px]"
+                      aria-hidden="true">
+                      <span v-for="(status, index) in matrixCells" :key="index"
+                        class="aspect-square w-full rounded-[3px] blur-[0.1px] transition-colors duration-500"
+                        :class="MATRIX_CLASS[status]"
+                        :style="{ animationDelay: `${(index % 2) * 650 + Math.floor(index / 24) * 180}ms` }" />
+                    </div>
+
+                    <!-- 图例：与状态格左对齐 -->
+                    <div
+                      class="mt-[6px] flex flex-wrap items-center gap-x-[12px] gap-y-[6px] [font-family:var(--font-mono)] text-[9px] tracking-[0.06em] text-[var(--text-tertiary)]">
+                      <span v-for="item in MATRIX_LEGEND" :key="item.key" class="inline-flex items-center gap-[5px]">
+                        <i class="h-[5px] w-[5px] rounded-full" :class="item.dot" />
+                        {{ item.label }} {{ matrixCounts[item.key] }}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <div class="text-right">
-                  <b
-                    class="block [font-family:var(--font-mono)] text-[17px] font-600 leading-[1.3] text-[var(--text-primary)]">1.7s</b>
-                  <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">中位耗时</span>
-                </div>
-              </div>
-            </div>
-
-            <!-- 24 列状态格：作为独立块铺满整行，不再挤在右侧统计列里 -->
-            <div
-              class="mt-[10px] grid w-full grid-cols-[repeat(24,minmax(0,1fr))] gap-[6px]"
-              aria-hidden="true">
-              <span v-for="(status, index) in matrixCells" :key="index"
-                class="aspect-square w-full rounded-[3px] blur-[0.1px] transition-colors duration-500"
-                :class="MATRIX_CLASS[status]"
-                :style="{ animationDelay: `${(index % 2) * 650 + Math.floor(index / 24) * 180}ms` }" />
-            </div>
-
-            <!-- 图例：与状态格左对齐 -->
-            <div
-              class="mt-[6px] flex flex-wrap items-center gap-x-[12px] gap-y-[6px] [font-family:var(--font-mono)] text-[9px] tracking-[0.06em] text-[var(--text-tertiary)]">
-              <span v-for="item in MATRIX_LEGEND" :key="item.key" class="inline-flex items-center gap-[5px]">
-                <i class="h-[5px] w-[5px] rounded-full" :class="item.dot" />
-                {{ item.label }} {{ matrixCounts[item.key] }}
-              </span>
-            </div>
-              </div>
-            </div>
-          </section>
+              </section>
             </div>
           </div>
         </div>

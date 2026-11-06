@@ -88,14 +88,18 @@ export const projectRefExecutor: NodeExecutor = {
         maxBrowsers: ctx.maxBrowsers,
         maxPages: ctx.maxPages,
         defaultRetry: ctx.defaultRetry,
+        // 子项目自己的弹窗策略优先：它可能引用了另一种站点，关法不一样
+        popupPolicy: project.popupPolicy ?? ctx.popupPolicy,
         // 子项目内每个工作流各有自己的环境变量，由 flow.workflow 执行器注入
         env: {},
         concurrency: 1,
         initialInput: ctx.inputs.input,
         initialInputFallback: ctx.inputFallbacks?.input,
         signal: ctx.signal,
-        // 暂停的唯一入口是整次运行：内层沿用外层闸门
-        pauseGate: { wait: ctx.waitIfPaused },
+        // 暂停的唯一入口是整次运行：wait 挂起 + onPause 立即打断一并转发（同 flow.workflow）
+        pauseGate: { wait: ctx.waitIfPaused, onPause: ctx.onPauseRequest },
+        // 人工介入待办统一挂外层运行：子项目里的 manual.confirm 复用外层的桥
+        manualBridge: ctx.manual,
         onEvent: (event) => {
           if (event.type === 'node:start') {
             ctx.logger(`▸ 子项目步骤「${event.nodeName ?? ''}」开始`)

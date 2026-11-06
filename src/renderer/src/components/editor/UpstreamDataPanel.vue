@@ -13,12 +13,15 @@ import { EXPR_MIME, SCRIPT_EXPR_MIME, flattenFields, type UpstreamField } from '
 import JsonTree from '@/components/common/JsonTree.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiIcon from '@/ui/UiIcon.vue'
+import UiIconButton from '@/ui/UiIconButton.vue'
 import UiButton from '@/ui/UiButton.vue'
 
 const props = defineProps<{
   projectId: string
   nodeKey: string
 }>()
+
+const emit = defineEmits<{ collapse: [] }>()
 
 interface UpstreamNode {
   nodeKey: string
@@ -158,7 +161,16 @@ watch(
     <header class="flex h-[32px] flex-none items-center gap-[6px] border-b border-hairline px-[10px] text-[11.5px] font-600 text-2">
       <UiIcon name="arrow-right-arrow-left" />
       <span>上游数据</span>
-      <span v-if="loading" class="ml-auto font-[var(--font-mono)] text-[10px] font-400 text-3">加载中…</span>
+      <div class="ml-auto flex items-center gap-[6px]">
+        <span v-if="loading" class="font-[var(--font-mono)] text-[10px] font-400 text-3">加载中…</span>
+        <!-- 收起成右侧窄条：编辑器本体让出宽度，需要时点窄条展开 -->
+        <UiIconButton
+          icon="chevron-right"
+          size="xs"
+          title="收起上游数据"
+          @click="emit('collapse')"
+        />
+      </div>
     </header>
 
     <div class="flex-1 min-h-0 p-[10px] scroll-area">

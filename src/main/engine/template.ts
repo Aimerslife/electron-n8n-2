@@ -28,9 +28,19 @@ function lookup(path: string, ctx: RunContext): unknown {
   const direct = descend(ctx.inputs, [root, ...rest])
   if (direct !== undefined) return direct
   const fallback = ctx.inputFallbacks?.[root]
-  if (fallback === undefined) return direct
-  const alt = descend(fallback, rest)
-  return alt === undefined ? direct : alt
+  if (fallback !== undefined) {
+    const alt = descend(fallback, rest)
+    if (alt !== undefined) return alt
+  }
+  /**
+   * 运行级输入兜底（最后手段）：动作类节点只输出自己的结果。
+   * 页面工作流里「打开页面 → 点击 → 上传」这条链上，订单号 / 文件内容在第二跳
+   * 就会消失，用户只能靠假节点来回搬运。这里让 `{{input.xxx}}` 在整个工作流内
+   * 都能解析到本次运行的输入；端口值与上游完整输出仍然优先。
+   * 只对 input 根路径生效，其余根路径（端口名 / 未知路径）保持原语义。
+   */
+  if (root === 'input') return descend(ctx.runInput, rest)
+  return direct
 }
 
 /** 沿路径逐级下钻；中途遇到非对象即视为取不到（保持与旧实现一致的宽松语义） */

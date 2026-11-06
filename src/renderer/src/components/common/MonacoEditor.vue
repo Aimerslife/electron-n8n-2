@@ -131,22 +131,31 @@ const CODE_RULES: Record<Mode, Monaco.editor.ITokenThemeRule[]> = {
     { token: 'delimiter.bracket', foreground: 'a9b1d6' },
     { token: 'invalid', foreground: 'f7768e' }
   ],
+  /**
+   * 明亮 / chipGray 共用这一档。
+   *
+   * 白底上「看起来有没有上色」主要由**出现频率最高的 token** 决定，而不是少数几个字面量：
+   * 一段 JS 里逗号、括号、点、=> 的个数远超关键字与字符串。所以这里照抄暗色档的色相分工，
+   * 关键是给 delimiter（运算符/标点）也上色（sky），而不是像上一版那样留灰；
+   * 同时把字面量从 GitHub 深色档（#0550ae 深蓝、#116329 墨绿、#953800 棕）提到 600/700 级饱和色
+   * ——那三个亮度够、彩度太低，在白底上都读成近黑。换后每个 token 白底对比度仍 ≥ 4.8:1。
+   */
   light: [
     { token: 'comment', foreground: '6e7781', fontStyle: 'italic' },
     { token: 'comment.doc', foreground: '57606a', fontStyle: 'italic' },
-    { token: 'keyword', foreground: '0550ae', fontStyle: 'bold' },
-    { token: 'keyword.other', foreground: '8250df' },
-    { token: 'identifier', foreground: '24292f' },
-    { token: 'type.identifier', foreground: '0969da' },
-    { token: 'string', foreground: '116329' },
-    { token: 'string.escape', foreground: '0a7d7d' },
-    { token: 'string.invalid', foreground: 'cf222e' },
-    { token: 'number', foreground: '953800' },
-    { token: 'regexp', foreground: '0a7d7d' },
-    { token: 'regexp.escape', foreground: '0a7d7d' },
-    { token: 'delimiter', foreground: '57606a' },
-    { token: 'delimiter.bracket', foreground: '24292f' },
-    { token: 'invalid', foreground: 'cf222e' }
+    { token: 'keyword', foreground: '1d4ed8', fontStyle: 'bold' },
+    { token: 'keyword.other', foreground: '7e22ce' },
+    { token: 'identifier', foreground: '1f2328' },
+    { token: 'type.identifier', foreground: '0f766e' },
+    { token: 'string', foreground: '15803d' },
+    { token: 'string.escape', foreground: '0770a8' },
+    { token: 'string.invalid', foreground: 'cf222e', fontStyle: 'underline' },
+    { token: 'number', foreground: 'c2410c' },
+    { token: 'regexp', foreground: '0f766e' },
+    { token: 'regexp.escape', foreground: '0770a8' },
+    { token: 'delimiter', foreground: '0369a1' },
+    { token: 'delimiter.bracket', foreground: '64748b' },
+    { token: 'invalid', foreground: 'cf222e', fontStyle: 'underline' }
   ]
 }
 
@@ -187,7 +196,11 @@ async function loadMonaco(): Promise<typeof Monaco> {
     ;(self as unknown as { MonacoEnvironment?: unknown }).MonacoEnvironment = {
       getWorker: () => new EditorWorker()
     }
-    await import('monaco-editor/basic-languages/monaco.contribution')
+    // editor.api 是精简入口，不带任何 contrib（Ctrl+/ 切换注释、Ctrl+F 查找、
+    // 代码折叠等都在 contrib 里）；editor.main 才是完整编辑器，含全部基础语言。
+    // editor.main 无独立类型声明，monaco 的类型都在 editor.api 里
+    // @ts-expect-error editor.main.js has no bundled type declaration
+    await import('monaco-editor/editor/editor.main.js')
     defineThemes(api)
     monacoRef = api
     return api

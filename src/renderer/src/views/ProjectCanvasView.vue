@@ -23,6 +23,7 @@ import ProjectPalette from '@/components/project/ProjectPalette.vue'
 import ProjectCanvas from '@/components/project/ProjectCanvas.vue'
 import ProjectInspector from '@/components/project/ProjectInspector.vue'
 import ProjectOutputPanel from '@/components/project/ProjectOutputPanel.vue'
+import ControlBodyEditor from '@/components/project/ControlBodyEditor.vue'
 import UiBadge from '@/ui/UiBadge.vue'
 import UiButton from '@/ui/UiButton.vue'
 import UiDialog from '@/ui/UiDialog.vue'
@@ -303,30 +304,51 @@ const TYPE_META = computed<Record<WorkflowType, { label: string; icon: IconName;
   script: { label: t('project.workflowTypes.script'), icon: 'code', hint: t('project.view.typeHints.script') }
 }))
 
+/** 控制流条目：不是工作流引用，创建后直接以控制节点形态入画布 */
+const CONTROL_META = computed<Record<'for' | 'if', { label: string; icon: IconName; hint: string }>>(() => ({
+  for: { label: t('project.view.controlLabels.for'), icon: 'sync', hint: t('project.view.controlHints.for') },
+  if: { label: t('project.view.controlLabels.if'), icon: 'share-alt', hint: t('project.view.controlHints.if') }
+}))
+
+/** 对话框选中项：工作流类型或控制流类型（control: 前缀区分，决定提交分支） */
+type CreateEntryId = WorkflowType | 'control:for' | 'control:if'
+
 const createOpen = ref(false)
 const creating = ref(false)
-const createForm = ref<{ name: string; type: WorkflowType; description: string }>({
-  name: '',
-  type: 'http',
-  description: ''
-})
+const createEntry = ref<CreateEntryId>('http')
+const createForm = ref<{ name: string; description: string }>({ name: '', description: '' })
+
+const isControlEntry = computed(() => createEntry.value.startsWith('control:'))
 
 function openCreate(): void {
   // 编排场景默认请求流：数据流方向一般是 请求 → 加工 → 页面
-  createForm.value = { name: '', type: 'http', description: '' }
+  createEntry.value = 'http'
+  createForm.value = { name: '', description: '' }
   createOpen.value = true
 }
 
-async function submitCreate(): Promise<void> {
-  if (!createForm.value.name.trim()) {
+function submitCreate(): void {
+  if (!isControlEntry.value && !createForm.value.name.trim()) {
     ui.toast(t('project.view.toasts.nameRequired'), 'warning')
     return
   }
+  // 控制流分支：不建工作流，控制节点直接入画布（名称可选，留空用默认名）
+  if (isControlEntry.value) {
+    const controlType = createEntry.value.split(':')[1] as 'for' | 'if'
+    const nodeKey = store.addControlNode(controlType, centerDrop(), createForm.value.name)
+    if (nodeKey) selectedKey.value = nodeKey
+    createOpen.value = false
+    return
+  }
+  void createWorkflow()
+}
+
+async function createWorkflow(): Promise<void> {
   creating.value = true
   try {
     const created = await workflowStore.create({
       name: createForm.value.name.trim(),
-      type: createForm.value.type,
+      type: createEntry.value as WorkflowType,
       description: createForm.value.description.trim() || null
     })
     createOpen.value = false
@@ -440,6 +462,66 @@ function runFromNode(nodeKey: string): void {
 }
 
 provide(nodeRunKey, runFromNode)
+
+/* ---------------- 循环体编辑 ----------------
+ *
+ * 循环节点的铅笔按钮 / 检查器入口进入内部子画布：
+ * 覆盖层里自带工作流库、子画布与上游数据预览，返回后编排画布状态保持不变。
+ */
+const bodyEditingKey = ref<string | null>(null)
+function openBodyEditor(nodeKey: string): void {
+  bodyEditingKey.value = nodeKey
+}
+function closeBodyEditor(): void {
+  bodyEditingKey.value = null
+}
+provide('project:open-body', openBodyEditor)
+
+/* 节点卡上的铅笔：不必先选中再跑右栏，卡片悬浮就能进工作流编辑页。
+ * 带上项目上下文，编辑器里才会出现「上游节点输出」面板。 */
+function openWorkflowFromNode(nodeKey: string): void {
+  const node = store.project?.canvas.nodes.find((item) => item.nodeKey === nodeKey)
+  if (!node) return
+  if (node.kind === 'project' && node.projectId) {
+    void router.push(`/project/${node.projectId}`)
+    return
+  }
+  if (node.kind === 'workflow' && node.workflowId) {
+    void router.push({
+      path: `/workflow/${node.workflowId}`,
+      query: { project: store.project?.id ?? '', node: nodeKey }
+    })
+  }
+}
+provide('project:edit-node', openWorkflowFromNode)
+
+/* ---------------- 导出 ----------------
+ *
+ * JSON = 全量保真（含工作流与发布快照，导入即完整重建）；
+ * Markdown = 人读文档 + 内嵌数据块（纯文档没有数据块时也能按步骤骨架导入）。
+ */
+const exportOpen = ref(false)
+const exportFormat = ref<'json' | 'md'>('json')
+const exporting = ref(false)
+
+async function runExport(): Promise<void> {
+  exporting.value = true
+  try {
+    const saved = await api.project.export(projectId.value, exportFormat.value)
+    if (saved) {
+      ui.toast(
+        t('project.view.toasts.exported', { format: exportFormat.value.toUpperCase() }),
+        'success',
+        saved.path
+      )
+    }
+    exportOpen.value = false
+  } catch (error) {
+    ui.toast(t('project.view.toasts.exportFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    exporting.value = false
+  }
+}
 </script>
 
 <template>
@@ -500,6 +582,7 @@ provide(nodeRunKey, runFromNode)
       </div>
 
       <template #actions>
+        <UiIconButton icon="download" size="sm" :title="t('project.view.exportTitle')" @click="exportOpen = true" />
         <UiIconButton icon="sidebar" size="sm" 
           :title="t('project.view.palette')" @click="paletteOpen = !paletteOpen" />
         <UiIconButton :icon="outputOpen ? 'angle-double-down' : 'angle-double-up'" size="sm"
@@ -531,7 +614,9 @@ provide(nodeRunKey, runFromNode)
       </template>
     </ContextBar>
 
-    <div class="flex flex-1 min-h-0">
+    <div class="relative flex flex-1 min-h-0">
+      <!-- 循环体编辑覆盖层：覆盖画布三列，返回后保持外层视口与选中状态 -->
+      <ControlBodyEditor v-if="bodyEditingKey" :for-key="bodyEditingKey" :steps="steps" @close="closeBodyEditor" />
       <!-- 工作流库：PrimeVue v5 Sidebar 左侧停靠栏（组合式 Spacer/Aside/Panel），收起时滑出并让出宽度 -->
       <Sidebar
         v-model:open="paletteOpen"
@@ -574,36 +659,62 @@ provide(nodeRunKey, runFromNode)
       <SplitHandle v-model="inspectorWidth" :min="280" :max="520" reverse />
 
       <ProjectInspector :style="{ width: `${inspectorWidth}px` }" :selected-key="selectedKey" :steps="steps"
-        :statuses="statuses" :run-id="activeRunId" @select="select" />
+        :statuses="statuses" :run-id="activeRunId" @select="select" @open-body="openBodyEditor" />
     </div>
 
-    <!-- 新增工作流：选一种类型，创建后直接加入画布（不必绕道空间面板） -->
-    <UiDialog :open="createOpen" :title="t('project.palette.create')" :description="t('project.view.createDesc')"
+    <!-- 新增画布节点：工作流选类型创建后入画布；控制流直接入画布（不必绕道空间面板） -->
+    <UiDialog :open="createOpen" :title="t('project.view.createTitle')" :description="t('project.view.createDesc')"
       @close="createOpen = false">
       <div class="flex flex-col gap-[16px]">
         <UiField :label="t('datasource.form.type')" required>
-          <div class="grid grid-cols-3 gap-[8px]">
-            <UiButton
-              v-for="(meta, key) in TYPE_META"
-              :key="key"
-              variant="bare"
-              class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[10px] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)]"
-              :class="createForm.type === key && '!border-[var(--surface-inverse)] text-1 [box-shadow:0_0_0_1px_var(--surface-inverse)]'"
-              @click="createForm.type = key as WorkflowType"
-            >
-              <UiIcon :name="meta.icon" class="text-[var(--icon-lg)]" />
-              <span class="text-[11px] font-600">{{ meta.label }}</span>
-              <span class="text-[11px] leading-[1.4] opacity-[0.65]">{{ meta.hint }}</span>
-            </UiButton>
+          <div class="flex flex-col gap-[10px]">
+            <div>
+              <p class="mb-[6px] mt-0 text-[11px] font-600 text-3">{{ t('project.view.groupWorkflow') }}</p>
+              <div class="grid grid-cols-3 gap-[8px]">
+                <UiButton
+                  v-for="(meta, key) in TYPE_META"
+                  :key="key"
+                  variant="bare"
+                  class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[10px] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)]"
+                  :class="createEntry === key && '!border-[var(--surface-inverse)] text-1 [box-shadow:0_0_0_1px_var(--surface-inverse)]'"
+                  @click="createEntry = key as WorkflowType"
+                >
+                  <UiIcon :name="meta.icon" class="text-[var(--icon-lg)]" />
+                  <span class="text-[11px] font-600">{{ meta.label }}</span>
+                  <span class="text-[11px] leading-[1.4] opacity-[0.65]">{{ meta.hint }}</span>
+                </UiButton>
+              </div>
+            </div>
+            <div>
+              <p class="mb-[6px] mt-0 flex items-center gap-[4px] text-[11px] font-600 text-3">
+                <UiIcon name="list-tree" />
+                {{ t('project.view.groupControl') }}
+              </p>
+              <div class="grid grid-cols-2 gap-[8px]">
+                <UiButton
+                  v-for="(meta, key) in CONTROL_META"
+                  :key="key"
+                  variant="bare"
+                  class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[10px] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)]"
+                  :class="createEntry === `control:${key}` && '!border-[var(--surface-inverse)] text-1 [box-shadow:0_0_0_1px_var(--surface-inverse)]'"
+                  @click="createEntry = `control:${key}`"
+                >
+                  <UiIcon :name="meta.icon" class="text-[var(--icon-lg)]" />
+                  <span class="text-[11px] font-600">{{ meta.label }}</span>
+                  <span class="text-[11px] leading-[1.4] opacity-[0.65]">{{ meta.hint }}</span>
+                </UiButton>
+              </div>
+            </div>
           </div>
         </UiField>
 
-        <UiField :label="t('datasource.form.name')" required>
-          <UiInput v-model="createForm.name" block :placeholder="t('project.view.createNamePlaceholder')"
+        <UiField :label="t('datasource.form.name')" :required="!isControlEntry" :hint="isControlEntry ? t('project.view.controlNameHint') : undefined">
+          <UiInput v-model="createForm.name" block
+            :placeholder="isControlEntry ? t('project.view.controlNamePlaceholder') : t('project.view.createNamePlaceholder')"
             @enter="submitCreate" />
         </UiField>
 
-        <UiField :label="t('project.inspector.descLabel')" :hint="t('project.view.descHint')">
+        <UiField v-if="!isControlEntry" :label="t('project.inspector.descLabel')" :hint="t('project.view.descHint')">
           <UiInput v-model="createForm.description" block :placeholder="t('project.view.descPlaceholder')" />
         </UiField>
       </div>
@@ -611,7 +722,34 @@ provide(nodeRunKey, runFromNode)
       <template #footer>
         <UiButton variant="secondary" @click="createOpen = false">{{ t('common.cancel') }}</UiButton>
         <UiButton variant="primary" :loading="creating" @click="submitCreate">
-          {{ t('project.view.createAndAdd') }}
+          {{ isControlEntry ? t('project.view.addToCanvas') : t('project.view.createAndAdd') }}
+        </UiButton>
+      </template>
+    </UiDialog>
+
+    <UiDialog :open="exportOpen" :title="t('project.view.exportTitle')"
+      :description="t('project.view.exportDesc')" :width="480" @close="exportOpen = false">
+      <div class="grid gap-[10px]">
+        <UiField :label="t('project.view.exportFormat')">
+          <div class="grid grid-cols-2 gap-[8px]">
+            <UiButton :variant="exportFormat === 'json' ? 'primary' : 'secondary'" icon="code"
+              class="!justify-start" @click="exportFormat = 'json'">
+              JSON
+              <span class="ml-[4px] text-[11px] font-400 opacity-[0.7]">{{ t('project.view.exportJsonHint') }}</span>
+            </UiButton>
+            <UiButton :variant="exportFormat === 'md' ? 'primary' : 'secondary'" icon="file"
+              class="!justify-start" @click="exportFormat = 'md'">
+              Markdown
+              <span class="ml-[4px] text-[11px] font-400 opacity-[0.7]">{{ t('project.view.exportMdHint') }}</span>
+            </UiButton>
+          </div>
+        </UiField>
+        <p class="text-[11px] leading-[1.5] text-3">{{ t('project.view.exportNote') }}</p>
+      </div>
+      <template #footer>
+        <UiButton variant="secondary" @click="exportOpen = false">{{ t('common.cancel') }}</UiButton>
+        <UiButton variant="primary" :loading="exporting" @click="runExport">
+          {{ t('project.view.exportGo') }}
         </UiButton>
       </template>
     </UiDialog>

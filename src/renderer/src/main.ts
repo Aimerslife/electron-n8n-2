@@ -38,7 +38,8 @@ registerLicense({ primeui: PRIMEUI_LICENSE })
 
 /**
  * 渲染层错误上报：主进程的 console-message 监听会把这些内容写进日志文件
- * （%APPDATA%/FlowPilot/logs/main.log），这样「白屏但无日志」的情况可以被定位。
+ * （用户数据目录 logs/main.log，Linux 为 ~/.config/FlowPilot/logs/），
+ * 这样「白屏但无日志」的情况可以被定位。
  * 注意 Electron 的 console-message 不带堆栈，所以这里必须自己把 stack 打出来。
  */
 window.addEventListener('error', (event) => {
@@ -68,3 +69,9 @@ app.config.errorHandler = (err, _instance, info) => {
 }
 
 app.mount('#app')
+
+// P2 自定义节点：启动即注册 spec（palette / 配置面板的 getNodeSpec 依赖）。
+// 失败静默 —— 打开节点面板时会再次 ensureLoaded。
+void import('@/stores/customNodes')
+  .then(({ useCustomNodesStore }) => useCustomNodesStore().ensureLoaded())
+  .catch(() => {})

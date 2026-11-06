@@ -20,7 +20,7 @@ export type RunStatus = 'queued' | 'running' | 'paused' | 'success' | 'failed' |
 
 export type NodeStatus = 'pending' | 'running' | 'success' | 'failed' | 'skipped' | 'paused'
 
-export type RunEventType = 'run:start' | 'run:end' | 'node:start' | 'node:success' | 'node:failed' | 'log'
+export type RunEventType = 'run:start' | 'run:end' | 'node:start' | 'node:waiting' | 'node:success' | 'node:failed' | 'log'
 
 export type PortDataType = 'string' | 'number' | 'boolean' | 'object' | 'array' | 'file' | 'any'
 
@@ -116,6 +116,8 @@ export interface Workflow {
   credentialId: string | null
   /** 多环境变量表（M5 P1）：active 环境生效，运行时以 `{{env.KEY}}` 引用 */
   environment: WorkflowEnvironment
+  /** 弹窗处理：自动关闭浮层 + 自定义关闭选择器（页面工作流编辑器里配置） */
+  popupPolicy: PopupPolicy
   archived: boolean
   createdAt: string
   updatedAt: string
@@ -182,17 +184,65 @@ export interface ProjectRetryPolicy {
  */
 export type ProjectFailurePolicy = 'continue-independent' | 'fail-fast'
 
-export type CanvasNodeKind = 'workflow' | 'project'
+/**
+ * 弹窗处理策略（工作流级）。
+ *
+ * 为什么不一律全自动：不同站点「关闭」的表示方式差别太大 —— 有的按钮只有
+ * 一个图标、连 aria-label 都没有，有的浮层根本不提供关闭入口（只能让流程
+ * 自己处理）。默认按启发式自动关（见 popup-guard），配置项用于两种情况：
+ * 整项关掉，或补上这个站点专用的关闭选择器。
+ *
+ * 归属放在工作流上而不是项目：弹窗是该页面的事（同一个项目里不同站点各有
+ * 各的浮层），而且「页面工作流编辑器里点测试运行」根本不经过项目。
+ */
+export interface PopupPolicy {
+  /** 自动关闭升级通知 / 系统错误提示这类浮层 */
+  autoDismiss: boolean
+  /**
+   * 额外关闭控件选择器：每轮扫描时先在页面里找这些选择器命中的可见元素并点击，
+   * 之后才走启发式。适用于「class 是随机 hash、按钮无 aria」的浮层。
+   */
+  closeSelectors: string[]
+}
+
+export type CanvasNodeKind = 'workflow' | 'project' | 'control'
+
+/** 画布控制节点的形态：for = 循环迭代；if = 条件分支 */
+export type ControlNodeType = 'for' | 'if'
+
+/**
+ * 画布控制节点配置。
+ *
+ * for 的 `items` 与 if 的 `expression` 都在脚本沙盒里求值：`input` 变量 =
+ * 上游画布节点的完整输出，与工作流内 flow.loop / flow.branch 的语义完全一致。
+ */
+export interface ProjectControlConfig {
+  type: ControlNodeType
+  /** 显示名（缺省按 type 给「循环节点」/「条件节点」） */
+  name?: string
+  /** for：迭代数组表达式，如 `input.rows` */
+  items?: string
+  /** for：最大迭代次数（防大数据集失控，默认 100） */
+  maxIterations?: number
+  /** for：某一项失败时是否继续跑剩余项 */
+  continueOnError?: boolean
+  /** if：条件表达式，如 `input.status === 200` */
+  expression?: string
+  /** for：循环体子画布（内部放工作流 / 子项目引用，对每一项串行执行一遍） */
+  body?: ProjectCanvas
+}
 
 export interface ProjectCanvasNode {
   nodeKey: string
-  /** 引用类型：workflow = 普通工作流；project = 嵌套子项目（M6 P1） */
+  /** 引用类型：workflow = 普通工作流；project = 嵌套子项目（M6 P1）；control = 循环 / 条件 */
   kind: CanvasNodeKind
   /** kind = workflow 时指向被引用的工作流 */
   workflowId: string | null
   /** kind = project 时指向被嵌套的项目 */
   projectId: string | null
   versionId: string | null
+  /** kind = control 时的控制流配置 */
+  control?: ProjectControlConfig | null
   position: { x: number; y: number }
 }
 
@@ -214,6 +264,8 @@ export interface Project {
   retryPolicy: ProjectRetryPolicy
   /** 项目级失败策略（M6）：失败即停 / 继续执行无依赖分支 */
   failurePolicy: ProjectFailurePolicy
+  /** 项目级弹窗兜底：页面工作流自己没配时按它走（缺省自动关闭） */
+  popupPolicy: PopupPolicy
   /** 调度触发最小间隔（毫秒）：0 = 仅用调度器全局防抖（M6 触发频率限制） */
   minIntervalMs: number
   status: ProjectStatus
@@ -242,6 +294,9 @@ export type ProjectIssueCode =
   | 'port-mismatch'
   | 'cycle'
   | 'node-untested'
+  | 'control-missing-expr'
+  | 'control-empty-body'
+  | 'control-nested'
   /** 校验服务本身不可用（如 IPC 异常）：不能伪装成「校验通过」 */
   | 'validation-unavailable'
 
@@ -375,6 +430,21 @@ export interface RunInstanceMetric {
   browserCount: number
 }
 
+/** 人工介入待办（manual.confirm 挂起时随运行实例广播给运行面板） */
+export interface ManualPendingRequest {
+  runId: string
+  nodeKey: string
+  nodeName: string
+  /** 展示给处理人的提示文案（节点 prompt 配置） */
+  prompt: string
+  /** 确认时是否必须填写备注 */
+  requireNote: boolean
+  /** 挂起时刻（ISO） */
+  since: string
+  /** 等待上限毫秒；0 = 不限时（到点按「拒绝」出口继续） */
+  timeoutMs: number
+}
+
 export interface RunInstance {
   runId: string
   projectId: string | null
@@ -393,6 +463,15 @@ export interface RunInstance {
   overQuota: boolean
   /** 已触及全局内存水位并触发告警（渲染层据此每次运行只提示一次） */
   memoryWarned: boolean
+  /** 等待人工介入的请求（manual.confirm 挂起时非空；挂起态只存内存，应用重启随孤儿清理终止） */
+  manualPending?: ManualPendingRequest[]
+  /**
+   * 编排（项目）运行包含的引用工作流（项目运行时非空，随实例投影下发）。
+   * 单工作流运行没有这个字段——它本身就是一条工作流。
+   * 「运行工作流」指标据此计数：项目在跑 = 画布上引用的每个工作流都算运行中，
+   * 而不是把整个项目只当成 1 个（串行编排同一时刻只执行一个内层工作流）。
+   */
+  orchestrated?: Array<{ workflowId: string; workflowName: string }>
 }
 
 /* ------------------------------------------------------------------ */
@@ -405,11 +484,15 @@ export interface Credential {
   site: string
   hasPassword: boolean
   hasStorageState: boolean
+  /** 登录页地址：登录态过期时据此用账号密码自动重新登录 */
+  loginUrl: string
+  /** 是否允许自动填表登录（需同时具备账号密码与登录页） */
+  autoLogin: boolean
   createdAt: string
   updatedAt: string
 }
 
-export type DataSourceType = 'file' | 'api' | 'sqlite' | 'mysql'
+export type DataSourceType = 'file' | 'api' | 'sqlite' | 'mysql' | 'postgres' | 'webdav'
 
 /** file 类型配置：本地 CSV / JSON / Excel 文件 */
 export interface DataSourceFileConfig {
@@ -449,6 +532,25 @@ export interface DataSourceMysqlConfig {
   query: string
 }
 
+/** postgres 类型配置：结构与 mysql 同构，密码同样走 secret 通道 */
+export interface DataSourcePostgresConfig {
+  host: string
+  port: number
+  user: string
+  password: string
+  database: string
+  query: string
+}
+
+/** webdav 类型配置：HTTP GET 拉取远端文件（csv/tsv/txt/json/xlsx/xls）；密码走 secret 通道 */
+export interface DataSourceWebdavConfig {
+  /** 文件完整 URL（如 https://dav.example.com/dav/reports/orders.csv） */
+  url: string
+  /** 用户名；匿名访问留空 */
+  user: string
+  timeoutMs?: number
+}
+
 export interface DataSource {
   id: string
   name: string
@@ -463,6 +565,19 @@ export interface DataSource {
 /* ------------------------------------------------------------------ */
 /* 设置                                                                */
 /* ------------------------------------------------------------------ */
+
+/**
+ * AI 辅助（P2「AI 辅助选择器修复」）：OpenAI 兼容 chat/completions 端点。
+ * 密钥绝不明文落盘——electron-store 里只存 safeStorage 加密后的 `apiKeyEnc`；
+ * 明文仅存在于设置保存的那一次 IPC 传输中。
+ */
+export interface AiSettings {
+  /** 形如 `https://api.openai.com/v1`（不带 /chat/completions 后缀，主进程负责拼接） */
+  baseUrl: string
+  model: string
+  /** safeStorage 加密的 base64 密文；渲染层只读它判断「已配置」，永远拿不到明文 */
+  apiKeyEnc: string
+}
 
 export interface AppSettings {
   locale: Locale
@@ -493,6 +608,8 @@ export interface AppSettings {
    * 超限即中止管道并删除半截文件。0 表示不限制。
    */
   maxDownloadSizeMb: number
+  /** AI 服务配置（P2）：未配置时选择器修复只走规则式 */
+  ai: AiSettings
 }
 
 /** 「检查更新」结果：主进程只做「取版本号 + 比较」，不负责下载安装 */
@@ -511,6 +628,13 @@ export interface UpdateCheckResult {
   checkedAt: string
 }
 
+/** 沙箱内置库条目：globalName 即脚本里可直接使用的全局对象名 */
+export interface SandboxLibInfo {
+  name: string
+  version: string
+  globalName: string
+}
+
 export interface AppInfo {
   appVersion: string
   electronVersion: string
@@ -522,6 +646,8 @@ export interface AppInfo {
   dbPath: string
   encryptionAvailable: boolean
   playwrightVersion: string
+  /** 脚本沙箱内置的纯计算工具库（设置页「脚本环境」展示，与 sandbox.ts 注入同一来源） */
+  sandboxLibs: SandboxLibInfo[]
   chromiumRevision: string | null
   chromiumInstalled: boolean
   /** 实际生效的内核来源与展示信息（与运行时同一套解析结果） */

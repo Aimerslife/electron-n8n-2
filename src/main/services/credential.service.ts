@@ -67,6 +67,8 @@ function toPublic(row: CredentialRow, secrets: SecretPayload): Credential {
     site: row.site ?? '',
     hasPassword: Boolean(secrets.password),
     hasStorageState: hasStorageState(getSettings().workspaceDir, row.id),
+    loginUrl: row.login_url ?? '',
+    autoLogin: Number(row.auto_login) === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   }
@@ -110,7 +112,9 @@ export const credentialService = {
     const row = credentialDao.create({
       name: input.name,
       site: input.site ?? null,
-      encryptedPayload
+      encryptedPayload,
+      loginUrl: input.loginUrl ?? null,
+      autoLogin: input.autoLogin === true
     })
     mainLog.info('凭证已创建', {
       credential: row.id,
@@ -148,7 +152,9 @@ export const credentialService = {
     const next = credentialDao.update(row.id, {
       name: input.name,
       site: input.site,
-      encryptedPayload
+      encryptedPayload,
+      loginUrl: input.loginUrl === undefined ? undefined : (input.loginUrl ?? null),
+      autoLogin: input.autoLogin
     })
     return toPublic(next ?? row, decryptPayload(next ?? row))
   },

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
  * M7 数据源管理页（开发文档 4.7 / 6.7）。
- * 类型：file（CSV/JSON/Excel）/ api（HTTP 拉取）/ sqlite / mysql。
- * 安全：mysql 密码只在保存时经 safeStorage 加密落盘，回显只提示「已设置」。
+ * 类型：file（CSV/JSON/Excel）/ api（HTTP 拉取）/ sqlite / mysql / postgres / webdav。
+ * 安全：SQL 类密码只在保存时经 safeStorage 加密落盘，回显只提示「已设置」。
  */
 import type { DataSource, DataSourceType } from '@shared/types'
 import type { DataSourcePreviewResult, DataSourceTestResult } from '@shared/api'
@@ -50,7 +50,9 @@ const TYPE_META = computed<Record<DataSourceType, { label: string; tone: 'invers
     file: { label: t('datasource.types.file'), tone: 'neutral' },
     api: { label: t('datasource.types.api'), tone: 'inverse' },
     sqlite: { label: t('datasource.types.sqlite'), tone: 'success' },
-    mysql: { label: t('datasource.types.mysql'), tone: 'warning' }
+    mysql: { label: t('datasource.types.mysql'), tone: 'warning' },
+    postgres: { label: t('datasource.types.postgres'), tone: 'warning' },
+    webdav: { label: t('datasource.types.webdav'), tone: 'inverse' }
   })
 )
 
@@ -72,7 +74,10 @@ function summarize(item: DataSource): string {
       return file ? file.split(/[\\/]/).pop()! : t('datasource.notConfigured.file')
     }
     case 'mysql':
-      return `${text('user') || '?'}@${text('host') || '?'}:${Number(config.port) || 3306}/${text('database') || '?'}`
+    case 'postgres':
+      return `${text('user') || '?'}@${text('host') || '?'}:${Number(config.port) || (item.type === 'postgres' ? 5432 : 3306)}/${text('database') || '?'}`
+    case 'webdav':
+      return text('url') || t('datasource.notConfigured.url')
     default:
       return ''
   }
@@ -98,13 +103,15 @@ interface DraftForm {
   pollIntervalSec: string
   /** sqlite */
   sqliteFile: string
-  /** mysql */
+  /** webdav（user/password/timeoutMs 与 api / SQL 类共用字段） */
+  webdavUrl: string
+  /** mysql / postgres */
   host: string
   port: string
   user: string
   database: string
   password: string
-  /** sqlite / mysql 共用 */
+  /** sqlite / mysql / postgres 共用 */
   query: string
 }
 
@@ -122,6 +129,7 @@ const form = ref<DraftForm>({
   header: true,
   sheet: '',
   url: '',
+  webdavUrl: '',
   method: 'GET',
   dataPath: '',
   timeoutMs: '30000',
@@ -140,8 +148,21 @@ const TYPE_OPTIONS = computed<Array<{ value: DataSourceType; label: string }>>((
   { value: 'file', label: t('datasource.typeOptions.file') },
   { value: 'api', label: t('datasource.typeOptions.api') },
   { value: 'sqlite', label: t('datasource.typeOptions.sqlite') },
-  { value: 'mysql', label: t('datasource.typeOptions.mysql') }
+  { value: 'mysql', label: t('datasource.typeOptions.mysql') },
+  { value: 'postgres', label: t('datasource.typeOptions.postgres') },
+  { value: 'webdav', label: t('datasource.typeOptions.webdav') }
 ])
+
+/** 密码走 secret 通道的类型（与主进程 isPasswordType 对齐） */
+const isSecretType = (type: DataSourceType): boolean =>
+  type === 'mysql' || type === 'postgres' || type === 'webdav'
+
+/** 切换类型：清空测试结果；SQL 类间切换时把端口换成本类型默认值（避免拿 3306 连 PG） */
+function onTypeChange(): void {
+  testResult.value = null
+  const fallback = form.value.type === 'postgres' ? '5432' : '3306'
+  if (form.value.port === '3306' || form.value.port === '5432') form.value.port = fallback
+}
 
 const DELIMITER_OPTIONS = computed(() => [
   { value: 'auto', label: t('datasource.form.delimiterAuto') },
@@ -165,6 +186,7 @@ function openCreate(): void {
     header: true,
     sheet: '',
     url: '',
+    webdavUrl: '',
     method: 'GET',
     dataPath: '',
     timeoutMs: '30000',
@@ -194,6 +216,7 @@ function openEdit(item: DataSource): void {
     header: config.header !== false,
     sheet: text('sheet'),
     url: text('url'),
+    webdavUrl: text('url'),
     method: (text('method') || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET',
     dataPath: text('dataPath'),
     timeoutMs: String(Number(config.timeoutMs) || 30000),
@@ -201,7 +224,7 @@ function openEdit(item: DataSource): void {
     pollIntervalSec: String(Number(config.pollIntervalSec) || 60),
     sqliteFile: text('file'),
     host: text('host') || '127.0.0.1',
-    port: String(Number(config.port) || 3306),
+    port: String(Number(config.port) || (item.type === 'postgres' ? 5432 : 3306)),
     user: text('user'),
     database: text('database'),
     // 密码不回显：留空 = 保持原密码
@@ -237,6 +260,20 @@ function buildConfig(): Record<string, unknown> {
         database: form.value.database,
         query: form.value.query
       }
+    case 'postgres':
+      return {
+        host: form.value.host,
+        port: Math.max(1, Number(form.value.port) || 5432),
+        user: form.value.user,
+        database: form.value.database,
+        query: form.value.query
+      }
+    case 'webdav':
+      return {
+        url: form.value.webdavUrl,
+        user: form.value.user,
+        timeoutMs: Math.max(1000, Number(form.value.timeoutMs) || 30000)
+      }
     default:
       return {}
   }
@@ -249,10 +286,13 @@ function validateDraft(): string | null {
       return form.value.path.trim() ? null : t('datasource.validate.pickFile')
     case 'api':
       return /^https?:\/\//i.test(form.value.url.trim()) ? null : t('datasource.validate.urlPrefix')
+    case 'webdav':
+      return /^https?:\/\//i.test(form.value.webdavUrl.trim()) ? null : t('datasource.validate.urlPrefix')
     case 'sqlite':
       if (!form.value.sqliteFile.trim()) return t('datasource.validate.pickSqliteFile')
       return form.value.query.trim() ? null : t('datasource.validate.query')
     case 'mysql':
+    case 'postgres':
       if (!form.value.user.trim()) return t('datasource.validate.user')
       if (!form.value.database.trim()) return t('datasource.validate.database')
       return form.value.query.trim() ? null : t('datasource.validate.query')
@@ -271,11 +311,11 @@ async function save(): Promise<void> {
   try {
     const config = buildConfig()
     if (form.value.id) {
-      const password = form.value.type === 'mysql' ? (form.value.password ? form.value.password : undefined) : undefined
+      const password = isSecretType(form.value.type) ? (form.value.password ? form.value.password : undefined) : undefined
       await api.datasource.update({ id: form.value.id, name: form.value.name, config, password })
       ui.toast(t('datasource.toast.updated'), 'success')
     } else {
-      const password = form.value.type === 'mysql' ? form.value.password || undefined : undefined
+      const password = isSecretType(form.value.type) ? form.value.password || undefined : undefined
       await api.datasource.create({ name: form.value.name, type: form.value.type, config, password })
       ui.toast(t('datasource.toast.created'), 'success')
     }
@@ -305,7 +345,7 @@ async function testDraft(): Promise<void> {
     testResult.value = await api.datasource.test({
       type: form.value.type,
       config: buildConfig(),
-      password: form.value.type === 'mysql' ? form.value.password || null : null
+      password: isSecretType(form.value.type) ? form.value.password || null : null
     })
   } catch (testError) {
     testResult.value = {
@@ -427,7 +467,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
             </div>
             <p class="m-0 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] leading-[1.5] text-2">{{ summarize(item) }}</p>
             <p class="m-0 font-[var(--font-mono)] text-[11px] text-3">
-              <span v-if="item.type === 'mysql' && item.hasPassword">{{ t('datasource.passwordSaved') }} · </span>
+              <span v-if="isSecretType(item.type) && item.hasPassword">{{ t('datasource.passwordSaved') }} · </span>
               {{ t('datasource.updatedAt', { time: item.updatedAt.slice(0, 16).replace('T', ' ') }) }}
             </p>
             <div class="mt-[2px] flex gap-[8px]">
@@ -470,7 +510,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
               block
               :options="TYPE_OPTIONS"
               :disabled="Boolean(form.id)"
-              @update:model-value="testResult = null"
+              @update:model-value="onTypeChange()"
             />
           </UiField>
         </div>
@@ -522,6 +562,27 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
           </div>
         </template>
 
+        <!-- webdav：GET 拉取远端文件，按扩展名解析（csv/tsv/txt/json/xlsx/xls） -->
+        <template v-else-if="form.type === 'webdav'">
+          <UiField :label="t('datasource.form.webdavUrl')" required :hint="t('datasource.form.webdavUrlHint')">
+            <UiInput v-model="form.webdavUrl" block placeholder="https://dav.example.com/dav/reports/orders.csv" />
+          </UiField>
+          <div class="grid grid-cols-2 gap-[12px]">
+            <UiField :label="t('datasource.form.webdavUser')" :hint="t('datasource.form.webdavUserHint')">
+              <UiInput v-model="form.user" block placeholder="anonymous" />
+            </UiField>
+            <UiField :label="t('datasource.form.timeout')">
+              <UiInput v-model="form.timeoutMs" block type="number" />
+            </UiField>
+          </div>
+          <UiField
+            :label="t('datasource.form.password')"
+            :hint="form.id ? t('datasource.form.passwordHintEdit') : t('datasource.form.passwordHintCreate')"
+          >
+            <UiInput v-model="form.password" block type="password" placeholder="••••••••" />
+          </UiField>
+        </template>
+
         <!-- sqlite -->
         <template v-else-if="form.type === 'sqlite'">
           <UiField :label="t('datasource.form.sqliteFile')" required>
@@ -535,7 +596,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
           </UiField>
         </template>
 
-        <!-- mysql -->
+        <!-- mysql / postgres：连接字段完全同构，共用同一套表单 -->
         <template v-else>
           <div class="grid grid-cols-2 gap-[12px]">
             <UiField :label="t('datasource.form.host')">

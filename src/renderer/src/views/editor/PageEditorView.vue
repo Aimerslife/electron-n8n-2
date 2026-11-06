@@ -5,16 +5,23 @@
  * 布局：左「上下文配置」/ 中「内嵌浏览器 +（可选）底部流程图」/ 右「面板列（轨道 + 内容）」。
  * 流程构建方式：在画面中拾取元素 → 浮出动作条 → 直接生成节点（点选元素 → 添加动作）。
  */
-import type { PickedElement, SelectorCandidate } from '@shared/browser'
+import {
+  selectorFallbackChain,
+  type PickedElement,
+  type PopupDismissalRecord,
+  type SelectorCandidate
+} from '@shared/browser'
 import type {
   Credential,
   LoginMode,
   NodeStatus,
+  PopupPolicy,
   Workflow,
   WorkflowGraph,
   WorkflowNode
 } from '@shared/types'
 import { createNodeFromSpec } from '@shared/node-spec'
+import { parsePopupSelectors } from '@shared/popup'
 import ContextBar from '@/components/shell/ContextBar.vue'
 import RenameWorkflowDialog from '@/components/workflow/RenameWorkflowDialog.vue'
 import BrowserCanvas from '@/components/editor/BrowserCanvas.vue'
@@ -46,6 +53,7 @@ import { useI18n } from 'vue-i18n'
 import { api } from '@/lib/api'
 import { deepClone } from '@/lib/clone'
 import { formatDuration, formatRelative } from '@/lib/format'
+import { findWorkflowContext, loadInputPort } from '@/lib/upstream-refs'
 
 const props = defineProps<{ workflow: Workflow }>()
 
@@ -78,7 +86,99 @@ const credentialOpen = ref(false)
 const credentialSaving = ref(false)
 // 用 ref 而不是 reactive：表单模型是一整块可重置的 draft（openCredentialDialog 会整体重填），
 // 脚本内写 credentialDraft.value.x，模板经 setup 代理自动解包仍写 credentialDraft.x。
-const credentialDraft = ref({ name: '', site: '', username: '', password: '' })
+const credentialDraft = ref({
+  name: '',
+  site: '',
+  username: '',
+  password: '',
+  loginUrl: '',
+  autoLogin: true
+})
+
+/* ---------------- 弹窗处理 ---------------- */
+/**
+ * 浮层策略属于这条页面工作流：同一项目里不同站点的浮层形态各不相同，
+ * 挂在项目上会让 A 站的关闭选择器跑到 B 站去点东西。
+ *
+ * 存进 popupPolicy 而不是直接改 props.workflow：props 是 Pinia 的响应式代理，
+ * 直接写会绕过草稿态，用户还没决定保存就已经落库了。
+ */
+const popupPolicy = ref<PopupPolicy>({
+  autoDismiss: props.workflow.popupPolicy.autoDismiss,
+  closeSelectors: [...props.workflow.popupPolicy.closeSelectors]
+})
+/** 输入草稿：敲到一半（多个逗号、少个点）不该立刻写库影响下一次运行 */
+const popupSelectorsDraft = ref(popupPolicy.value.closeSelectors.join(', '))
+
+watch(
+  () => props.workflow.popupPolicy.closeSelectors,
+  (list) => {
+    popupSelectorsDraft.value = list.join(', ')
+  },
+  { immediate: true }
+)
+
+function setPopupAutoDismiss(value: boolean): void {
+  popupPolicy.value = { ...popupPolicy.value, autoDismiss: value }
+  scheduleSave()
+  // 浏览器已经开着时不能只改配置：页面早就加载完，必须把新策略推过去
+  void browser.applyPopupPolicy({
+    autoDismiss: value,
+    closeSelectors: popupPolicy.value.closeSelectors
+  })
+}
+
+function commitPopupSelectors(): void {
+  const list = parsePopupSelectors(popupSelectorsDraft.value)
+  const current = popupPolicy.value.closeSelectors
+  // 内容与顺序都没变就不写库：blur 是高频事件（点一下别处就会触发）
+  if (list.length === current.length && list.every((item, index) => item === current[index])) return
+  popupPolicy.value = { ...popupPolicy.value, closeSelectors: list }
+  popupSelectorsDraft.value = list.join(', ')
+  scheduleSave()
+  void browser.applyPopupPolicy({ autoDismiss: popupPolicy.value.autoDismiss, closeSelectors: list })
+}
+
+/* ---------------- 浮层监测 ---------------- */
+
+/** 最近几条关闭记录，新的在上：排查时只看眼前这几次就够了 */
+const popupRecords = computed(() => [...browser.popupLog].reverse().slice(0, 5))
+
+/**
+ * 监测状态。
+ *
+ * 「不知道它有没有在跑」是这个功能的信任基础：开关关着、浏览器没开、正在盯，
+ * 三种状态必须能一眼分辨，否则页面上的弹窗被关掉也没人知道是谁干的。
+ */
+const popupMonitorState = computed<'off' | 'idle' | 'watching'>(() => {
+  if (!popupPolicy.value.autoDismiss) return 'off'
+  if (!browser.connected) return 'idle'
+  return 'watching'
+})
+
+function formatPopupTime(ts: number): string {
+  const date = new Date(ts)
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+/**
+ * 把监测到的关闭控件路径加进自定义选择器。
+ *
+ * 只推「控件」而不是整个容器：容器上挂选择器容易把内容区一起点掉，
+ * 而监测到的控件是被验证过「点下去浮层真的会消失」的那个元素。
+ */
+function appendDismissedSelector(record: PopupDismissalRecord): void {
+  const selector = record.controlSelector || record.containerSelector
+  if (!selector) return
+  const current = popupPolicy.value.closeSelectors
+  if (current.includes(selector)) return
+  const list = [...current, selector].slice(0, 10)
+  popupPolicy.value = { ...popupPolicy.value, closeSelectors: list }
+  popupSelectorsDraft.value = list.join(', ')
+  scheduleSave()
+  void browser.applyPopupPolicy({ autoDismiss: popupPolicy.value.autoDismiss, closeSelectors: list })
+}
 
 const activeCredential = computed(
   () => credentials.value.find((item) => item.id === credentialId.value) ?? null
@@ -98,8 +198,90 @@ const dirty = ref(false)
 const lastSavedAt = ref<string | null>(props.workflow.updatedAt)
 const publishing = ref(false)
 
+/* ---------------- 循环体（flow.loop 的内部子图） ---------------- */
+/**
+ * flow.loop 的步骤不铺在顶层画布上，而是存在 node.config.body（{ nodes, edges }）里。
+ * 打开循环体时把「编辑目标」切到子图：新增、删除、连线、整理全部作用在子图上；
+ * 保存仍是整份 draft —— body 本来就是 config 的一部分，不需要额外的保存通道。
+ */
+const loopNodeId = ref<string | null>(null)
+
+const loopNode = computed<WorkflowNode | null>(() => {
+  if (!loopNodeId.value) return null
+  return graph.value.nodes.find((node) => node.id === loopNodeId.value) ?? null
+})
+
+/** 循环体子图：结构不合法就返回 null（初始化只在用户点开时做，读路径不写数据） */
+const loopGraph = computed<WorkflowGraph | null>(() => {
+  const body = loopNode.value?.config.body
+  if (!body || typeof body !== 'object') return null
+  const candidate = body as Partial<WorkflowGraph>
+  if (!Array.isArray(candidate.nodes) || !Array.isArray(candidate.edges)) return null
+  return candidate as WorkflowGraph
+})
+
+/** 当前结构编辑的目标图：循环体编辑态是子图，否则是顶层图 */
+const editGraph = computed<WorkflowGraph>(() => loopGraph.value ?? graph.value)
+
+/**
+ * 子图坐标退化（脚本生成、早期导入的 body 都是 position 全 0）时，
+ * 画布上 9 个节点会完全叠成一张卡，看着就像「里面什么都没有」。
+ * 只摊开内存里的坐标、不标脏不落盘：用户真正拖动或增删时才会随整份 draft 保存。
+ */
+function spreadBodyLayout(nodes: WorkflowNode[]): boolean {
+  const seen = new Set<string>()
+  let collapsed = false
+  for (const node of nodes) {
+    const point = node.position
+    if (!point || typeof point.x !== 'number' || typeof point.y !== 'number') {
+      collapsed = true
+      break
+    }
+    seen.add(`${Math.round(point.x)},${Math.round(point.y)}`)
+  }
+  if (!collapsed && seen.size === nodes.length) return false
+  nodes.forEach((node, index) => {
+    node.position = { x: 80, y: 60 + index * 118 }
+  })
+  return true
+}
+
+/** 循环体画布实例：挂载后节点尺寸才测量完，得再框一次视口 */
+const loopPanel = ref<InstanceType<typeof FlowPanel> | null>(null)
+
+function fitLoopPanel(): void {
+  window.setTimeout(() => loopPanel.value?.fit(), 120)
+  window.setTimeout(() => loopPanel.value?.fit(), 420)
+}
+
+function openLoopEditor(id: string): void {
+  const node = graph.value.nodes.find((item) => item.id === id)
+  if (!node) return
+  const body = node.config.body as Partial<WorkflowGraph> | undefined
+  if (!body || !Array.isArray(body.nodes) || !Array.isArray(body.edges)) {
+    node.config.body = { nodes: [], edges: [] }
+  }
+  loopNodeId.value = id
+  const target = node.config.body as WorkflowGraph
+  const rearranged = spreadBodyLayout(target.nodes)
+  activeNodeId.value = target.nodes[0]?.id ?? ''
+  activePanel.value = 'config'
+  void nextTick(fitLoopPanel)
+  // 排版修复要落盘才有意义（否则每次打开都得重排），但也得让用户知道数据被改过
+  if (rearranged) {
+    scheduleSave()
+    ui.toast(t('editor.page.loop.layoutFixed'), 'neutral')
+  }
+}
+
+function closeLoopEditor(): void {
+  const id = loopNodeId.value
+  loopNodeId.value = null
+  activeNodeId.value = id ?? graph.value.nodes[0]?.id ?? ''
+}
+
 const activeNode = computed(
-  () => graph.value.nodes.find((node) => node.id === activeNodeId.value) ?? null
+  () => editGraph.value.nodes.find((node) => node.id === activeNodeId.value) ?? null
 )
 const candidates = ref<SelectorCandidate[]>([])
 
@@ -164,6 +346,7 @@ async function save(): Promise<void> {
       targetUrl: targetUrl.value.trim() || null,
       loginMode: loginMode.value,
       credentialId: credentialId.value,
+      popupPolicy: popupPolicy.value,
       draft: graph.value
     })
     lastSavedAt.value = new Date().toISOString()
@@ -191,10 +374,10 @@ const NODE_STEP_Y = 130
  * 目标格已被占就向下错开一行，连续添加不会叠成一坨。
  */
 function nextPosition(anchor?: { x: number; y: number }): { x: number; y: number } {
-  const origin = anchor ?? graph.value.nodes[graph.value.nodes.length - 1]?.position
+  const origin = anchor ?? editGraph.value.nodes[editGraph.value.nodes.length - 1]?.position
   if (!origin) return { x: 60, y: 60 }
   const occupied = (point: { x: number; y: number }): boolean =>
-    graph.value.nodes.some(
+    editGraph.value.nodes.some(
       (node) =>
         Math.abs(node.position.x - point.x) < NODE_STEP_X / 2 &&
         Math.abs(node.position.y - point.y) < NODE_STEP_Y - 30
@@ -219,8 +402,12 @@ function undo(): void {
   const snapshot = undoStack.value.pop()
   if (!snapshot) return
   graph.value = snapshot
-  if (!graph.value.nodes.some((node) => node.id === activeNodeId.value)) {
-    activeNodeId.value = graph.value.nodes[0]?.id ?? ''
+  // 快照整体替换后，循环体节点（或它在子图里的选中项）可能已不存在
+  if (loopNodeId.value && !graph.value.nodes.some((node) => node.id === loopNodeId.value)) {
+    loopNodeId.value = null
+  }
+  if (!editGraph.value.nodes.some((node) => node.id === activeNodeId.value)) {
+    activeNodeId.value = editGraph.value.nodes[0]?.id ?? ''
   }
   scheduleSave()
 }
@@ -231,12 +418,12 @@ function appendNode(
   connect = true
 ): WorkflowNode {
   pushUndo()
-  const previous = graph.value.nodes[graph.value.nodes.length - 1]
+  const previous = editGraph.value.nodes[editGraph.value.nodes.length - 1]
   const created = createNodeFromSpec(type, nextPosition(previous?.position))
   Object.assign(created.config, config)
-  graph.value.nodes.push(created as WorkflowNode)
+  editGraph.value.nodes.push(created as WorkflowNode)
   if (connect && previous) {
-    graph.value.edges.push({
+    editGraph.value.edges.push({
       id: `e_${previous.id}_${created.id}`,
       source: previous.id,
       sourceHandle: previous.outputs[0]?.key ?? null,
@@ -257,14 +444,14 @@ function appendNode(
 function addNode(payload: { type: string; position?: { x: number; y: number } }): void {
   pushUndo()
   const anchor =
-    graph.value.nodes.find((node) => node.id === activeNodeId.value) ??
-    graph.value.nodes[graph.value.nodes.length - 1]
+    editGraph.value.nodes.find((node) => node.id === activeNodeId.value) ??
+    editGraph.value.nodes[editGraph.value.nodes.length - 1]
   // 空画布才用 FlowPanel 给的视口中心，有节点就贴着节点长
   const created = createNodeFromSpec(
     payload.type,
     anchor ? nextPosition(anchor.position) : (payload.position ?? { x: 60, y: 60 })
   )
-  graph.value.nodes.push(created as WorkflowNode)
+  editGraph.value.nodes.push(created as WorkflowNode)
   activeNodeId.value = created.id
   activePanel.value = 'config'
   scheduleSave()
@@ -292,7 +479,7 @@ function pasteNode(source: WorkflowNode, round: number): void {
     created.name = source.name
     created.config = deepClone(source.config)
     pushUndo()
-    graph.value.nodes.push(created as WorkflowNode)
+    editGraph.value.nodes.push(created as WorkflowNode)
     activeNodeId.value = created.id
     activePanel.value = 'config'
     scheduleSave()
@@ -313,7 +500,7 @@ function onConnect(payload: {
   targetHandle: string | null
 }): void {
   if (!payload.target) return
-  const duplicated = graph.value.edges.some(
+  const duplicated = editGraph.value.edges.some(
     (edge) =>
       edge.source === payload.source &&
       edge.target === payload.target &&
@@ -322,7 +509,7 @@ function onConnect(payload: {
   )
   if (duplicated) return
   pushUndo()
-  graph.value.edges.push({
+  editGraph.value.edges.push({
     id: `e_${payload.source}_${payload.sourceHandle ?? 'out'}_${payload.target}_${payload.targetHandle ?? 'in'}`,
     source: payload.source,
     sourceHandle: payload.sourceHandle,
@@ -334,16 +521,17 @@ function onConnect(payload: {
 
 function removeNode(id: string): void {
   pushUndo()
-  graph.value.nodes = graph.value.nodes.filter((node) => node.id !== id)
-  graph.value.edges = graph.value.edges.filter((edge) => edge.source !== id && edge.target !== id)
-  activeNodeId.value = graph.value.nodes[0]?.id ?? ''
+  // 赋值而不是就地 splice：FlowPanel 的 structureKey 靠数组身份变化触发重绘
+  editGraph.value.nodes = editGraph.value.nodes.filter((node) => node.id !== id)
+  editGraph.value.edges = editGraph.value.edges.filter((edge) => edge.source !== id && edge.target !== id)
+  activeNodeId.value = editGraph.value.nodes[0]?.id ?? ''
   scheduleSave()
 }
 
 /** Del 删除选中的连线 */
 function removeEdge(id: string): void {
   pushUndo()
-  graph.value.edges = graph.value.edges.filter((edge) => edge.id !== id)
+  editGraph.value.edges = editGraph.value.edges.filter((edge) => edge.id !== id)
   scheduleSave()
 }
 
@@ -354,12 +542,12 @@ function onNodeMoved(): void {
 function autoLayout(): void {
   pushUndo()
   // 左进右出的横向流程：按入边深度分列，同列多个节点竖向散开
-  const known = new Set(graph.value.nodes.map((node) => node.id))
-  const columns = new Map<string, number>(graph.value.nodes.map((node) => [node.id, 0]))
+  const known = new Set(editGraph.value.nodes.map((node) => node.id))
+  const columns = new Map<string, number>(editGraph.value.nodes.map((node) => [node.id, 0]))
   // 迭代松弛（最多节点数轮）：不用递归，带环的图也会收敛
-  for (let round = 0; round < graph.value.nodes.length; round += 1) {
+  for (let round = 0; round < editGraph.value.nodes.length; round += 1) {
     let changed = false
-    for (const edge of graph.value.edges) {
+    for (const edge of editGraph.value.edges) {
       if (!known.has(edge.source) || !known.has(edge.target)) continue
       const next = (columns.get(edge.source) ?? 0) + 1
       if (next > (columns.get(edge.target) ?? 0)) {
@@ -371,7 +559,7 @@ function autoLayout(): void {
   }
 
   const rowsInColumn = new Map<number, number>()
-  graph.value.nodes.forEach((node) => {
+  editGraph.value.nodes.forEach((node) => {
     const column = columns.get(node.id) ?? 0
     const row = rowsInColumn.get(column) ?? 0
     rowsInColumn.set(column, row + 1)
@@ -443,7 +631,14 @@ function applyPicked(
   options: { label?: string; targetNodeId?: string | null; framePath?: string[] } = {}
 ): void {
   const nodeType = ACTION_TO_NODE[kind] ?? 'browser.click'
-  const baseConfig: Record<string, unknown> = { selector }
+  /**
+   * 备用候选链（动态匹配）：运行期主选择器失效时按分数从高到低降级，
+   * 页面小改版（插兄弟节点、加包裹层、类名重排）不必人工重新拾取。
+   */
+  const baseConfig: Record<string, unknown> = {
+    selector,
+    selectorFallbacks: selectorFallbackChain(list, selector)
+  }
   /**
    * iframe 归属必须写进节点配置：Playwright 的 locator 不穿透 iframe，
    * 少了这层，元素明明存在也会在运行期报「找不到元素」。
@@ -484,6 +679,36 @@ function repickForActiveNode(): void {
   void browser.setPicking(true)
 }
 
+/**
+ * 修复建议（R2 + P2 AI 兜底）：运行失败后对当前节点的失效选择器先做相似元素重拾；
+ * 规则式无果且设置页配置了 AI 服务时，主进程抓页面快照交给 LLM 生成候选并回测。
+ * 推荐项直接替换节点选择器，候选列表照常展示（来源徽标区分 rules / ai）。
+ */
+async function suggestFixForActiveNode(): Promise<void> {
+  const node = activeNode.value
+  const selector = node?.config?.selector
+  if (!node || typeof selector !== 'string' || !selector) return
+  try {
+    const generated = await browser.suggestFix(selector, node.type)
+    if (!generated) {
+      ui.toast(t('editor.page.fixNone'), 'warning')
+      return
+    }
+    node.config.selector = generated.recommended.selector
+    node.config.selectorFallbacks = selectorFallbackChain(
+      generated.candidates,
+      generated.recommended.selector
+    )
+    candidates.value = generated.candidates
+    scheduleSave()
+    // 来源提示区分：AI 兜底成功让用户知道这是模型给出的候选，必要时人工复核
+    const key = generated.source === 'ai' ? 'editor.page.fixAppliedAi' : 'editor.page.fixApplied'
+    ui.toast(t(key), 'success', generated.recommended.selector)
+  } catch (error) {
+    ui.toast(t('editor.page.fixFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  }
+}
+
 /** 焦点在输入类元素里时按键不当作画布快捷键 */
 function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
@@ -519,6 +744,8 @@ async function openBrowser(): Promise<void> {
       credentialId: loginMode.value === 'authed' ? credentialId.value : null
     })
     browser.sessionId = result.sessionId
+    // 新会话从空记录开始：上一个会话关掉的浮层留着会让人以为这次又关了
+    browser.clearPopupLog()
     browser.url = result.url
     browser.title = result.title
     browser.viewport = result.viewport
@@ -638,6 +865,9 @@ function onCredentialChange(value: string): void {
   void reopenBrowser()
 }
 
+/** 正在编辑的凭证 id：null = 新建 */
+const credentialEditingId = ref<string | null>(null)
+
 function openCredentialDialog(): void {
   let site = ''
   try {
@@ -645,25 +875,69 @@ function openCredentialDialog(): void {
   } catch {
     site = ''
   }
+  credentialEditingId.value = null
   credentialDraft.value.name = site
     ? t('editor.page.credentialSiteSuffix', { site })
     : t('editor.page.newCredential')
   credentialDraft.value.site = site
   credentialDraft.value.username = ''
   credentialDraft.value.password = ''
+  // 登录页地址猜不出来：各站路径差异太大，留空让用户填（留空 = 不自动登录）
+  credentialDraft.value.loginUrl = ''
+  credentialDraft.value.autoLogin = true
   credentialOpen.value = true
 }
 
-async function createCredential(): Promise<void> {
+/**
+ * 编辑已有凭证，主要是补「登录页地址 + 自动重新登录」。
+ *
+ * 这两项只有建凭证时才问得出来，老凭证想开启自动重登就必须能改 ——
+ * 不知道密码也照样能改地址和开关：密码留空即表示不修改。
+ */
+function openCredentialEdit(): void {
+  const target = activeCredential.value
+  if (!target) return
+  credentialEditingId.value = target.id
+  credentialDraft.value.name = target.name
+  credentialDraft.value.site = target.site ?? ''
+  // 账号跟着密码一起加密，渲染层拿不到明文：留空 = 不修改
+  credentialDraft.value.username = ''
+  credentialDraft.value.password = ''
+  credentialDraft.value.loginUrl = target.loginUrl ?? ''
+  credentialDraft.value.autoLogin = target.autoLogin ?? true
+  credentialOpen.value = true
+}
+
+async function submitCredential(): Promise<void> {
   const name = credentialDraft.value.name.trim()
   if (!name) return
   credentialSaving.value = true
+  const editingId = credentialEditingId.value
   try {
+    if (editingId) {
+      const updated = await api.credential.update({
+        id: editingId,
+        name,
+        site: credentialDraft.value.site.trim() || null,
+        loginUrl: credentialDraft.value.loginUrl.trim() || null,
+        autoLogin: credentialDraft.value.autoLogin,
+        // 敏感字段是脱敏的，回填不了明文：留空必须当作「不修改」而不是「清空」
+        ...(credentialDraft.value.username.trim() ? { username: credentialDraft.value.username.trim() } : {}),
+        ...(credentialDraft.value.password ? { password: credentialDraft.value.password } : {})
+      })
+      credentials.value = credentials.value.map((item) => (item.id === updated.id ? updated : item))
+      credentialOpen.value = false
+      ui.toast(t('editor.page.credentialUpdated'), 'success')
+      return
+    }
+
     const created = await api.credential.create({
       name,
       site: credentialDraft.value.site.trim() || null,
       username: credentialDraft.value.username.trim() || null,
-      password: credentialDraft.value.password || null
+      password: credentialDraft.value.password || null,
+      loginUrl: credentialDraft.value.loginUrl.trim() || null,
+      autoLogin: credentialDraft.value.autoLogin
     })
     credentials.value = [created, ...credentials.value]
     credentialId.value = created.id
@@ -677,7 +951,12 @@ async function createCredential(): Promise<void> {
       created.hasPassword ? t('editor.page.encryptedHint') : t('editor.page.plainHint')
     )
   } catch (error) {
-    ui.toast(t('editor.page.credentialCreateFailed'), 'danger', error instanceof Error ? error.message : String(error))
+    const message = error instanceof Error ? error.message : String(error)
+    ui.toast(
+      editingId ? t('editor.page.credentialUpdateFailed') : t('editor.page.credentialCreateFailed'),
+      'danger',
+      message
+    )
   } finally {
     credentialSaving.value = false
   }
@@ -756,7 +1035,7 @@ async function clearLoginState(): Promise<void> {
 /* ---------------- 测试运行 ---------------- */
 const activeRunId = ref<string | null>(null)
 const running = ref(false)
-const runStatus = ref<'idle' | 'running' | 'success' | 'failed' | 'stopped'>('idle')
+const runStatus = ref<'idle' | 'running' | 'paused' | 'success' | 'failed' | 'stopped'>('idle')
 const runError = ref<string | null>(null)
 const runDuration = ref<number | null>(null)
 /**
@@ -769,24 +1048,38 @@ const runHeadless = ref(true)
 const RUN_LABEL = computed<Record<string, string>>(() => ({
   idle: t('editor.page.status.idle'),
   running: t('editor.page.status.running'),
+  paused: t('editor.page.status.paused'),
   success: t('editor.page.status.success'),
   failed: t('editor.page.status.failed'),
   stopped: t('editor.page.status.stopped')
 }))
 
+/** 当前测试运行是否处于暂停态（引擎在节点边界挂起，浏览器动作不会被中断到半步） */
+const runPaused = computed(() => runStatus.value === 'paused')
+
 const nodeStatuses = computed<Record<string, NodeStatus>>(() => {
   const map: Record<string, NodeStatus> = {}
   if (!activeRunId.value) return map
-  for (const node of graph.value.nodes) {
+  /**
+   * 循环体打开时要一并纳入 body 节点：子图画布传的就是这份 statuses，
+   * 漏掉 body 节点会让循环体内部永远显示 pending，看不到执行进度。
+   */
+  const nodes = loopGraph.value
+    ? [...graph.value.nodes, ...loopGraph.value.nodes]
+    : graph.value.nodes
+  for (const node of nodes) {
     map[node.id] = run.statusOf(activeRunId.value, node.id)
   }
   return map
 })
 
-/** 正在执行的节点名：投屏状态条上「画面 + 在做什么」能对上 */
+/** 正在执行的节点名：投屏状态条上「画面 + 在做什么」能对上（含循环体内部节点） */
 const runningNodeName = computed<string | null>(() => {
   if (!activeRunId.value) return null
-  for (const node of graph.value.nodes) {
+  const nodes = loopGraph.value
+    ? [...graph.value.nodes, ...loopGraph.value.nodes]
+    : graph.value.nodes
+  for (const node of nodes) {
     if (nodeStatuses.value[node.id] === 'running') return node.name
   }
   return null
@@ -817,6 +1110,27 @@ watch(
 )
 
 /**
+ * 测试输入解析：与 HttpEditorView / ScriptEditorView 同一套链路 ——
+ * 从编排上下文（?project=&node=，无上下文时反查画布引用）取最近一次测试运行里
+ * 上游节点的实际输出，作为本次运行的 initialInput。
+ * 没有它，依赖 {{input.x}} 的节点（如 flow.loop 的数组表达式）在编辑器里
+ * 单独测试时拿不到任何数据，只会报「input 为 null」。
+ */
+async function resolveTestInput(): Promise<{
+  hasInput: boolean
+  input?: unknown
+  inputFallback?: unknown
+}> {
+  const context = backProjectId.value && nodeCtxKey.value
+    ? { projectId: backProjectId.value, nodeKey: nodeCtxKey.value }
+    : await findWorkflowContext(props.workflow.id)
+  if (!context) return { hasInput: false }
+  const result = await loadInputPort(context.projectId, context.nodeKey)
+  if (result.status !== 'ok') return { hasInput: false }
+  return { hasInput: true, input: result.input, inputFallback: result.fullOutput }
+}
+
+/**
  * 测试运行。
  *
  * 传 `stopAtNodeKey` 即「执行到此」单步调试（M4 P1）：引擎把图裁剪成
@@ -832,12 +1146,16 @@ async function testRun(stopAtNodeKey?: string): Promise<void> {
   try {
     // 编辑器内的会话由主进程按登录态重新建立，避免与预览用会话互相干扰
     await browser.close()
+    const testInput = await resolveTestInput()
     const runId = await run.start({
       workflowId: props.workflow.id,
       isTest: true,
       trigger: 'manual',
       stopAtNodeKey,
-      headless: runHeadless.value
+      headless: runHeadless.value,
+      ...(testInput.hasInput
+        ? { input: testInput.input, inputFallback: testInput.inputFallback }
+        : {})
     })
     activeRunId.value = runId
     // 运行画面投到内嵌舞台：无头模式就在内嵌浏览器上看运行过程（有头模式同样投，两者不冲突）
@@ -850,6 +1168,30 @@ async function testRun(stopAtNodeKey?: string): Promise<void> {
     running.value = false
     runStatus.value = 'failed'
     runError.value = error instanceof Error ? error.message : String(error)
+  }
+}
+
+/**
+ * 暂停 / 恢复当前测试运行：引擎在当前节点执行完毕后的边界挂起（浏览器动作
+ * 不可中断到半步），暂停期间节点状态不再推进；恢复后从下一个节点继续。
+ */
+async function pauseRun(): Promise<void> {
+  if (!activeRunId.value || runStatus.value !== 'running') return
+  try {
+    await run.pause(activeRunId.value)
+    runStatus.value = 'paused'
+  } catch (error) {
+    ui.toast(t('editor.common.pauseFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  }
+}
+
+async function resumeRun(): Promise<void> {
+  if (!activeRunId.value || runStatus.value !== 'paused') return
+  try {
+    await run.resume(activeRunId.value)
+    runStatus.value = 'running'
+  } catch (error) {
+    ui.toast(t('editor.common.resumeFailed'), 'danger', error instanceof Error ? error.message : String(error))
   }
 }
 
@@ -976,6 +1318,9 @@ const nodeCtxKey = computed(() => {
           <UiToggle :model-value="!runHeadless" @update:model-value="runHeadless = !$event" />
           <span>{{ t('editor.common.browserWindow') }}</span>
         </div>
+        <!-- 测试运行中可暂停：当前节点跑完即在边界挂起；暂停后变「继续」 -->
+        <UiIconButton v-if="running && !runPaused" icon="pause" :title="t('runCard.pause')" @click="pauseRun" />
+        <UiIconButton v-if="runPaused" icon="play" :title="t('runCard.resume')" @click="resumeRun" />
         <UiButton variant="primary" size="sm" icon="play" :loading="running" @click="testRun()">
           {{ t('editor.common.testRun') }}
         </UiButton>
@@ -1007,6 +1352,8 @@ const nodeCtxKey = computed(() => {
               @update:model-value="onCredentialChange" />
             <UiIconButton icon="plus" size="sm" :title="t('editor.page.context.newCredential')"
               @click="openCredentialDialog" />
+            <UiIconButton v-if="activeCredential" icon="pencil" size="sm"
+              :title="t('editor.page.context.editCredential')" @click="openCredentialEdit" />
           </div>
           <div v-if="activeCredential" class="credential-meta">
             <UiChip size="sm" :icon="activeCredential.hasStorageState ? 'verified' : 'clock'">
@@ -1040,6 +1387,80 @@ const nodeCtxKey = computed(() => {
         <UiField :label="t('editor.page.context.userAgent')" :hint="t('editor.page.context.userAgentHint')">
           <UiInput v-model="userAgent" block mono placeholder="Mozilla/5.0 …" />
         </UiField>
+
+        <!-- 浮层：升级通知 / 系统错误提示会在任意时刻插进来盖住目标元素 -->
+        <section class="popup-config">
+          <h4 class="section-label">{{ t('editor.page.context.popupTitle') }}</h4>
+          <!-- 标签左、开关右：与下面整宽的输入框共用同一条左基线，开关不至于挤在文字边上 -->
+          <div class="info-row font-500">
+            <span>{{ t('editor.page.context.popupAutoDismissLabel') }}</span>
+            <UiToggle
+              :model-value="popupPolicy.autoDismiss"
+              :label="t('editor.page.context.popupAutoDismissLabel')"
+              @update:model-value="setPopupAutoDismiss"
+            />
+          </div>
+          <UiField :label="t('editor.page.context.popupSelectorsLabel')">
+            <UiInput
+              :model-value="popupSelectorsDraft"
+              block
+              mono
+              :placeholder="t('editor.page.context.popupSelectorsPlaceholder')"
+              @update:model-value="popupSelectorsDraft = $event"
+              @blur="commitPopupSelectors"
+            />
+          </UiField>
+          <p class="popup-note">{{ t('editor.page.context.popupNote') }}</p>
+
+          <!-- 监测：自动关闭是静默动作，不显示出来就没人知道它到底跑没跑 -->
+          <div class="popup-monitor">
+            <div class="monitor-head">
+              <span class="monitor-state" :class="`is-${popupMonitorState}`">
+                <i class="monitor-dot" />
+                <template v-if="popupMonitorState === 'off'">
+                  {{ t('editor.page.context.popupMonitorOff') }}
+                </template>
+                <template v-else-if="popupMonitorState === 'idle'">
+                  {{ t('editor.page.context.popupMonitorIdle') }}
+                </template>
+                <template v-else>
+                  {{ t('editor.page.context.popupMonitorWatching') }}
+                  <b v-if="browser.popupLog.length">{{ browser.popupLog.length }}</b>
+                </template>
+              </span>
+              <button
+                v-if="browser.popupLog.length"
+                type="button"
+                class="monitor-clear"
+                @click="browser.clearPopupLog()"
+              >
+                {{ t('editor.page.context.popupMonitorClear') }}
+              </button>
+            </div>
+
+            <ul v-if="popupRecords.length" class="monitor-list">
+              <li v-for="record in popupRecords" :key="`${record.ts}-${record.controlSelector}`" class="monitor-item">
+                <div class="monitor-line">
+                  <code class="monitor-selector" :title="record.containerSelector || record.container">
+                    {{ record.containerSelector || record.container }}
+                  </code>
+                  <time class="monitor-time">{{ formatPopupTime(record.ts) }}</time>
+                </div>
+                <div class="monitor-meta">
+                  <span class="monitor-rule">
+                    {{ record.rule === 'custom'
+                      ? t('editor.page.context.popupRuleCustom')
+                      : t('editor.page.context.popupRuleHeuristic') }}
+                  </span>
+                  <button type="button" class="monitor-add" @click="appendDismissedSelector(record)">
+                    {{ t('editor.page.context.popupMonitorUse') }}
+                  </button>
+                </div>
+              </li>
+            </ul>
+            <p v-else class="monitor-empty">{{ t('editor.page.context.popupMonitorEmpty') }}</p>
+          </div>
+        </section>
 
         <div class="context-actions">
           <UiButton v-if="!browser.connected" variant="primary" block icon="play-circle" :loading="browser.opening"
@@ -1087,10 +1508,32 @@ const nodeCtxKey = computed(() => {
       <!-- ② 内嵌浏览器 +（可选）底部流程图 -->
       <div class="center">
         <!-- run-id 不传，运行快照面板恒空（runShots 按它过滤）；running-node 让投屏状态条显示当前节点 -->
-        <BrowserCanvas :workflow-id="workflow.id" :target-url="targetUrl" :run-id="activeRunId"
+        <!-- v-show 而不是 v-if：进循环体再把浏览器卸载掉，回来时预览画面得重新拉一遍 -->
+        <BrowserCanvas v-show="!loopNode" :workflow-id="workflow.id" :target-url="targetUrl" :run-id="activeRunId"
           :running-node="runningNodeName" @action="onCanvasAction" @locate="onCanvasLocate" />
 
-        <template v-if="showBottomFlow">
+        <!-- 循环体：同一时刻只能有一个 Vue Flow 实例，所以与底部主画布互斥挂载 -->
+        <div v-if="loopNode && loopGraph" class="loop-editor">
+          <header class="loop-head">
+            <UiIconButton icon="chevron-left" size="sm" :title="t('editor.page.loop.back')"
+              @click="closeLoopEditor" />
+            <span class="section-label">{{ t('editor.page.loop.bodyTitle') }}</span>
+            <span class="loop-host">{{ loopNode.name }}</span>
+            <span class="loop-count">{{ t('editor.page.loop.stepCount', { count: loopGraph.nodes.length }) }}</span>
+            <span class="flex-1" />
+            <span class="loop-hint">{{ t('editor.page.loop.bodyHint') }}</span>
+          </header>
+          <div class="loop-canvas">
+            <FlowPanel ref="loopPanel" :nodes="loopGraph.nodes" :edges="loopGraph.edges" :statuses="nodeStatuses"
+              :selected-id="activeNodeId" workflow-type="page" editable
+              @connect="onConnect" @select="activeNodeId = $event; activePanel = 'config'"
+              @add-node="addNode" @remove-node="removeNode" @remove-edge="removeEdge" @before-change="pushUndo"
+              @copied="onNodeCopied" @paste-node="pasteNode"
+              @moved="onNodeMoved" @layout="autoLayout" @open-loop="openLoopEditor" />
+          </div>
+        </div>
+
+        <template v-if="showBottomFlow && !loopNode">
           <!-- 面板停靠在下方：向上拖才是「变高」，与右停靠面板同理，必须 reverse -->
           <SplitHandle v-model="bottomFlowHeight" orientation="horizontal" :min="160" :max="460" reverse />
           <div class="bottom-flow" :style="{ height: `${bottomFlowHeight}px` }">
@@ -1098,7 +1541,7 @@ const nodeCtxKey = computed(() => {
               workflow-type="page" editable @connect="onConnect" @select="activeNodeId = $event; activePanel = 'config'"
               @add-node="addNode" @remove-node="removeNode" @remove-edge="removeEdge" @before-change="pushUndo"
               @copied="onNodeCopied" @paste-node="pasteNode"
-              @moved="onNodeMoved" @layout="autoLayout" />
+              @moved="onNodeMoved" @layout="autoLayout" @open-loop="openLoopEditor" />
           </div>
         </template>
       </div>
@@ -1128,7 +1571,12 @@ const nodeCtxKey = computed(() => {
 
           <NodeConfigPanel v-else :node="activeNode" :candidates="candidates" :can-pick="browserConnected"
             :expr-project-id="backProjectId ?? undefined" :expr-node-key="nodeCtxKey ?? undefined"
-            :expr-workflow-id="workflow.id" @change="scheduleSave" @remove="removeNode" @repick="repickForActiveNode"
+            :expr-workflow-id="workflow.id"
+            :loop-body-count="activeNode?.type === 'flow.loop'
+              ? ((activeNode.config.body as WorkflowGraph | undefined)?.nodes?.length ?? 0)
+              : undefined"
+            @change="scheduleSave" @remove="removeNode" @repick="repickForActiveNode"
+            @fix="suggestFixForActiveNode" @edit-loop="activeNode && openLoopEditor(activeNode.id)"
             @debug="activeNodeId && testRun(activeNodeId)" />
         </div>
       </aside>
@@ -1159,7 +1607,8 @@ const nodeCtxKey = computed(() => {
       </template>
     </UiDialog>
 
-    <UiDialog :open="credentialOpen" :title="t('editor.page.context.newCredential')"
+    <UiDialog :open="credentialOpen"
+      :title="credentialEditingId ? t('editor.page.context.editCredential') : t('editor.page.context.newCredential')"
       :description="t('editor.page.credDialogDesc')" @close="credentialOpen = false">
       <div class="credential-form">
         <UiField :label="t('editor.page.credForm.name')" required>
@@ -1168,20 +1617,32 @@ const nodeCtxKey = computed(() => {
         <UiField :label="t('editor.page.credForm.site')" :hint="t('editor.page.credForm.siteHint')">
           <UiInput v-model="credentialDraft.site" block mono placeholder="example.com" />
         </UiField>
-        <UiField :label="t('editor.page.credForm.username')" :hint="t('editor.page.credForm.usernameHint')">
+        <UiField :label="t('editor.page.credForm.username')"
+          :hint="credentialEditingId ? t('editor.page.credForm.usernameKeepHint') : t('editor.page.credForm.usernameHint')">
           <UiInput v-model="credentialDraft.username" block autocomplete="off" />
         </UiField>
-        <UiField :label="t('editor.page.credForm.password')">
+        <UiField :label="t('editor.page.credForm.password')"
+          :hint="credentialEditingId ? t('editor.page.credForm.passwordKeepHint') : undefined">
           <UiInput v-model="credentialDraft.password" block type="password" autocomplete="new-password" />
         </UiField>
+        <UiField :label="t('editor.page.credForm.loginUrl')" :hint="t('editor.page.credForm.loginUrlHint')">
+          <UiInput v-model="credentialDraft.loginUrl" block mono placeholder="https://example.com/login" />
+        </UiField>
+        <div class="credential-switch">
+          <UiToggle v-model="credentialDraft.autoLogin" :label="t('editor.page.credForm.autoLogin')" />
+          <div>
+            <div class="credential-switch-label">{{ t('editor.page.credForm.autoLogin') }}</div>
+            <div class="credential-switch-hint">{{ t('editor.page.credForm.autoLoginHint') }}</div>
+          </div>
+        </div>
       </div>
       <template #footer>
         <UiButton variant="secondary" :disabled="credentialSaving" @click="credentialOpen = false">
           {{ t('common.cancel') }}
         </UiButton>
         <UiButton variant="primary" :disabled="!credentialDraft.name.trim()" :loading="credentialSaving"
-          @click="createCredential">
-          {{ t('editor.page.credForm.createBind') }}
+          @click="submitCredential">
+          {{ credentialEditingId ? t('editor.page.credForm.save') : t('editor.page.credForm.createBind') }}
         </UiButton>
       </template>
     </UiDialog>
@@ -1253,13 +1714,168 @@ const nodeCtxKey = computed(() => {
   gap: 12px;
 }
 
+.credential-switch {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.credential-switch-label {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.credential-switch-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
 .draft-info,
-.status-log {
+.status-log,
+.popup-config {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding-top: 12px;
   border-top: 1px solid var(--border-subtle);
+}
+
+.popup-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+}
+
+/* ---------------- 浮层监测 ---------------- */
+
+.popup-monitor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  background: var(--surface-inset);
+}
+
+.monitor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.monitor-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.monitor-state b {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.monitor-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text-disabled);
+}
+
+/* 只有真正在盯的时候才点亮：熄灭的圆点不会被误读成「正在工作」 */
+.monitor-state.is-watching .monitor-dot {
+  background: var(--state-success);
+  box-shadow: 0 0 0 2px var(--state-success-tint);
+}
+
+.monitor-state.is-watching {
+  color: var(--text-primary);
+}
+
+.monitor-clear,
+.monitor-add {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.monitor-clear:hover,
+.monitor-add:hover {
+  color: var(--text-primary);
+}
+
+.monitor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.monitor-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.monitor-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.monitor-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.monitor-selector {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--text-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.monitor-time {
+  flex: none;
+  font-size: 10px;
+  color: var(--text-tertiary);
+}
+
+.monitor-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.monitor-rule {
+  font-size: 10px;
+  color: var(--text-tertiary);
+}
+
+.monitor-empty {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
 }
 
 .info-row {
@@ -1302,6 +1918,51 @@ const nodeCtxKey = computed(() => {
   flex: none;
   min-height: 0;
   border-top: 1px solid var(--border-default);
+}
+
+/* 循环体：顶替浏览器 + 底部画布占满中栏，左侧配置栏继续显示子图里选中的节点 */
+.loop-editor {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.loop-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 38px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+}
+
+.loop-host {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.loop-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.loop-hint {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.loop-canvas {
+  flex: 1;
+  min-height: 0;
 }
 
 .panel-col {

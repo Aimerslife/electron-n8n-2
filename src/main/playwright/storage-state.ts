@@ -3,10 +3,12 @@
  *
  * 加密策略（对应开发文档 7.2）：
  *  - 系统钥匙串可用时，用 safeStorage 加密后落盘（.enc）；
- *  - 不可用时降级为明文 .json 并明确告警，绝不静默明文存储。
+ *  - 不可用时（Linux 无钥匙串的预期路径）降级为明文 .json 并明确告警——
+ *    文档预设「仅存 storageState、不落密码」：快照仍保存以复用登录态，
+ *    文件权限收紧到 0600（仅属主可读写），绝不静默明文存储。
  */
 import { safeStorage } from 'electron'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { BrowserContext } from 'playwright-core'
 import { browserLog } from '../utils/logger'
@@ -17,6 +19,14 @@ export interface StorageStateLoadResult {
   plaintext: boolean
   /** 实际命中的文件路径；未命中为 null（用于读取 mtime） */
   file: string | null
+  /**
+   * 文件在、但解不开（钥匙串密钥变了 / 换了机器 / 用另一种 userData 启动过）。
+   *
+   * 这种情况必须当成「有登录态但读不出来」，而不是「没有登录态」：
+   * 否则会话会以未登录启动，关闭时又把匿名 Cookie 写回去，
+   * 把原本只是读不出来的快照彻底冲掉。
+   */
+  broken?: boolean
 }
 
 function encryptedPath(workspaceDir: string, workflowId: string): string {
@@ -164,7 +174,8 @@ export function loadStorageState(
       return { state: JSON.parse(json), encrypted: true, plaintext: false, file: encFile }
     } catch (error) {
       browserLog.warn('登录态快照解密失败，将按未登录处理', error)
-      return { state: undefined, encrypted: true, plaintext: false, file: encFile }
+      // broken：文件还在，只是这套钥匙串解不开 —— 不能当成「没有登录态」去覆盖它
+      return { state: undefined, encrypted: true, plaintext: false, file: encFile, broken: true }
     }
   }
 
@@ -179,6 +190,7 @@ export function loadStorageState(
       }
     } catch (error) {
       browserLog.warn('登录态快照解析失败', error)
+      return { state: undefined, encrypted: false, plaintext: true, file: jsonFile, broken: true }
     }
   }
 
@@ -191,6 +203,98 @@ export interface StorageStateSaveResult {
   path: string
   /** 被手动清除标记挡下（只有自动落盘会被挡，见 clearStorageState） */
   skipped: boolean
+  /** 是否与既有快照做了合并（避免匿名 Cookie 冲掉登录 Cookie） */
+  merged: boolean
+}
+
+/**
+ * 落盘模式。
+ *
+ * - `merge`（默认）：与既有快照合并，同名 Cookie 以新值覆盖，旧快照里仍有效的条目保留；
+ * - `replace`：完全用新快照覆盖（仅在明确要丢弃旧登录态时使用）。
+ */
+export type StorageStateWriteMode = 'replace' | 'merge'
+
+interface RawCookie {
+  name?: unknown
+  domain?: unknown
+  path?: unknown
+  expires?: unknown
+}
+
+/** Cookie 是否仍然有效：-1 / 缺省为会话 Cookie，过期时间按秒记 */
+function cookieAlive(cookie: RawCookie, nowSec: number): boolean {
+  const expires = Number(cookie.expires)
+  if (!Number.isFinite(expires) || expires < 0) return true
+  return expires > nowSec
+}
+
+/**
+ * 合并两份登录态快照。
+ *
+ * 为什么必须合并而不是覆盖：会话掉登录后浏览器里只剩几个匿名 Cookie，
+ * 直接覆盖会把上一次真正登录得到的 Cookie 洗掉 —— 实测快照从 278KB 掉到 1288B，
+ * 之后每次运行都判定「无登录态」，用户看到的就是「登录态永远存不住」。
+ * 合并以「同名 + 同域 + 同路径」为键，新快照优先，旧快照里未过期的条目保留。
+ */
+export function mergeStorageStates(previous: unknown, next: unknown): unknown {
+  if (!previous || typeof previous !== 'object') return next
+  if (!next || typeof next !== 'object') return previous
+  const prev = previous as { cookies?: unknown; origins?: unknown }
+  const cur = next as { cookies?: unknown; origins?: unknown }
+  const nowSec = Math.floor(Date.now() / 1000)
+
+  const cookies = new Map<string, Record<string, unknown>>()
+  const putCookie = (raw: unknown): void => {
+    if (!raw || typeof raw !== 'object') return
+    const cookie = raw as Record<string, unknown>
+    const key = `${String(cookie.name)}\u0000${String(cookie.domain)}\u0000${String(cookie.path ?? '/')}`
+    cookies.set(key, cookie)
+  }
+  if (Array.isArray(prev.cookies)) {
+    for (const cookie of prev.cookies) {
+      if (!cookieAlive(cookie as RawCookie, nowSec)) continue
+      putCookie(cookie)
+    }
+  }
+  if (Array.isArray(cur.cookies)) for (const cookie of cur.cookies) putCookie(cookie)
+
+  const origins = new Map<string, Map<string, unknown>>()
+  const putOrigins = (list: unknown, overwrite: boolean): void => {
+    if (!Array.isArray(list)) return
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object') continue
+      const item = entry as { origin?: unknown; localStorage?: unknown }
+      const origin = String(item.origin ?? '')
+      if (!origin) continue
+      let bucket = origins.get(origin)
+      if (!bucket) {
+        bucket = new Map()
+        origins.set(origin, bucket)
+      }
+      if (!Array.isArray(item.localStorage)) continue
+      for (const pair of item.localStorage) {
+        if (!pair || typeof pair !== 'object') continue
+        const name = String((pair as { name?: unknown }).name ?? '')
+        if (!name) continue
+        // 旧快照只补空缺，新快照的值永远优先
+        if (!overwrite && bucket.has(name)) continue
+        bucket.set(name, pair)
+      }
+    }
+  }
+  putOrigins(prev.origins, false)
+  putOrigins(cur.origins, true)
+
+  return {
+    ...(previous as Record<string, unknown>),
+    ...(next as Record<string, unknown>),
+    cookies: [...cookies.values()],
+    origins: [...origins.entries()].map(([origin, bucket]) => ({
+      origin,
+      localStorage: [...bucket.values()]
+    }))
+  }
 }
 
 /**
@@ -204,16 +308,31 @@ export function saveStorageState(
   workspaceDir: string,
   key: string,
   state: unknown,
-  options: { explicit?: boolean } = {}
+  options: { explicit?: boolean; mode?: StorageStateWriteMode } = {}
 ): StorageStateSaveResult {
   if (options.explicit) {
     unmarkCleared(workspaceDir, key)
   } else if (isStorageStateCleared(workspaceDir, key)) {
     browserLog.info('登录态已被手动清除，跳过自动保存', { key })
-    return { encrypted: false, plaintext: false, path: '', skipped: true }
+    return { encrypted: false, plaintext: false, path: '', skipped: true, merged: false }
   }
 
-  const json = JSON.stringify(state)
+  /**
+   * 默认走合并：掉登录的会话只会带来几个匿名 Cookie，直接覆盖等于把上一次
+   * 真正登录的凭证抹掉。合并后旧登录 Cookie 仍在，下一次运行还认得这个人。
+   */
+  const mode = options.mode ?? 'merge'
+  let payload = state
+  let merged = false
+  if (mode === 'merge') {
+    const previous = loadStorageState(workspaceDir, key).state
+    if (previous) {
+      payload = mergeStorageStates(previous, state)
+      merged = true
+    }
+  }
+
+  const json = JSON.stringify(payload)
   const dir = join(workspaceDir, 'storage-states')
   mkdirSync(dir, { recursive: true })
 
@@ -221,11 +340,15 @@ export function saveStorageState(
     const file = encryptedPath(workspaceDir, key)
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, safeStorage.encryptString(json).toString('base64'), 'utf8')
-    return { encrypted: true, plaintext: false, path: file, skipped: false }
+    // 快照含完整登录态，权限收紧到仅属主可读写（Windows 上该调用为 no-op）
+    chmodSync(file, 0o600)
+    return { encrypted: true, plaintext: false, path: file, skipped: false, merged }
   }
 
   const file = plainPath(workspaceDir, key)
   writeFileSync(file, json, 'utf8')
-  browserLog.warn('系统钥匙串不可用，登录态快照以明文保存（降级模式）', { file })
-  return { encrypted: false, plaintext: true, path: file, skipped: false }
+  // 降级模式的唯一防线是文件权限：只允许属主读（多用户主机上防止其他账号窃取登录态）
+  chmodSync(file, 0o600)
+  browserLog.warn('系统钥匙串不可用，登录态快照以明文保存（降级模式，权限 0600）', { file })
+  return { encrypted: false, plaintext: true, path: file, skipped: false, merged }
 }

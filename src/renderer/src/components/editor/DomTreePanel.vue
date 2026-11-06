@@ -106,10 +106,14 @@ defineExpose({ selectedPath: () => selected.value?.cssPath ?? null })
       />
     </header>
 
-    <div class="flex h-[24px] flex-none items-center gap-[10px] border-b border-hairline px-[10px] text-[11px] text-3">
-      <span class="mono">{{ t('editor.dom.elementCount', { count: parsed.nodeCount }) }}</span>
-      <span v-if="truncated" class="text-[var(--state-warning)]">{{ t('editor.dom.truncated') }}</span>
-      <span v-if="filter" class="mono">{{ t('editor.dom.hitCount', { count: rows.length }) }}</span>
+    <div
+      class="flex h-[24px] flex-none items-center gap-[10px] overflow-hidden border-b border-hairline px-[10px] text-[11px] text-3"
+    >
+      <span class="mono flex-none whitespace-nowrap">{{ t('editor.dom.elementCount', { count: parsed.nodeCount }) }}</span>
+      <span v-if="truncated" class="flex-none whitespace-nowrap text-[var(--state-warning)]">
+        {{ t('editor.dom.truncated') }}
+      </span>
+      <span v-if="filter" class="mono min-w-0 truncate">{{ t('editor.dom.hitCount', { count: rows.length }) }}</span>
     </div>
 
     <div v-if="rows.length" class="flex-1 min-h-0 pt-[4px] pb-[8px] scroll-area">

@@ -7,6 +7,7 @@
 import type {
   NodeRetryPolicy,
   NodeStatus,
+  PopupPolicy,
   RunError,
   RunEvent,
   RunNodeShot,
@@ -15,7 +16,9 @@ import type {
   WorkflowGraph,
   WorkflowNode
 } from '@shared/types'
-import { registry, type NodeOutput, type RunContext } from './registry'
+import { registry, type ManualBridgeImpl, type NodeOutput, type RunContext } from './registry'
+import { isCustomNodeType } from '@shared/node-spec'
+import { customNodeExecutor } from './executors/custom'
 import {
   captureFailureScreenshot,
   captureNodeShot,
@@ -43,6 +46,11 @@ export interface RunGraphOptions {
    * 内层工作流由 flow.workflow 执行器转发，保证「项目里配的重试」对内层节点同样生效。
    */
   defaultRetry?: NodeRetryPolicy
+  /**
+   * 弹窗策略：浏览器会话据此决定是否自动关闭浮层、按哪些自定义选择器关。
+   * 循环体 / 嵌套工作流必须继续往下转发，否则内层节点会退回默认策略。
+   */
+  popupPolicy?: PopupPolicy
   /** 当前生效的环境变量（`{{env.KEY}}`） */
   env?: Record<string, string>
   concurrency?: number
@@ -74,6 +82,11 @@ export interface RunGraphOptions {
    * （内层没有自己的暂停按钮，暂停的唯一入口是整次运行）。
    */
   pauseGate?: PauseGateLike
+  /**
+   * 人工介入桥（manual.confirm 专用）：由运行服务注入，嵌套运行时由编排执行器
+   * 转发外层桥 —— 待办统一挂在外层运行上，运行面板一处处理。
+   */
+  manualBridge?: ManualBridgeImpl
   onEvent: (event: RunEvent) => void
   onNodeLog: (nodeId: string, nodeName: string, message: string, payload?: unknown) => void
   /**
@@ -102,6 +115,13 @@ export interface RunGraphResult {
 /** 运行引擎对暂停闸门的最小依赖（见 RunGraphOptions.pauseGate 的说明） */
 export interface PauseGateLike {
   wait: () => Promise<void>
+  /**
+   * 订阅「暂停请求」：pause() 被调用的瞬间同步触发回调。
+   * 供运行中的节点立即中断执行（等待类节点动辄 10-30s，等它跑完再冻结
+   * 在界面上就是「暂停了还在跑」）。编排执行器以 `{ wait }` 形式转发外层
+   * 闸门时没有该方法 —— 调用方必须按可选能力降级。
+   */
+  onPause?: (listener: () => void) => () => void
 }
 
 /**
@@ -111,9 +131,11 @@ export interface PauseGateLike {
 export class PauseGate {
   private paused = false
   private waiters: Array<() => void> = []
+  private pauseListeners = new Set<() => void>()
 
   pause(): void {
     this.paused = true
+    for (const listener of [...this.pauseListeners]) listener()
   }
 
   resume(): void {
@@ -131,7 +153,30 @@ export class PauseGate {
     if (!this.paused) return Promise.resolve()
     return new Promise<void>((resolve) => this.waiters.push(resolve))
   }
+
+  onPause(listener: () => void): () => void {
+    this.pauseListeners.add(listener)
+    return () => this.pauseListeners.delete(listener)
+  }
 }
+
+/**
+ * 暂停打断：正在执行的「可安全重跑」节点（等待 / 提取 / 导航）被暂停请求
+ * 中断时抛出。不算失败、不消耗重试次数 —— 恢复后整个节点从头重跑。
+ */
+class PauseInterruptedError extends Error {
+  constructor() {
+    super('已暂停，节点执行被中断')
+    this.name = 'PauseInterruptedError'
+  }
+}
+
+/**
+ * 暂停可立即打断的节点类型：只读或幂等（恢复后重跑不会产生重复副作用）。
+ * 这些节点普遍挂着 10-30s 的超时等待 —— 不能打断的话，「点暂停」后循环体
+ * 还会继续动半分钟。点击 / 填写 / 上传类有真实副作用，仍按节点边界挂起。
+ */
+const PAUSE_INTERRUPTIBLE = new Set(['browser.wait', 'browser.extract', 'browser.goto', 'browser.check'])
 
 /**
  * 浏览器节点串行锁（并发执行的前提，见 6.2「无依赖节点可并行」）：
@@ -323,37 +368,21 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
     const node = nodes.find((n) => n.id === nodeId)
     if (!node) return
 
-    const executor = registry.get(node.type)
+    /**
+     * 暂停闸必须卡在 node:start 之前：否则「点击暂停」后下一个节点会先亮起
+     * 「运行中」再卡在闸门上不真正执行 —— 界面上看就像「暂停了还在跑」。
+     * 循环体子图共用同一闸门（iterateLoop 原样透传），这一处兜住所有层级。
+     */
+    await pauseGate.wait()
+    if (signal.aborted) return
+
+    const executor = registry.get(node.type) ?? (isCustomNodeType(node.type) ? customNodeExecutor : undefined)
     nodeStatuses[node.id] = 'running'
-    const nodeStarted = Date.now()
-    emit({
-      type: 'node:start',
-      nodeKey: node.id,
-      nodeName: node.name,
-      status: 'running'
-    })
+    let nodeStarted = Date.now()
 
-    if (!executor) {
-      const suggestion = suggestNodeType(node.type)
-      const message = `节点类型未注册执行器：${node.type}${suggestion ? `（是否想用 ${suggestion}？）` : ''}`
-      nodeStatuses[node.id] = 'failed'
-      firstError = { message, nodeKey: node.id, nodeName: node.name }
-      emit({ type: 'node:failed', nodeKey: node.id, nodeName: node.name, status: 'failed', message })
-      options.onNodeLog(node.id, node.name, message)
-      return
-    }
-
-    const validationErrors = executor.validate?.(node) ?? []
-    if (validationErrors.length) {
-      const message = validationErrors.join('；')
-      nodeStatuses[node.id] = 'failed'
-      firstError = { message, nodeKey: node.id, nodeName: node.name }
-      emit({ type: 'node:failed', nodeKey: node.id, nodeName: node.name, status: 'failed', message })
-      options.onNodeLog(node.id, node.name, message)
-      return
-    }
-
-    // 解析输入：沿入边把上游输出映射到目标端口
+    // 解析输入：沿入边把上游输出映射到目标端口。
+    // 必须先于 node:start：start 事件携带输入快照（payload.inputs），编排画布的
+    // 「上游数据」面板与失败详情的上下文快照都从事件流取这一份。
     const inputs: Record<string, unknown> = {}
     /** 各端口的兜底来源（上游完整输出），见 RunContext.inputFallbacks 的说明 */
     const inputFallbacks: Record<string, unknown> = {}
@@ -382,6 +411,34 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       inputFallbacks[inKey] = upstream
     }
 
+    emit({
+      type: 'node:start',
+      nodeKey: node.id,
+      nodeName: node.name,
+      status: 'running',
+      payload: { inputs }
+    })
+
+    if (!executor) {
+      const suggestion = suggestNodeType(node.type)
+      const message = `节点类型未注册执行器：${node.type}${suggestion ? `（是否想用 ${suggestion}？）` : ''}`
+      nodeStatuses[node.id] = 'failed'
+      firstError = { message, nodeKey: node.id, nodeName: node.name }
+      emit({ type: 'node:failed', nodeKey: node.id, nodeName: node.name, status: 'failed', message })
+      options.onNodeLog(node.id, node.name, message)
+      return
+    }
+
+    const validationErrors = executor.validate?.(node) ?? []
+    if (validationErrors.length) {
+      const message = validationErrors.join('；')
+      nodeStatuses[node.id] = 'failed'
+      firstError = { message, nodeKey: node.id, nodeName: node.name }
+      emit({ type: 'node:failed', nodeKey: node.id, nodeName: node.name, status: 'failed', message })
+      options.onNodeLog(node.id, node.name, message)
+      return
+    }
+
     const ctx: RunContext = {
       runId: options.runId,
       workflowId: options.workflowId,
@@ -389,9 +446,25 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       vars: runVars,
       inputs,
       inputFallbacks,
+      // 运行级输入兜底：让 `{{input.xxx}}` 在本工作流任意节点都取得到（见 RunContext.runInput）
+      runInput: options.initialInput,
       logger: (message, payload) => options.onNodeLog(node.id, node.name, message, payload),
       signal,
       waitIfPaused: () => pauseGate.wait(),
+      // 把「立即打断」能力透传给编排执行器：bind 保证方法拿到正确的 this；
+      // 外层闸门是 { wait } 转发（无 onPause）时为 undefined，内层自动降级
+      onPauseRequest: options.pauseGate?.onPause?.bind(options.pauseGate),
+      // 人工介入桥：执行器只给提示信息，节点身份由这里补齐
+      manual: options.manualBridge
+        ? {
+            waitFor: (info) =>
+              options.manualBridge!.waitFor({
+                ...info,
+                nodeKey: node.id,
+                nodeName: node.name
+              })
+          }
+        : undefined,
       defaultTimeoutMs: options.defaultTimeoutMs,
       workspaceDir: options.workspaceDir,
       downloadDir: options.downloadDir,
@@ -399,6 +472,7 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       maxBrowsers: options.maxBrowsers,
       maxPages: options.maxPages,
       defaultRetry: options.defaultRetry,
+      popupPolicy: options.popupPolicy,
       env: options.env ?? {}
     }
 
@@ -419,10 +493,19 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         .filter((e) => e.source === node.id && e.sourceHandle === 'done')
         .map((e) => e.target)
 
-      const body = collectLoopBody(node.id, eachTargets, doneTargets, edges)
+      /**
+       * 循环体来源二选一：
+       *  - 工作流内：each / done 出边圈出的子图（边语义，工作流画布的接线方式）
+       *  - 项目画布的「循环」节点：循环体子图随节点 config.body 携带
+       *    （composeProjectGraph 装配，画布上不存在循环体连线，config 优先）
+       */
+      const cfgBody = node.config.body as { nodes?: WorkflowNode[]; edges?: WorkflowEdge[] } | undefined
+      const cfgNodes = cfgBody?.nodes
+      const hasCfgBody = !!(cfgNodes && cfgNodes.length > 0)
+      const body = hasCfgBody ? new Set<string>() : collectLoopBody(node.id, eachTargets, doneTargets, edges)
       const empty = { done: { count: 0, items: [], failures: [] }, __active: ['done'] }
 
-      if (!body.size) {
+      if (!body.size && !hasCfgBody) {
         ctx.logger('「循环体」出口未接线，只求值数据、不执行子图', { count: items.length })
         return { ...output, __active: ['done'] }
       }
@@ -431,20 +514,22 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
        * 循环体必须是自洽子图：末端要接回循环节点的「完成」出口，
        * 不能直接连到外部节点 —— 那样的边既不在子图里跑，也不会被外层接续。
        */
-      const leaked = edges.filter(
-        (edge) => body.has(edge.source) && !body.has(edge.target) && edge.target !== node.id
-      )
-      if (leaked.length) {
-        const target = nodes.find((n) => n.id === leaked[0].target)
-        throw new Error(
-          `循环体末端连到了外部节点「${target?.name ?? leaked[0].target}」：请改为从「完成」出口连接`
+      if (!hasCfgBody) {
+        const leaked = edges.filter(
+          (edge) => body.has(edge.source) && !body.has(edge.target) && edge.target !== node.id
         )
+        if (leaked.length) {
+          const target = nodes.find((n) => n.id === leaked[0].target)
+          throw new Error(
+            `循环体末端连到了外部节点「${target?.name ?? leaked[0].target}」：请改为从「完成」出口连接`
+          )
+        }
       }
 
       if (!items.length) return empty
 
-      const bodyNodes = nodes.filter((n) => body.has(n.id))
-      const bodyEdges = edges.filter((e) => body.has(e.source) && body.has(e.target))
+      const bodyNodes = hasCfgBody ? cfgNodes : nodes.filter((n) => body.has(n.id))
+      const bodyEdges = hasCfgBody ? (cfgBody.edges ?? []) : edges.filter((e) => body.has(e.source) && body.has(e.target))
       const terminalIds = bodyNodes
         .filter((n) => !bodyEdges.some((e) => e.source === n.id))
         .map((n) => n.id)
@@ -456,7 +541,14 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         if (signal.aborted) break
         await pauseGate.wait()
 
-        const item = items[index]
+        // 对象型迭代项注入 __index（双下划线 = 引擎旁挂约定，编辑器预览会剥除）：
+        // 循环体内 browser 节点可用 {{input.__index}} 做按序定位（左右两块的行号联动），
+        // script 节点经 $item 同样能读到它。数组 / 标量项无法安全加字段，保持原样。
+        const raw = items[index]
+        const item =
+          raw && typeof raw === 'object' && !Array.isArray(raw)
+            ? { ...(raw as Record<string, unknown>), __index: index }
+            : raw
         const sub = await runGraph({
           runId: options.runId,
           workflowId: options.workflowId,
@@ -471,6 +563,8 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
           maxPages: options.maxPages,
           // 循环体子图沿用同一套默认重试，否则「项目级重试」在循环里会静默失效
           defaultRetry: options.defaultRetry,
+          // 弹窗策略同理：浏览器会话一旦按默认策略开出来，循环体里就没法再改
+          popupPolicy: options.popupPolicy,
           env: options.env,
           concurrency: 1,
           initialInput: item,
@@ -503,7 +597,7 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
 
       // 循环体节点对外只呈现最后一次迭代的状态：它确实跑过一次，不该显示成「跳过」
       if (last) {
-        for (const id of body) {
+        for (const id of bodyNodes.map((n) => n.id)) {
           const status = last.nodeStatuses[id]
           if (status) nodeStatuses[id] = status
         }
@@ -519,27 +613,62 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       }
     }
 
-    const timeoutMs = node.timeoutMs ?? node.config.timeoutMs
+    const timeoutMs = nodeTimeoutBudget(node)
     // 节点自身的 retry 永远优先；未配置时才落到项目级默认策略（M6）
     const retry = node.retry ?? options.defaultRetry
     const attempts = Math.max(1, (retry?.count ?? 0) + 1)
     const intervalMs = retry?.intervalMs ?? 0
 
     let lastError: Error | null = null
-    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    let attempt = 1
+    /** 当前尝试的子信号控制器：暂停打断时立刻中止可响应的内部等待，释放浏览器互斥锁 */
+    let nodeAbort: AbortController | null = null
+    while (attempt <= attempts) {
       try {
         await pauseGate.wait()
         if (signal.aborted) break
 
+        // 每次尝试一个独立的子信号：暂停打断时中止可响应的内部等待
+        // （browser.wait 的固定等待 / settleUrl 轮询等挂了这个信号）
+        nodeAbort = new AbortController()
+        ctx.signal = AbortSignal.any([signal, nodeAbort.signal])
+
         // browser.* 节点串行化：并发批次里多个浏览器节点按到达顺序依次执行，
-        // 避免两个节点同时操作同一个共享页面会话（锁与循环体子图共享，见 getBrowserMutex）
-        const execution = node.type.startsWith('browser.')
-          ? queueBrowserTask(getBrowserMutex(runVars), () => executor.run(ctx, node))
-          : executor.run(ctx, node)
-        let result =
-          timeoutMs && Number(timeoutMs) > 0
-            ? await raceWithTimeout(execution, Number(timeoutMs))
-            : await execution
+        // 避免两个节点同时操作同一个共享页面会话（锁与循环体子图共享，见 getBrowserMutex）。
+        // 超时预算在拿到锁之后才开始计：暂停打断后旧执行可能还占着锁一会儿
+        // （Playwright 原生操作不可中断），排队等待不该吃掉节点的执行预算。
+        const timed =
+          node.type.startsWith('browser.')
+            ? queueBrowserTask(getBrowserMutex(runVars), () =>
+                timeoutMs && Number(timeoutMs) > 0
+                  ? raceWithTimeout(executor.run(ctx, node), Number(timeoutMs))
+                  : executor.run(ctx, node)
+              )
+            : timeoutMs && Number(timeoutMs) > 0
+              ? raceWithTimeout(executor.run(ctx, node), Number(timeoutMs))
+              : executor.run(ctx, node)
+        /**
+         * 暂停立即生效：可安全重跑的节点（等待 / 提取 / 导航）在暂停请求到达的
+         * 瞬间被打断 —— 这些节点动辄 10-30s，「等它跑完再冻结」在界面上就是
+         * 「暂停了还在跑」。打断不算失败、不消耗重试次数：恢复后整个节点
+         * 从头重跑（这类节点只读或幂等，重跑无重复副作用）。
+         * 点击 / 上传类节点不在此列：中断可能已发出的动作在恢复后重放会
+         * 产生重复副作用（如重复点击审批），仍按「等当前节点跑完」处理。
+         */
+        let result: NodeOutput
+        if (PAUSE_INTERRUPTIBLE.has(node.type) && options.pauseGate?.onPause) {
+          let offPause: (() => void) | undefined
+          const pauseHit = new Promise<never>((_, reject) => {
+            offPause = options.pauseGate!.onPause!(() => reject(new PauseInterruptedError()))
+          })
+          try {
+            result = await Promise.race([timed, pauseHit])
+          } finally {
+            offPause?.()
+          }
+        } else {
+          result = await timed
+        }
 
         // 循环节点：执行器只负责求值数组，子图迭代在这里完成
         if (node.type === 'flow.loop') result = await iterateLoop(result)
@@ -561,6 +690,24 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         lastError = null
         break
       } catch (error) {
+        if (error instanceof PauseInterruptedError) {
+          // 立刻中止被放弃执行的内部等待（abortableSleep 等会随即退出、释放浏览器锁），
+          // 否则旧执行继续占锁睡满超时，恢复后的重跑会在锁上干等、直接撞超时预算
+          nodeAbort?.abort()
+          nodeAbort = null
+          // 超时预算从重跑起重新计时：打断等待的时长不该算进恢复后的执行
+          nodeStarted = Date.now()
+          nodeStatuses[node.id] = 'pending'
+          emit({
+            type: 'node:failed',
+            nodeKey: node.id,
+            nodeName: node.name,
+            status: 'skipped',
+            message: '已暂停：该节点被中断，恢复后重新执行'
+          })
+          options.onNodeLog(node.id, node.name, '已暂停：当前节点执行中断，恢复后将重新执行')
+          continue
+        }
         lastError = error instanceof Error ? error : new Error(String(error))
         engineLog.warn('节点执行失败', {
           node: node.name,
@@ -570,6 +717,7 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         if (attempt < attempts && intervalMs > 0) {
           await new Promise((resolve) => setTimeout(resolve, intervalMs))
         }
+        attempt += 1
       }
     }
 
@@ -918,6 +1066,33 @@ function takeActivePorts(output: NodeOutput): string[] | null {
 function readScreenshotPath(error: Error): string | undefined {
   const value = (error as Error & { screenshotPath?: unknown }).screenshotPath
   return typeof value === 'string' && value ? value : undefined
+}
+
+/**
+ * 内部计时器之外还给外层留的调度余量。
+ *
+ * 两者预算相等时，`Promise.race` 与节点内部的 `setTimeout` 会在同一刻到点，
+ * 谁先赢是调度噪声 —— 结果是「明明内部有更精确的报错，却统一变成节点超时」。
+ */
+const NODE_TIMEOUT_GRACE_MS = 1000
+
+/**
+ * 节点级超时预算。
+ *
+ * 两个字段语义不同，不能混用：
+ * - `node.timeoutMs` 是**硬超时**（UI 里那个「节点超时」输入框），配了就照它杀；
+ * - `node.config.timeoutMs` 是节点**内部操作的预算**（Playwright 等待、沙盒执行、循环求值）。
+ *
+ * 旧实现直接拿 `config.timeoutMs` 当外层 race 的预算，于是 `browser.wait` 选「固定时长」
+ * 时配 5s 就等 5s、外层也在第 5s 同刻判死，等 30s 同理 —— 这个模式形同虚设。
+ * 给内部预算加一点余量，让节点内部的计时器先说话，错误信息才指向真正的问题。
+ */
+function nodeTimeoutBudget(node: WorkflowNode): number | undefined {
+  const explicit = Number(node.timeoutMs)
+  if (Number.isFinite(explicit) && explicit > 0) return explicit
+  const configured = Number(node.config.timeoutMs)
+  if (!Number.isFinite(configured) || configured <= 0) return undefined
+  return configured + NODE_TIMEOUT_GRACE_MS
 }
 
 /**

@@ -63,7 +63,11 @@ const BASE_CLASS = [
     :class="[
       BASE_CLASS,
       SIZE_CLASS[size],
-      block ? '!flex !w-full [&_.p-togglebutton]:!flex-1' : '!inline-flex'
+      block
+        ? '!flex !w-full [&_.p-togglebutton]:!flex-1'
+        : // 默认按内容宽排列：段一旦可收缩，窄容器里最后一项会被压到只剩一两个字宽（文字竖排）
+          '!inline-flex !max-w-full [&_.p-togglebutton]:!shrink-0'
+
     ]"
     @update:model-value="emit('update:modelValue', $event as string)"
   >

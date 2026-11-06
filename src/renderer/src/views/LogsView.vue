@@ -596,7 +596,7 @@ async function confirmClear(): Promise<void> {
                       </span>
                     </div>
                     <p v-if="event.message" class="mt-[4px] break-words text-[11px] text-2">{{ event.message }}</p>
-                    <pre v-if="event.payload" class="mt-[6px] max-h-[200px] overflow-auto whitespace-pre-wrap rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[8px] font-[var(--font-mono)] text-[11px] leading-[1.55] text-2">{{
+                    <pre v-if="event.payload && event.event !== 'start'" class="mt-[6px] max-h-[200px] overflow-auto whitespace-pre-wrap rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[8px] font-[var(--font-mono)] text-[11px] leading-[1.55] text-2">{{
                       JSON.stringify(event.payload, null, 2)
                     }}</pre>
                   </div>

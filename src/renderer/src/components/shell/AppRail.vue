@@ -13,8 +13,7 @@
 
     <div class="flex flex-col items-center gap-[8px]">
       <!-- 原生 <button>：导航块的外观全部由工具类接管，PrimeVue Button 只会再叠一层
-           带 padding 与 999px 圆角的 .p-button，反而把方形导航块变成圆形
-           激活态：Cursor 风格——浅灰填充 + 深字（不再是黑块），更简约淡雅 -->
+           带 padding 与 999px 圆角的 .p-button，反而把方形导航块变成圆形 -->
       <button
         v-for="item in items"
         :key="item.key"
@@ -83,19 +82,17 @@ const items: RailItem[] = [
   { key: 'settings', label: '设置', icon: 'cog', to: '/settings', match: '/settings' }
 ]
 
-const activeKey = computed(
-  () => items.find((i) => route.path.startsWith(i.match))?.key ?? ''
-)
+const activeKey = computed(() => items.find((i) => route.path.startsWith(i.match))?.key ?? '')
 
 const version = computed(() => settings.appInfo?.appVersion ?? '0.0.0')
 
 /**
  * 三态循环「下一个主题」的图标与提示：按钮表达的是「点下去会切到哪」，
- * 所以文案/图标都跟着 nextTheme 走；三档之外（ocean 等彩色主题）回落到明亮。
+ * 所以文案/图标都跟着 nextTheme 走；三态之外（system / ocean 等彩色主题）回落到明亮。
  */
 const THEME_META: Record<string, { label: string; icon: IconName }> = {
   light: { label: '切换到明亮主题', icon: 'sun' },
-  dark: { label: '切换到暗黑主题', icon: 'moon' },
+  dark: { label: '切换到暗色主题', icon: 'moon' },
   chipGray: { label: '切换到暖色调主题', icon: 'palette' }
 }
 

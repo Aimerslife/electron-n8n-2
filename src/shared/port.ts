@@ -5,6 +5,7 @@
  * **同一套**兼容性规则。否则画布允许连、引擎拒绝跑，用户看到的是「连得上但跑不通」。
  */
 import type { PortDataType, PortDef, Workflow, WorkflowEdge, WorkflowGraph, WorkflowNode } from './types'
+import type { ControlNodeType } from './types'
 
 /** 端口类型的界面文案 */
 export const PORT_TYPE_LABEL: Record<PortDataType, string> = {
@@ -59,6 +60,31 @@ export const PROJECT_OUTPUT_PORTS: PortDef[] = [{ key: 'result', label: '结果'
 export const PROJECT_PORTS: WorkflowPorts = {
   inputs: WORKFLOW_INPUT_PORTS,
   outputs: PROJECT_OUTPUT_PORTS
+}
+
+/**
+ * 画布控制节点的端口。
+ *
+ * - 循环（for）：完成出口输出迭代汇总 `{ done: { count, items, failures } }`，
+ *   与工作流内 flow.loop 的 done 端口语义一致。
+ * - 条件（if）：两个出口 key（true / false）与引擎 flow.branch 的 `__active`
+ *   路由 key 对齐 —— 连线的 sourceHandle 直接成为引擎的分支路由，无需转换。
+ */
+export const CONTROL_FOR_PORTS: WorkflowPorts = {
+  inputs: WORKFLOW_INPUT_PORTS,
+  outputs: [{ key: 'done', label: '完成', dataType: 'object' }]
+}
+
+export const CONTROL_IF_PORTS: WorkflowPorts = {
+  inputs: WORKFLOW_INPUT_PORTS,
+  outputs: [
+    { key: 'true', label: '满足', dataType: 'any' },
+    { key: 'false', label: '不满足', dataType: 'any' }
+  ]
+}
+
+export function controlPorts(type: ControlNodeType): WorkflowPorts {
+  return type === 'for' ? CONTROL_FOR_PORTS : CONTROL_IF_PORTS
 }
 
 /** 出口节点 = 图内没有出边的节点（无出边即整条流程的产出点） */

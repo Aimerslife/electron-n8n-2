@@ -23,6 +23,7 @@ import UiIconButton from '@/ui/UiIconButton.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiDialog from '@/ui/UiDialog.vue'
 import UiIcon from '@/ui/UiIcon.vue'
+import UiResultPreview from '@/ui/UiResultPreview.vue'
 import type { Crumb } from '@/ui/breadcrumb'
 import { useRunStore } from '@/stores/run'
 import { useWorkflowStore } from '@/stores/workflow'
@@ -31,6 +32,7 @@ import { api } from '@/lib/api'
 import { deepClone } from '@/lib/clone'
 import { formatDuration, formatRelative } from '@/lib/format'
 import { findWorkflowContext, loadInputPort } from '@/lib/upstream-refs'
+import { compactJsonForDisplay } from '@/lib/preview'
 
 /** 流程节点条的状态描边：静态类名表，避免 `st-${status}` 拼接（UnoCSS 扫不到） */
 const NODE_STATUS_BORDER: Partial<Record<NodeStatus, string>> = {
@@ -41,6 +43,11 @@ const NODE_STATUS_BORDER: Partial<Record<NodeStatus, string>> = {
 
 function statusBorder(status: NodeStatus | undefined): string {
   return status ? NODE_STATUS_BORDER[status] ?? '' : ''
+}
+
+/** 输出 JSON 展示文本：长 base64 截断成占位符（图片本体由 UiResultPreview 渲染预览） */
+function prettyOutput(value: unknown): string {
+  return compactJsonForDisplay(JSON.stringify(value, null, 2))
 }
 
 const props = defineProps<{ workflow: Workflow }>()
@@ -85,6 +92,48 @@ const timeoutMs = computed({
   set: (value: number) => {
     if (!activeNode.value) return
     activeNode.value.config.timeoutMs = value
+    dirty.value = true
+    scheduleSave()
+  }
+})
+
+/* ---------------- HTML 转图片节点配置 ---------------- */
+
+const h2pHtml = computed({
+  get: () => String(activeNode.value?.config.html ?? ''),
+  set: (value: string) => {
+    if (!activeNode.value) return
+    activeNode.value.config.html = value
+    dirty.value = true
+    scheduleSave()
+  }
+})
+
+const h2pWidth = computed({
+  get: () => Number(activeNode.value?.config.width ?? 1280),
+  set: (value: number) => {
+    if (!activeNode.value) return
+    activeNode.value.config.width = value
+    dirty.value = true
+    scheduleSave()
+  }
+})
+
+const h2pScale = computed({
+  get: () => Number(activeNode.value?.config.scale ?? 2),
+  set: (value: number) => {
+    if (!activeNode.value) return
+    activeNode.value.config.scale = value
+    dirty.value = true
+    scheduleSave()
+  }
+})
+
+const h2pBackground = computed({
+  get: () => String(activeNode.value?.config.background ?? '#ffffff'),
+  set: (value: string) => {
+    if (!activeNode.value) return
+    activeNode.value.config.background = value
     dirty.value = true
     scheduleSave()
   }
@@ -150,9 +199,11 @@ async function save(): Promise<void> {
 onBeforeUnmount(() => window.clearTimeout(saveTimer))
 
 /* ---------------- 节点增删 ---------------- */
-/** 上一个节点的输出端口：数据源输出 data，加工节点输出 result */
+/** 上一个节点的输出端口：数据源输出 data，转图节点输出 image，加工节点输出 result */
 function sourceHandleOf(node: WorkflowNode): string {
-  return node.type === 'datasource.read' ? 'data' : 'result'
+  if (node.type === 'datasource.read') return 'data'
+  if (node.type === 'render.html2png') return 'image'
+  return 'result'
 }
 
 /** 节点卡宽度（210）加间距：接在上一节点右侧的水平步进 */
@@ -178,6 +229,25 @@ function addNode(): void {
   const last = graph.value.nodes[graph.value.nodes.length - 1]
   const created = createNodeFromSpec('script.js', nextPosition())
   graph.value.nodes.push(created as WorkflowNode)
+  if (last) {
+    graph.value.edges.push({
+      id: `e_${last.id}_${created.id}`,
+      source: last.id,
+      sourceHandle: sourceHandleOf(last),
+      target: created.id,
+      targetHandle: 'input'
+    })
+  }
+  activeNodeId.value = created.id
+  dirty.value = true
+  void save()
+}
+
+/** HTML 转图片节点：接在链尾，把上游（通常是 JS 加工节点）产出的 HTML 渲染成 PNG 报告图 */
+function addHtml2pngNode(): void {
+  const created = createNodeFromSpec('render.html2png', nextPosition())
+  graph.value.nodes.push(created as WorkflowNode)
+  const last = graph.value.nodes[graph.value.nodes.length - 2]
   if (last) {
     graph.value.edges.push({
       id: `e_${last.id}_${created.id}`,
@@ -224,19 +294,37 @@ interface ConsoleLine {
   level: 'log' | 'warn' | 'error'
   message: string
   ts: string
+  /** 产生这条日志的节点名，整条流的日志混在一起时靠它区分来源 */
+  source?: string
+}
+
+interface StepOutput {
+  nodeId: string
+  nodeName: string
+  value: unknown
 }
 
 const activeRunId = ref<string | null>(null)
 const running = ref(false)
 const consoleLines = ref<ConsoleLine[]>([])
-const runStatus = ref<'idle' | 'running' | 'success' | 'failed' | 'stopped'>('idle')
+const runStatus = ref<'idle' | 'running' | 'paused' | 'success' | 'failed' | 'stopped'>('idle')
+/** 当前测试运行是否处于暂停态（引擎在节点边界挂起） */
+const runPaused = computed(() => runStatus.value === 'paused')
 const resultValue = ref<unknown>(null)
+/** 每个节点执行成功后的独立输出：整条流按步展示，用户能直接看到「每一步跑的是哪个节点的代码」 */
+const stepOutputs = ref<StepOutput[]>([])
 const runError = ref<string | null>(null)
 const runDuration = ref<number | null>(null)
 
 const runEvents = computed(() =>
   run.timeline.filter((event) => event.runId === activeRunId.value)
 )
+
+/**
+ * 末步输出：单节点测试只关心当前节点的结果，上游只是为它喂数据，
+ * 中间输出不上屏（日志里仍带 [节点名] 来源标注可回溯）。
+ */
+const lastStepOutput = computed(() => stepOutputs.value[stepOutputs.value.length - 1] ?? null)
 
 const nodeStatuses = computed(() => {
   const map: Record<string, NodeStatus> = {}
@@ -247,35 +335,56 @@ const nodeStatuses = computed(() => {
   return map
 })
 
+// 已消费的事件数。watcher 回调是批处理执行的：整条流跑得快时一批事件同时到达，
+// 回调只触发一次 —— 只取「最后一条」会丢掉中间节点的日志与输出，看起来就像只跑了单个节点。
+let consumedEventCount = 0
+
 watch(
   () => runEvents.value.length,
   () => {
     const events = runEvents.value
-    const last = events[events.length - 1]
-    if (!last) return
-    if (last.type === 'log' && last.message) {
-      consoleLines.value.push({
-        level: 'log',
-        message: last.message,
-        ts: last.ts
-      })
+    // timeline 全局只保留末尾 299 条，截断后下标错位；直接从 0 重放会重复，
+    // 用「长度回退」检测这种情况（新 run 或截断）
+    if (events.length < consumedEventCount) consumedEventCount = 0
+    for (let i = consumedEventCount; i < events.length; i++) {
+      const last = events[i]
+      if (last.type === 'log' && last.message) {
+        consoleLines.value.push({
+          level: 'log',
+          message: last.message,
+          ts: last.ts,
+          source: last.nodeName ?? undefined
+        })
+      }
+      if (last.type === 'node:success' && last.payload) {
+        const payload = last.payload as Record<string, unknown>
+        const value = payload.result ?? payload
+        resultValue.value = value
+        stepOutputs.value.push({
+          nodeId: last.nodeKey ?? '',
+          nodeName: last.nodeName ?? last.nodeKey ?? '节点',
+          value
+        })
+      }
+      if (last.type === 'node:failed' && last.message) {
+        consoleLines.value.push({
+          level: 'error',
+          message: last.message,
+          ts: last.ts,
+          source: last.nodeName ?? undefined
+        })
+      }
+      if (last.type === 'run:end') {
+        running.value = false
+        runDuration.value = last.durationMs ?? null
+        runStatus.value =
+          last.status === 'success' || last.status === 'failed' || last.status === 'stopped'
+            ? last.status
+            : 'stopped'
+        if (last.message) runError.value = last.message
+      }
     }
-    if (last.type === 'node:success' && last.payload) {
-      const payload = last.payload as Record<string, unknown>
-      resultValue.value = payload.result ?? payload
-    }
-    if (last.type === 'node:failed' && last.message) {
-      consoleLines.value.push({ level: 'error', message: last.message, ts: last.ts })
-    }
-    if (last.type === 'run:end') {
-      running.value = false
-      runDuration.value = last.durationMs ?? null
-      runStatus.value =
-        last.status === 'success' || last.status === 'failed' || last.status === 'stopped'
-          ? last.status
-          : 'stopped'
-      if (last.message) runError.value = last.message
-    }
+    consumedEventCount = events.length
   }
 )
 
@@ -334,26 +443,52 @@ async function testRun(): Promise<void> {
 
   consoleLines.value = []
   resultValue.value = null
+  stepOutputs.value = []
   runError.value = null
   runDuration.value = null
   runStatus.value = 'running'
   running.value = true
+  consumedEventCount = 0
 
   try {
     const runId = await run.start({
       workflowId: props.workflow.id,
       isTest: true,
       trigger: 'manual',
+      // 单节点测试：只执行到当前编辑的节点（上游自动喂入），后续节点不参与
+      stopAtNodeKey: activeNodeId.value ?? undefined,
       ...(upstream.hasInput
         ? { input: upstream.input, inputFallback: upstream.inputFallback }
         : { input: parsedInput })
     })
+    consumedEventCount = 0
     activeRunId.value = runId
     panelTab.value = 'output'
   } catch (error) {
     running.value = false
     runStatus.value = 'failed'
     runError.value = error instanceof Error ? error.message : String(error)
+  }
+}
+
+/** 暂停 / 恢复当前测试运行：引擎在当前节点执行完毕后的边界挂起，恢复后从下一节点继续 */
+async function pauseRun(): Promise<void> {
+  if (!activeRunId.value || runStatus.value !== 'running') return
+  try {
+    await run.pause(activeRunId.value)
+    runStatus.value = 'paused'
+  } catch (error) {
+    ui.toast('暂停失败', 'danger', error instanceof Error ? error.message : String(error))
+  }
+}
+
+async function resumeRun(): Promise<void> {
+  if (!activeRunId.value || runStatus.value !== 'paused') return
+  try {
+    await run.resume(activeRunId.value)
+    runStatus.value = 'running'
+  } catch (error) {
+    ui.toast('恢复失败', 'danger', error instanceof Error ? error.message : String(error))
   }
 }
 
@@ -377,11 +512,12 @@ async function openSource(): Promise<void> {
   sourceOpen.value = true
 }
 
-type RunUiStatus = 'idle' | 'running' | 'success' | 'failed' | 'stopped'
+type RunUiStatus = 'idle' | 'running' | 'paused' | 'success' | 'failed' | 'stopped'
 
 const RUN_LABEL: Record<RunUiStatus, string> = {
   idle: '尚未运行',
   running: '运行中',
+  paused: '已暂停',
   success: '成功',
   failed: '失败',
   stopped: '已中止'
@@ -390,6 +526,7 @@ const RUN_LABEL: Record<RunUiStatus, string> = {
 const RUN_TONE: Record<RunUiStatus, 'success' | 'danger' | 'running' | 'muted'> = {
   idle: 'muted',
   running: 'running',
+  paused: 'muted',
   success: 'success',
   failed: 'danger',
   stopped: 'muted'
@@ -464,7 +601,16 @@ const breadcrumb = computed<Crumb[]>(() => {
         <UiButton variant="secondary" size="sm" icon="box" :loading="publishing" @click="publish">
           发布
         </UiButton>
-        <UiButton variant="primary" size="sm" icon="play" :loading="running" @click="testRun">
+        <UiIconButton v-if="running && !runPaused" icon="pause" title="暂停" @click="pauseRun" />
+        <UiIconButton v-if="runPaused" icon="play" title="继续" @click="resumeRun" />
+        <UiButton
+          variant="primary"
+          size="sm"
+          icon="play"
+          :loading="running"
+          title="只运行到当前选中的节点（上游自动喂入），后面的节点不执行"
+          @click="testRun"
+        >
           测试运行
         </UiButton>
       </template>
@@ -491,6 +637,7 @@ const breadcrumb = computed<Crumb[]>(() => {
         </UiButton>
         <UiIconButton icon="database" size="sm" title="添加数据源读取" @click="addDataSourceNode" />
         <UiIconButton icon="plus" size="sm" title="追加加工节点" @click="addNode" />
+        <UiIconButton icon="image" size="sm" title="添加 HTML 转图片" @click="addHtml2pngNode" />
         <span class="flex-1" />
         <UiIconButton
           v-if="graph.nodes.length > 1 && activeNode"
@@ -507,7 +654,8 @@ const breadcrumb = computed<Crumb[]>(() => {
           <div class="flex h-[32px] flex-none items-center gap-[10px] border-b bg-surface px-[12px] [border-bottom-color:var(--border-subtle)]">
             <span class="text-[11px] font-500 text-1">{{ activeNode?.name ?? '未选择节点' }}</span>
             <span v-if="activeNode?.type === 'datasource.read'" class="section-label">从数据源读取数据，输出到 data 端口喂给下游</span>
-            <span v-else class="section-label">input 为上游数据，return 的值传给下一步</span>
+            <span v-else-if="activeNode?.type === 'render.html2png'" class="section-label">把上游 HTML 离屏渲染为 PNG，输出 image / path 两个端口</span>
+            <span v-else class="section-label">input 为上游数据，return 的值传给下一步；await html2png(html) 可在脚本内生成报告图（返回 image / path）</span>
           </div>
           <div
             class="flex-1 min-h-0"
@@ -537,10 +685,39 @@ const breadcrumb = computed<Crumb[]>(() => {
                 />
               </UiField>
             </div>
+            <!-- HTML 转图片节点：渲染配置（HTML 留空 = 自动取上游输出） -->
+            <div v-else-if="activeNode?.type === 'render.html2png'" class="flex h-full flex-col gap-[14px] scroll-area p-[16px]">
+              <UiField label="HTML 内容" hint="留空 = 自动使用上游节点的 HTML 输出">
+                <UiInput v-model="h2pHtml" multiline :rows="6" mono block placeholder="留空自动取上游 HTML" />
+              </UiField>
+              <UiField label="视口宽度 (px)">
+                <UiInput
+                  type="number"
+                  block
+                  :model-value="h2pWidth"
+                  @update:model-value="h2pWidth = Number($event)"
+                />
+              </UiField>
+              <UiField label="缩放倍率" hint="2 = 2 倍高清输出">
+                <UiInput
+                  type="number"
+                  block
+                  :model-value="h2pScale"
+                  @update:model-value="h2pScale = Number($event)"
+                />
+              </UiField>
+              <UiField label="背景色">
+                <UiInput
+                  block
+                  :model-value="h2pBackground"
+                  @update:model-value="h2pBackground = $event"
+                />
+              </UiField>
+            </div>
             <!-- JS 加工节点：Monaco 编辑器 -->
             <!-- 脚本编辑用语义配色：关键字/字符串/数字/类型各占一色，长时间写 JS 靠色相分辨结构 -->
             <MonacoEditor
-              v-else-if="activeNode"
+              v-else-if="activeNode && activeNode.type === 'script.js'"
               ref="codeEditor"
               v-model="code"
               language="javascript"
@@ -551,7 +728,7 @@ const breadcrumb = computed<Crumb[]>(() => {
           </div>
           <!-- 脚本里的 input.x 引用：下方小字显示该变量的类型与实际数据，可复制 -->
           <ExprRefPreview
-            v-if="activeNode?.type !== 'datasource.read'"
+            v-if="activeNode?.type !== 'datasource.read' && activeNode?.type !== 'render.html2png'"
             bare
             :value="code"
             :workflow-id="workflow.id"
@@ -559,7 +736,7 @@ const breadcrumb = computed<Crumb[]>(() => {
             :node-key="nodeCtxKey ?? undefined"
           />
           <div class="flex h-[32px] flex-none items-center gap-[10px] border-t border-hairline bg-surface px-[12px]">
-            <label v-if="activeNode?.type !== 'datasource.read'" class="inline-flex items-center gap-[8px]">
+            <label v-if="activeNode?.type !== 'datasource.read' && activeNode?.type !== 'render.html2png'" class="inline-flex items-center gap-[8px]">
               <span class="section-label">超时 (ms)</span>
               <UiInput
                 size="sm"
@@ -613,7 +790,7 @@ const breadcrumb = computed<Crumb[]>(() => {
             </div>
 
             <!-- 输出 -->
-            <div v-else-if="panelTab === 'output'" class="flex flex-col gap-[10px]">
+            <div v-else-if="panelTab === 'output'" class="flex h-full min-h-0 flex-col gap-[10px]">
               <div class="flex items-center justify-between gap-[8px]">
                 <UiBadge size="sm" :tone="RUN_TONE[runStatus]">
                   <UiStatusDot :status="runStatus" :size="6" />
@@ -627,14 +804,33 @@ const breadcrumb = computed<Crumb[]>(() => {
                 <pre class="m-0 whitespace-pre-wrap break-words font-[var(--font-mono)] text-[11px] leading-[1.6]">{{ runError }}</pre>
               </div>
 
-              <pre v-if="resultValue !== null" class="m-0 whitespace-pre-wrap break-words rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[12px] font-[var(--font-mono)] text-[11.5px] leading-[1.6] text-2">{{ JSON.stringify(resultValue, null, 2) }}</pre>
+              <!-- 逐步输出：每个节点一段，直接看出整条流每步执行的是哪个节点、拿到什么 -->
+              <!-- 当前节点输出：上游只是喂入，中间输出不上屏 -->
+              <div v-if="lastStepOutput" class="flex min-h-0 flex-1 flex-col gap-[8px]">
+                <p class="m-0 flex-none text-[11px] text-3">
+                  本次只运行到当前节点（上游节点会为它喂数据），后面的节点不参与测试。
+                </p>
+                <UiResultPreview :value="lastStepOutput.value" class="flex-none" />
+                <div class="flex min-h-0 flex-1 flex-col gap-[6px] overflow-hidden border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[10px]">
+                  <div class="flex flex-none items-center gap-[6px]">
+                    <span class="truncate text-[11px] font-medium text-1">{{ lastStepOutput.nodeName }}</span>
+                    <UiBadge size="sm" tone="neutral">当前节点</UiBadge>
+                  </div>
+                  <pre class="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words font-[var(--font-mono)] text-[11px] leading-[1.6] text-2">{{ prettyOutput(lastStepOutput.value) }}</pre>
+                </div>
+              </div>
+
+              <template v-else-if="resultValue !== null">
+                <UiResultPreview :value="resultValue" class="flex-none" />
+                <pre class="m-0 whitespace-pre-wrap break-words rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[12px] font-[var(--font-mono)] text-[11.5px] leading-[1.6] text-2">{{ prettyOutput(resultValue) }}</pre>
+              </template>
 
               <UiEmpty
                 v-else-if="runStatus === 'idle'"
                 compact
                 icon="play"
                 title="点击右上角「测试运行」"
-                description="运行结果、控制台输出与错误堆栈都会出现在这个面板。"
+                description="测试只执行到当前选中的节点（上游自动喂入），后面的节点不参与；结果与日志显示在这里。"
               />
             </div>
 
@@ -652,6 +848,7 @@ const breadcrumb = computed<Crumb[]>(() => {
                       : ''"
                 >
                   <span class="flex-none text-3">{{ line.ts.slice(11, 19) }}</span>
+                  <span v-if="line.source" class="flex-none max-w-[40%] truncate font-[var(--font-mono)] text-[10px] text-3">[{{ line.source }}]</span>
                   <span
                     class="min-w-0 break-words"
                     :class="line.level === 'warn'

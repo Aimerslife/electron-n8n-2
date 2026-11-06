@@ -11,10 +11,19 @@ import {
   zProjectUpdate,
   zSchedulePreview
 } from '@shared/schemas'
+import { zProjectExport } from '@shared/project-bundle'
+import { BrowserWindow, dialog } from 'electron'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { handle } from './handle'
 import { projectDao } from '../store/dao/project.dao'
 import { projectService } from '../services/project.service'
 import { schedulerService } from '../services/scheduler.service'
+import {
+  bundleToMarkdown,
+  buildProjectBundle,
+  exportDefaultName,
+  importProjectContent
+} from '../services/project-bundle.service'
 
 export function registerProjectIpc(): void {
   handle(CH.project.list, () => projectDao.all())
@@ -75,6 +84,65 @@ export function registerProjectIpc(): void {
     },
     zIdPayload
   )
+
+  handle(
+    CH.project.duplicate,
+    ({ id }) => {
+      const created = projectService.duplicate(id)
+      // 副本沿用 triggerType（可能带 cron）：sync 一次，未启用调度时不会真的进队列
+      schedulerService.syncProject(created.id)
+      return created
+    },
+    zIdPayload
+  )
+
+  // 导出：组装 bundle → 另存为 JSON（全量保真）或 Markdown（文档 + 内嵌数据块）
+  handle(
+    CH.project.export,
+    async ({ id, format, targetPath: targetPathPayload }) => {
+      const project = projectDao.get(id)
+      if (!project) throw new Error('项目不存在')
+      const bundle = buildProjectBundle(id)
+      let targetPath = targetPathPayload
+      if (!targetPath) {
+        const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null
+        const result = await dialog.showSaveDialog(window, {
+          title: '导出项目',
+          defaultPath: exportDefaultName(project.name, format),
+          filters:
+            format === 'json'
+              ? [{ name: 'FlowPilot 项目', extensions: ['json'] }]
+              : [{ name: 'FlowPilot 文档', extensions: ['md'] }]
+        })
+        if (result.canceled || !result.filePath) return null
+        targetPath = result.filePath
+      }
+      const content =
+        format === 'json' ? JSON.stringify(bundle, null, 2) : bundleToMarkdown(bundle)
+      writeFileSync(targetPath, content, 'utf-8')
+      return { path: targetPath, format }
+    },
+    zProjectExport
+  )
+
+  // 导入：文件对话框（或 sourcePath 直传）→ JSON 走全量重建，纯 Markdown 走骨架生成
+  handle(CH.project.import, async ({ sourcePath }) => {
+    let file = sourcePath
+    if (!file) {
+      const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null
+      const result = await dialog.showOpenDialog(window, {
+        title: '导入项目',
+        filters: [{ name: 'FlowPilot 项目', extensions: ['json', 'md', 'markdown'] }],
+        properties: ['openFile']
+      })
+      if (result.canceled || !result.filePaths[0]) return null
+      file = result.filePaths[0]
+    }
+    const imported = importProjectContent(readFileSync(file, 'utf-8'), file.split(/[\\/]/).pop() ?? file)
+    // 导入的项目可能带 cron 触发配置：同步一次调度计划
+    schedulerService.syncProject(imported.projectId)
+    return imported
+  })
 
   // cron 表达式预览：可视化生成器据此展示「接下来 N 次触发时间」
   handle(

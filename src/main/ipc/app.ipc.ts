@@ -1,6 +1,6 @@
 import { BrowserWindow, app, clipboard, dialog, net, shell } from 'electron'
 import { CH } from '@shared/channels'
-import type { WindowState } from '@shared/api'
+import type { ApiMap, WindowState } from '@shared/api'
 import type { UpdateCheckResult } from '@shared/types'
 import { compareVersions } from '@shared/version'
 import {
@@ -12,7 +12,29 @@ import {
 import { handle } from './handle'
 import { getAppInfo, getWorkspaceStats } from '../services/info.service'
 import { getSettings, resetSettings, updateSettings } from '../services/config.service'
+import { encryptApiKey } from '../services/ai.service'
 import { nowIso } from '../utils/id'
+import type { AppSettings } from '@shared/types'
+
+/**
+ * setting:update / setting:import 共用的补丁归一化：ai 段折叠成完整 AiSettings——
+ * 明文 apiKey 在这里加密成 apiKeyEnc（绝不明文落盘），baseUrl/model 缺省回填现值
+ * （ai 是整段覆盖式存储，缺省回填防丢键）。其余键原样透传。
+ * 导入路径上，外部配置文件里的 apiKeyEnc 密文会被丢弃（换机器 safeStorage 解不开），
+ * 密钥保持本机现有值——这是安全上正确的行为。
+ */
+function normalizeSettingsPatch(patch: ApiMap['setting:update']['req']): Partial<AppSettings> {
+  const current = getSettings().ai
+  const ai = patch.ai
+    ? {
+        baseUrl: patch.ai.baseUrl ?? current.baseUrl,
+        model: patch.ai.model ?? current.model,
+        apiKeyEnc:
+          patch.ai.apiKey !== undefined ? encryptApiKey(patch.ai.apiKey) : current.apiKeyEnc
+      }
+    : current
+  return { ...patch, ai }
+}
 
 function currentWindow(): BrowserWindow | null {
   return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null
@@ -95,7 +117,7 @@ export function registerAppIpc(): void {
   handle(CH.clipboard.readText, async () => Promise.resolve(clipboard.readText()))
 
   handle(CH.setting.get, () => getSettings())
-  handle(CH.setting.update, (patch) => updateSettings(patch), zSettingPatch)
+  handle(CH.setting.update, (patch) => updateSettings(normalizeSettingsPatch(patch)), zSettingPatch)
   handle(CH.setting.reset, () => resetSettings())
   handle(CH.setting.export, async () => {
     const win = currentWindow()
@@ -125,7 +147,7 @@ export function registerAppIpc(): void {
     const { readFile } = await import('node:fs/promises')
     const raw = await readFile(result.filePaths[0], 'utf8')
     const patch = zSettingPatch.parse(JSON.parse(raw))
-    return updateSettings(patch)
+    return updateSettings(normalizeSettingsPatch(patch))
   })
 
   /**

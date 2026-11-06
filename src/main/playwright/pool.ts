@@ -36,6 +36,12 @@ export interface OpenSessionInput {
   defaultTimeoutMs?: number
   /** 显示端 DPR：渲染与截流分辨率都按它放大，否则高 DPI 屏上字会发虚 */
   deviceScaleFactor?: number
+  /** 自动清扫升级通知 / 系统错误提示这类浮层（按工作流配置，运行与预览都生效） */
+  autoDismissPopups?: boolean
+  /** 自定义关闭选择器：在启发式之前优先尝试 */
+  popupCloseSelectors?: string[]
+  /** 是否把关闭记录推给渲染层（编辑器监测面板）；运行期留给节点日志 */
+  reportPopupLog?: boolean
 }
 
 /** runId → 会话集合（按运行归因资源时要能反查它开了哪些浏览器） */
@@ -77,6 +83,9 @@ export const browserPool = {
       headless: input.headless,
       credentialId: input.credentialId ?? null,
       defaultTimeoutMs: input.defaultTimeoutMs,
+      autoDismissPopups: input.autoDismissPopups ?? false,
+      popupCloseSelectors: input.popupCloseSelectors ?? [],
+      reportPopupLog: input.reportPopupLog ?? false,
       // 调用方没传（运行态会话）就按主屏缩放兜底：总比硬编码 1 好
       deviceScaleFactor: input.deviceScaleFactor ?? screen.getPrimaryDisplay().scaleFactor
     }

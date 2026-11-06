@@ -3,9 +3,10 @@
  * 节点配置：按 shared/node-spec 的字段声明自动渲染表单 ——
  * 新增节点类型只需在 node-spec 里加字段，面板无需改动。
  */
-import type { SelectorCandidate } from '@shared/browser'
+import { selectorFallbackChain, type SelectorCandidate } from '@shared/browser'
 import type { WorkflowNode } from '@shared/types'
-import { getNodeSpec, type NodeFieldSpec } from '@shared/node-spec'
+import { getNodeSpec, isCustomNodeType, type CustomNodeDef, type NodeFieldSpec } from '@shared/node-spec'
+import { useCustomNodesStore } from '@/stores/customNodes'
 import ExprRefPreview from '@/components/editor/ExprRefPreview.vue'
 import UiField from '@/ui/UiField.vue'
 import UiInput from '@/ui/UiInput.vue'
@@ -32,18 +33,77 @@ const props = defineProps<{
   exprNodeKey?: string
   /** 所属工作流：无编排上下文时反查归属项目，独立编辑器也能预览 */
   exprWorkflowId?: string
+  /** flow.loop：循环体里的步骤数（body 存在 config 里，字段区渲染不出来，得单独开一块） */
+  loopBodyCount?: number
 }>()
 
 const emit = defineEmits<{
   change: []
   remove: [id: string]
   repick: []
+  /** 修复建议（R2）：失效选择器按相似元素重新生成候选 */
+  fix: []
   /** 单步调试（M4 P1）：只执行到当前节点（含上游） */
   debug: []
+  /** 打开循环体子图编排（仅 flow.loop） */
+  editLoop: []
 }>()
 
 const spec = computed(() => (props.node ? getNodeSpec(props.node.type) : undefined))
 const fields = computed<NodeFieldSpec[]>(() => spec.value?.fields ?? [])
+
+/* ---------------- 自定义节点：脚本体（定义级）就地查看 / 编辑 ---------------- */
+
+const ui = inject<{ toast: (title: string, tone?: string, detail?: string) => void } | null>('ui-store', null)
+const customNodes = useCustomNodesStore()
+
+/** 节点类型对应的自定义节点定义；非 custom.* 类型为 null（面板不渲染脚本体区） */
+const customDef = computed<CustomNodeDef | null>(() => {
+  if (!props.node || !isCustomNodeType(props.node.type)) return null
+  const id = props.node.type.slice('custom.'.length)
+  return customNodes.defs.find((def) => def.id === id) ?? null
+})
+
+/** 编辑缓冲：选中节点时从定义加载，显式保存后才写回定义 */
+const customScript = ref('')
+const customScriptDirty = ref(false)
+const savingCustomScript = ref(false)
+
+watch(customDef, (def) => {
+  customScript.value = def?.script ?? ''
+  customScriptDirty.value = false
+}, { immediate: true })
+
+// 定义列表可能尚未加载（直接刷新进编辑器的场景）：选中 custom 节点时补拉一次
+watch(
+  () => props.node?.type,
+  (type) => {
+    if (type && isCustomNodeType(type) && !customNodes.loaded) {
+      void customNodes.ensureLoaded().catch(() => {})
+    }
+  },
+  { immediate: true }
+)
+
+async function saveCustomScript(): Promise<void> {
+  const def = customDef.value
+  if (!def || !customScriptDirty.value || savingCustomScript.value) return
+  savingCustomScript.value = true
+  try {
+    // 脚本属于节点定义（所有同类节点实例共享），保存即同步注册表与 palette
+    await customNodes.save({ ...def, script: customScript.value })
+    customScriptDirty.value = false
+    ui?.toast(t('editor.config.customScriptSaved'), 'success')
+  } catch (error) {
+    ui?.toast(
+      t('editor.config.customScriptSaveFailed'),
+      'danger',
+      error instanceof Error ? error.message : String(error)
+    )
+  } finally {
+    savingCustomScript.value = false
+  }
+}
 
 /** datasource 字段类型的下拉选项：来自数据源管理页的已存数据源 */
 const dataSourceOptions = ref<Array<{ value: string; label: string }>>([])
@@ -101,7 +161,19 @@ async function browseFile(field: NodeFieldSpec): Promise<void> {
 function applyCandidate(candidate: SelectorCandidate): void {
   if (!props.node) return
   props.node.config.selector = candidate.selector
+  /**
+   * 换主选择器后重算降级链：原来的主选择器降为备选，
+   * 其余候选按分数续接，避免链里残留已失效的老选择器
+   */
+  const rest = props.candidates.filter((item) => item.selector !== candidate.selector)
+  props.node.config.selectorFallbacks = selectorFallbackChain(rest, candidate.selector)
   emit('change')
+}
+
+/** 该候选是否已作为备用项写入节点配置（运行期降级时依次尝试） */
+function isFallback(candidate: SelectorCandidate): boolean {
+  const list = props.node?.config?.selectorFallbacks
+  return Array.isArray(list) && list.includes(candidate.selector)
 }
 
 function toneOf(score: number): 'success' | 'warning' | 'danger' {
@@ -191,6 +263,31 @@ function resetAdvanced(): void {
     </header>
 
     <div class="flex flex-col gap-[14px] px-[10px] pb-[24px] pt-[12px]">
+      <!-- 自定义节点：脚本体属于节点定义（所有同类实例共享、params 之外的计算逻辑都在这），就地展示并允许修改 -->
+      <UiField
+        v-if="customDef"
+        :label="t('editor.config.customScriptLabel')"
+        :hint="t('editor.config.customScriptHint')"
+      >
+        <UiInput
+          :model-value="customScript"
+          multiline
+          mono
+          block
+          :rows="14"
+          @update:model-value="
+            customScript = $event;
+            customScriptDirty = true
+          "
+        />
+        <div class="mt-[8px] flex items-center gap-[8px]">
+          <UiButton size="sm" :disabled="!customScriptDirty || savingCustomScript" @click="saveCustomScript">
+            <span class="text-[9px] mx-[8px]">{{ savingCustomScript ? t('editor.config.customScriptSaving') : t('editor.config.customScriptSave') }}</span>
+          </UiButton>
+          <span class="text-[11px] leading-[1.5] text-3">{{ t('editor.config.customScriptScope') }}</span>
+        </div>
+      </UiField>
+
       <template v-for="field in fields" :key="field.key">
         <!-- 选择器：附候选列表与置信度 -->
         <UiField v-if="field.kind === 'selector'" :label="field.label" :hint="field.hint">
@@ -204,12 +301,25 @@ function resetAdvanced(): void {
             />
             <UiButton
               variant="secondary"
-              size="md"
-              icon="bullseye"
+              size="sm"
               :disabled="!canPick"
               @click="emit('repick')"
             >
-              {{ t('editor.config.pick') }}
+              <div class="flex items-center gap-[2px] mx-[4px]">
+                <UiIcon name="bullseye" />
+                <span class="text-[10px]">{{ t('editor.config.pick') }}</span>
+              </div>
+            </UiButton>
+            <UiButton
+              variant="secondary"
+              size="sm"
+              :disabled="!canPick"
+              @click="emit('fix')"
+            >
+              <div class="flex items-center gap-[2px] mx-[4px]">
+                <UiIcon name="search-plus" />
+                <span class="text-[10px]">{{ t('editor.config.fix') }}</span>
+              </div>
             </UiButton>
           </div>
           <UiMono v-if="asString(field)" :text="asString(field)" copyable class="mt-[5px] block" />
@@ -307,6 +417,21 @@ function resetAdvanced(): void {
         </UiField>
       </template>
 
+      <!-- 循环体：flow.loop 的步骤存在 config.body 里，字段列表只能表达「循环什么」，
+           表达不了「循环里做什么」，必须给一条进子图的通道 -->
+      <section v-if="node.type === 'flow.loop'" class="loop-body">
+        <div class="loop-body-head">
+          <span class="loop-body-title">{{ t('editor.page.loop.bodyTitle') }}</span>
+          <span class="loop-body-count">
+            {{ t('editor.page.loop.stepCount', { count: loopBodyCount ?? 0 }) }}
+          </span>
+        </div>
+        <p class="loop-body-desc">{{ t('editor.page.loop.bodyDesc') }}</p>
+        <UiButton variant="secondary" size="sm" block icon="list" @click="emit('editLoop')">
+          {{ t('editor.page.loop.edit') }}
+        </UiButton>
+      </section>
+
       <!-- 选择器候选 -->
       <section v-if="candidates.length" class="flex flex-col gap-[4px]">
         <h4 class="mb-[6px] text-[11px] font-500 text-3">{{ t('editor.config.candidatesTitle') }}</h4>
@@ -323,6 +448,14 @@ function resetAdvanced(): void {
             <span class="overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-2">{{ candidate.selector }}</span>
             <UiMeter :value="candidate.score * 100" :max="100" :height="2" :tone="toneOf(candidate.score)" />
           </span>
+          <!-- AI 兜底候选的来源徽标：strategy === 'ai' 即模型生成（规则式候选无此徽标） -->
+          <UiBadge v-if="candidate.strategy === 'ai'" size="sm" tone="running" icon="sparkles">
+            {{ t('editor.config.aiSource') }}
+          </UiBadge>
+          <!-- 备用徽标：该候选已进入运行期降级链（主选择器失效时按分数依次尝试） -->
+          <UiBadge v-if="isFallback(candidate)" size="sm" tone="neutral">
+            {{ t('editor.config.fallbackBadge') }}
+          </UiBadge>
           <UiBadge size="sm" :tone="candidate.unique ? 'success' : 'warning'">
             {{ candidate.unique ? t('editor.config.unique') : t('editor.config.notUnique') }}
           </UiBadge>
@@ -389,3 +522,42 @@ function resetAdvanced(): void {
     :description="t('editor.config.noneSelectedDesc')"
   />
 </template>
+
+<style scoped>
+/* 循环体区块：与字段区同宽同节奏，视觉上像「一个多出来的字段」而不是外挂面板 */
+.loop-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-card);
+  background: var(--surface-sunken);
+}
+
+.loop-body-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.loop-body-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.loop-body-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.loop-body-desc {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-tertiary);
+}
+</style>

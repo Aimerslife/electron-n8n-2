@@ -5,7 +5,9 @@ import { httpExecutor } from './http'
 import { workflowRefExecutor } from './workflow'
 import { projectRefExecutor } from './project'
 import { dataSourceReadExecutor } from './datasource'
+import { html2ImageExecutor } from './render'
 import { branchExecutor, loopExecutor } from './flow'
+import { manualConfirmExecutor } from './manual'
 
 let registered = false
 
@@ -20,8 +22,10 @@ export function registerBuiltinExecutors(): void {
   registry.register(workflowRefExecutor)
   registry.register(projectRefExecutor)
   registry.register(dataSourceReadExecutor)
+  registry.register(html2ImageExecutor)
   registry.register(branchExecutor)
   registry.register(loopExecutor)
+  registry.register(manualConfirmExecutor)
   for (const executor of browserExecutors) registry.register(executor)
   registered = true
 }

@@ -7,6 +7,7 @@ import type {
   ProjectStatus,
   TriggerType
 } from '@shared/types'
+import { normalizePopupPolicy } from '@shared/popup'
 import { getDb } from '../db'
 import { newId, nowIso } from '../../utils/id'
 
@@ -21,6 +22,7 @@ interface ProjectRow {
   resource_json: string | null
   retry_json: string | null
   failure_policy: string | null
+  popup_json: string | null
   min_interval_ms: number | null
   status: string
   last_test_run_id: string | null
@@ -76,6 +78,7 @@ function mapProject(row: ProjectRow): Project {
     retryPolicy: safeParse<ProjectRetryPolicy>(row.retry_json, DEFAULT_RETRY),
     failurePolicy:
       row.failure_policy === 'fail-fast' ? 'fail-fast' : DEFAULT_FAILURE_POLICY,
+    popupPolicy: normalizePopupPolicy(safeParse<unknown>(row.popup_json, null)),
     minIntervalMs: row.min_interval_ms ?? 0,
     status: (row.status as ProjectStatus) ?? 'draft',
     lastTestRunId: row.last_test_run_id ?? null,
@@ -145,6 +148,7 @@ export const projectDao = {
     if (patch.resource !== undefined) push('resource_json', JSON.stringify(patch.resource))
     if (patch.retryPolicy !== undefined) push('retry_json', JSON.stringify(patch.retryPolicy))
     if (patch.failurePolicy !== undefined) push('failure_policy', patch.failurePolicy)
+    if (patch.popupPolicy !== undefined) push('popup_json', JSON.stringify(patch.popupPolicy))
     if (patch.minIntervalMs !== undefined) push('min_interval_ms', Math.max(0, Math.round(patch.minIntervalMs)))
     if (patch.status !== undefined) push('status', patch.status)
     if (patch.lastTestRunId !== undefined) push('last_test_run_id', patch.lastTestRunId)

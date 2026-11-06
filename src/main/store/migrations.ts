@@ -226,6 +226,54 @@ export const migrations: Migration[] = [
       // 存量项目 NULL → 读取侧回退 continue-independent，行为不变。
       db.exec(`ALTER TABLE project ADD COLUMN failure_policy TEXT`)
     }
+  },
+  {
+    version: 12,
+    name: 'custom-nodes',
+    up(db) {
+      // P2 自定义节点：用户定义的可复用沙盒节点（脚本 + 参数表单）。
+      // 定义整体存 JSON —— 结构随版本演进，读取侧以 safeParse 兜底。
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS custom_node (
+          id TEXT PRIMARY KEY,
+          def_json TEXT NOT NULL,
+          created_at TEXT, updated_at TEXT
+        );
+      `)
+    }
+  },
+  {
+    version: 13,
+    name: 'project-popup-policy',
+    up(db) {
+      // 项目级弹窗策略：自动关闭浮层（升级通知 / 系统错误提示）与自定义关闭选择器。
+      // 存量项目 NULL → 读取侧回退「自动关闭 + 无自定义选择器」，与升级前行为一致。
+      // v14 起配置入口下放到工作流，此列保留为编排运行的兜底默认。
+      db.exec(`ALTER TABLE project ADD COLUMN popup_json TEXT`)
+    }
+  },
+  {
+    version: 14,
+    name: 'workflow-popup-policy',
+    up(db) {
+      // 弹窗策略归属挪到工作流：配置入口在页面工作流编辑器，单条工作流测试运行也生效。
+      // 存量工作流 NULL → 读取侧回退「自动关闭 + 无自定义选择器」，行为不变。
+      db.exec(`ALTER TABLE workflow ADD COLUMN popup_json TEXT`)
+    }
+  },
+  {
+    version: 15,
+    name: 'credential-auto-login',
+    up(db) {
+      /**
+       * 登录态快照会过期（站点 Cookie 有效期 / 被服务端踢下线），
+       * 过期后只有账号密码能救回来。登录页地址与开关跟凭证走：
+       * 同一个站点下的多个工作流共用一份登录配置。
+       */
+      db.exec(`ALTER TABLE credential ADD COLUMN login_url TEXT`)
+      // 0 = 关闭（默认）：自动填表登录要显式开启，避免误触站点风控
+      db.exec(`ALTER TABLE credential ADD COLUMN auto_login INTEGER NOT NULL DEFAULT 0`)
+    }
   }
 ]
 

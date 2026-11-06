@@ -5,7 +5,14 @@
  * 失败详情按验收要求做到「可查」：错误信息 + 堆栈 + **进入该节点时的上下文快照**，
  * 三者都在同一屏内，不用来回跳界面。
  */
-import type { NodeStatus, Project, ProjectFailurePolicy, ProjectIssue, SchedulePreview } from '@shared/types'
+import type {
+  NodeStatus,
+  Project,
+  ProjectControlConfig,
+  ProjectFailurePolicy,
+  ProjectIssue,
+  SchedulePreview
+} from '@shared/types'
 import { useI18n } from 'vue-i18n'
 import { useProjectStore } from '@/stores/project'
 import type { StepRunState } from '@/lib/project-run'
@@ -34,7 +41,11 @@ const props = defineProps<{
   runId: string | null
 }>()
 
-const emit = defineEmits<{ select: [nodeKey: string] }>()
+const emit = defineEmits<{
+  select: [nodeKey: string]
+  /** 进入循环节点的内部子画布（视图层打开循环体编辑覆盖层） */
+  openBody: [nodeKey: string]
+}>()
 
 const store = useProjectStore()
 const router = useRouter()
@@ -288,10 +299,65 @@ const scheduleHint = computed(() => {
   return ''
 })
 
+/* ---------------- 控制节点（循环 / 条件）配置 ---------------- */
+
+const isControl = computed(() => state.value?.kind === 'control')
+const controlConfig = computed(() => state.value?.control ?? null)
+
+/** 表单草稿：输入时防抖落盘（与项目级配置同一节奏），切换节点时重置 */
+const controlNameDraft = ref('')
+const itemsDraft = ref('')
+const expressionDraft = ref('')
+const maxIterDraft = ref('')
+
+watch(
+  () => [props.selectedKey, state.value?.control?.items, state.value?.control?.expression],
+  () => {
+    controlNameDraft.value = state.value?.name ?? ''
+    itemsDraft.value = controlConfig.value?.items ?? 'input'
+    expressionDraft.value = controlConfig.value?.expression ?? ''
+    maxIterDraft.value = String(controlConfig.value?.maxIterations ?? 100)
+  },
+  { immediate: true }
+)
+
+let controlTimer: number | undefined
+function queueControlSave(): void {
+  window.clearTimeout(controlTimer)
+  controlTimer = window.setTimeout(saveControl, 400)
+}
+
+function saveControl(): void {
+  if (!props.selectedKey || !controlConfig.value) return
+  const patch: Partial<ProjectControlConfig> = { name: controlNameDraft.value.trim() }
+  if (controlConfig.value.type === 'for') {
+    patch.items = itemsDraft.value.trim() || 'input'
+    const max = Number(maxIterDraft.value)
+    if (Number.isFinite(max) && max > 0) patch.maxIterations = clamp(max, 1, 10_000)
+  } else {
+    patch.expression = expressionDraft.value.trim()
+  }
+  store.updateControl(props.selectedKey, patch)
+}
+
+function openBodyEditor(): void {
+  if (!props.selectedKey) return
+  // 只有循环节点有循环体可编辑；条件节点的配置就在下方表单，不需要子画布
+  if (controlConfig.value?.type !== 'for') return
+  emit('openBody', props.selectedKey)
+}
+
+const bodyCount = computed(() => controlConfig.value?.body?.nodes.length ?? 0)
+
 /* ---------------- 节点操作 ---------------- */
 
 function openWorkflow(): void {
   if (!state.value) return
+  // 循环节点：进入循环体编辑覆盖层
+  if (state.value.kind === 'control') {
+    openBodyEditor()
+    return
+  }
   // 子项目：直接进入被嵌套项目的编排画布
   if (state.value.kind === 'project') {
     if (state.value.projectId) void router.push(`/project/${state.value.projectId}`)
@@ -351,8 +417,9 @@ const OUTPUT_EMPTY_CLASS =
             </UiBadge>
           </div>
           <div class="mt-[10px] flex items-center gap-[6px]">
-            <UiButton variant="secondary" size="sm" icon="pen-line" @click="openWorkflow">
-              {{ state.kind === 'project' ? t('project.inspector.openProject') : t('project.inspector.editWorkflow') }}
+            <!-- 条件节点不显示此按钮：条件配置表单就在下方，点了反而会打开空的循环体编辑器 -->
+            <UiButton v-if="!(isControl && controlConfig?.type === 'if')" variant="secondary" size="sm" icon="pen-line" @click="openWorkflow">
+              {{ isControl ? '编辑循环体' : state.kind === 'project' ? t('project.inspector.openProject') : t('project.inspector.editWorkflow') }}
             </UiButton>
             <UiIconButton
               icon="trash"
@@ -366,6 +433,45 @@ const OUTPUT_EMPTY_CLASS =
             :class="[MUTED_CLASS, 'font-[var(--font-mono)]']"
           >
             {{ t('project.inspector.runDuration', { duration: formatDuration(step.durationMs) }) }}
+          </p>
+        </section>
+
+        <!-- 控制节点配置：循环（迭代表达式） / 条件（分支表达式） -->
+        <section v-if="isControl && controlConfig" :class="BLOCK_CLASS">
+          <h4 :class="BLOCK_TITLE_CLASS">{{ controlConfig.type === 'if' ? '条件配置' : '循环配置' }}</h4>
+          <UiField :label="controlConfig.type === 'if' ? '条件表达式' : '迭代数组表达式'" hint="脚本沙盒求值：input 代表上游节点的完整输出">
+            <UiInput
+              :model-value="controlConfig.type === 'if' ? expressionDraft : itemsDraft"
+              mono fill
+              :placeholder="controlConfig.type === 'if' ? 'input.done.count > 0' : 'input.result.rows'"
+              @update:model-value="(value: string) => { if (controlConfig?.type === 'if') expressionDraft = value; else itemsDraft = value; queueControlSave() }"
+            />
+          </UiField>
+          <UiField label="显示名" hint="节点卡与运行记录里显示的名称">
+            <UiInput v-model="controlNameDraft" fill placeholder="默认按类型命名" @update:model-value="queueControlSave" />
+          </UiField>
+          <template v-if="controlConfig.type === 'for'">
+            <UiField label="最多迭代次数" hint="超过次数直接结束循环，防止大数据集拖垮运行">
+              <UiInput v-model="maxIterDraft" mono fill @update:model-value="queueControlSave" />
+            </UiField>
+            <label class="mt-[8px] flex cursor-pointer items-start gap-[8px] text-[11px] leading-[1.5] text-2">
+              <input
+                type="checkbox"
+                class="mt-[2px] size-[13px] accent-[var(--accent)]"
+                :checked="!!controlConfig.continueOnError"
+                @change="store.updateControl(props.selectedKey ?? '', { continueOnError: ($event.target as HTMLInputElement).checked }); queueControlSave()"
+              />
+              <span>某一项失败时继续跑剩余项<br /><span class="text-3">关闭后：任何一项失败立即中断整个循环</span></span>
+            </label>
+            <div class="mt-[10px] flex items-center rounded-[var(--r-card)] border border-hairline px-[10px] py-[8px]">
+              <div class="min-w-0">
+                <p class="m-0 text-[11px] font-600 text-1">循环体</p>
+                <p class="m-0 mt-[2px] text-[11px] text-3">{{ bodyCount }} 个内部步骤，每一项数据都会按链路执行一遍</p>
+              </div>
+            </div>
+          </template>
+          <p v-else class="m-0 mt-[10px] text-[11px] leading-[1.6] text-3">
+            条件为真走「满足」出口、为假走「不满足」出口；未接线的出口会被直接跳过。
           </p>
         </section>
 
@@ -405,13 +511,16 @@ const OUTPUT_EMPTY_CLASS =
 
         <section :class="BLOCK_CLASS">
           <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.reference') }}</h4>
-          <dl class="m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-[10px] gap-y-[6px] text-[11px] [&_dd]:m-0 [&_dd]:break-all [&_dd]:text-2 [&_dt]:text-3">
+          <dl class="m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-[10px] gap-y-[6px] text-[11px] [&_dd]:m-0 [&_dd]:text-2 [&_dt]:whitespace-nowrap [&_dt]:text-3">
             <dt>{{ state.kind === 'project' ? t('project.inspector.refProject') : t('project.inspector.refWorkflow') }}</dt>
-            <dd class="font-[var(--font-mono)]">
+            <dd
+              class="truncate font-[var(--font-mono)]"
+              :title="String(state.kind === 'project' ? state.projectId : state.workflowId)"
+            >
               {{ state.kind === 'project' ? state.projectId : state.workflowId }}
             </dd>
             <dt>{{ t('project.inspector.refNodeKey') }}</dt>
-            <dd class="font-[var(--font-mono)]">{{ state.nodeKey }}</dd>
+            <dd class="truncate font-[var(--font-mono)]" :title="state.nodeKey">{{ state.nodeKey }}</dd>
             <template v-if="state.kind === 'workflow'">
               <dt>{{ t('project.inspector.refVersion') }}</dt>
               <dd>
@@ -553,11 +662,11 @@ const OUTPUT_EMPTY_CLASS =
             <div class="my-[10px] flex flex-col gap-[6px]">
               <template v-if="preview?.valid">
                 <div class="grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-[8px] text-[11px]">
-                  <span class="text-3">{{ t('project.inspector.triggerDescLabel') }}</span>
+                  <span class="whitespace-nowrap text-3">{{ t('project.inspector.triggerDescLabel') }}</span>
                   <span class="break-words text-2">{{ cronText }}</span>
                 </div>
                 <div class="grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-[8px] text-[11px]">
-                  <span class="text-3">{{ t('project.inspector.upcomingLabel') }}</span>
+                  <span class="whitespace-nowrap text-3">{{ t('project.inspector.upcomingLabel') }}</span>
                   <span class="break-words font-[var(--font-mono)] text-2">
                     {{ preview.times.map((time) => formatTime(time).slice(5, 16)).join(' · ') }}
                   </span>
@@ -584,7 +693,7 @@ const OUTPUT_EMPTY_CLASS =
             </UiField>
 
             <div class="grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-[8px] text-[11px]">
-              <span class="text-3">{{ t('project.inspector.nextRunLabel') }}</span>
+              <span class="whitespace-nowrap text-3">{{ t('project.inspector.nextRunLabel') }}</span>
               <span class="break-words font-[var(--font-mono)] text-2">
                 <template v-if="nextRun">
                   {{ formatTime(nextRun) }}（{{ formatRelative(nextRun) }}）
@@ -593,7 +702,7 @@ const OUTPUT_EMPTY_CLASS =
               </span>
             </div>
             <div v-if="lastRun" class="grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-[8px] text-[11px]">
-              <span class="text-3">{{ t('project.inspector.lastRunLabel') }}</span>
+              <span class="whitespace-nowrap text-3">{{ t('project.inspector.lastRunLabel') }}</span>
               <span class="break-words font-[var(--font-mono)] text-2">
                 {{ formatTime(lastRun) }}（{{ formatRelative(lastRun) }}）
               </span>

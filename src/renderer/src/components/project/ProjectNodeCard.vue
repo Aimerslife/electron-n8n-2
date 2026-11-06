@@ -32,6 +32,8 @@ export interface ProjectNodeData {
   error?: string | null
   /** 是否被选中（画布侧维护，不用 Vue Flow 自带的选择态） */
   active?: boolean
+  /** 循环体子画布中的卡片：显示「编辑」图标进入工作流（主画布点卡片是选中，不显示此按钮） */
+  inBody?: boolean
 }
 
 const props = defineProps<NodeProps<ProjectNodeData>>()
@@ -73,6 +75,20 @@ const FAILED_SHADOW =
 const EDGE_SHADOW =
   '[box-shadow:var(--shadow-1),inset_3px_0_0_var(--edge),-6px_0_14px_-3px_color-mix(in_srgb,var(--edge)_50%,transparent)]'
 
+/**
+ * 选中荧光：贴边一圈蓝环 + 两层向外晕开的光（与选中连线同色系 --state-running）。
+ * 内联 box-shadow 会整体顶掉 EDGE_SHADOW / FAILED_SHADOW，左缘状态色内阴影
+ * （inset 3px）必须在这里补回，选中时左缘状态条不能消失。
+ */
+const SELECT_GLOW =
+  '0 0 0 1px var(--state-running), inset 3px 0 0 var(--edge), 0 0 7px color-mix(in srgb, var(--state-running) 55%, transparent), 0 0 18px color-mix(in srgb, var(--state-running) 30%, transparent)'
+
+const cardStyle = computed(() => {
+  const style: Record<string, string> = { '--edge': EDGE[props.data.status] }
+  if (props.data.active) style.boxShadow = SELECT_GLOW
+  return style
+})
+
 const SNAP_TONE_CLASS: Record<'ok' | 'warn' | 'danger', string> = {
   ok: 'bg-subtle text-2',
   warn: 'bg-[var(--state-warning-tint)] text-[var(--state-warning-text)]',
@@ -102,6 +118,11 @@ const outTitle = computed(() => {
 })
 
 const typeMeta = computed(() => {
+  if (state.value.kind === 'control') {
+    return state.value.control?.type === 'if'
+      ? { label: '条件', icon: 'share-alt' as IconName }
+      : { label: '循环', icon: 'sync' as IconName }
+  }
   if (state.value.kind === 'project') {
     return { label: '子项目', icon: 'sitemap' as IconName }
   }
@@ -110,7 +131,18 @@ const typeMeta = computed(() => {
     : { label: '缺失', icon: 'exclamation-triangle' as IconName }
 })
 
+/** 循环节点：循环体内部步骤数（画布卡上直接可见「装了几个步骤」） */
+const bodyCount = computed(() => state.value.control?.body?.nodes.length ?? 0)
+
 const summary = computed(() => {
+  if (state.value.kind === 'control') {
+    const control = state.value.control
+    if (control?.type === 'if') {
+      return control.expression?.trim() ? control.expression : '未配置条件表达式'
+    }
+    const items = control?.items?.trim() || 'input'
+    return `迭代 ${items} · ${bodyCount.value} 个内部步骤`
+  }
   if (state.value.kind === 'project') {
     return state.value.projectId ? '整体编排 · 嵌套执行' : '子项目引用已丢失'
   }
@@ -122,6 +154,17 @@ const summary = computed(() => {
   if (typeof url === 'string' && url) return url
   return `${workflow.draft.nodes.length} 个步骤`
 })
+
+/** 「编辑循环体」回调由画布视图注入：循环节点双击 / 按钮进入内部子画布 */
+const openBody = inject<((nodeKey: string) => void) | null>('project:open-body', null)
+const canOpenBody = computed(() => state.value.kind === 'control' && state.value.control?.type === 'for' && !!openBody)
+
+/** 「编辑工作流」回调由画布 / 循环体编辑器注入：卡片上的编辑图标进入该工作流编辑页 */
+const editNode = inject<((nodeKey: string) => void) | null>('project:edit-node', null)
+const canEditNode = computed(() => state.value.kind === 'workflow' && !!editNode)
+
+/** 条件节点双出口：true 在上、false 在下，连线时记录 sourceHandle 作为引擎路由 */
+const isIf = computed(() => state.value.kind === 'control' && state.value.control?.type === 'if')
 
 /** 快照状态：已锁定版本 / 跟随草稿 / 快照失效（子项目没有快照概念） */
 const snapshot = computed(() => {
@@ -149,10 +192,9 @@ const snapshot = computed(() => {
       failed ? FAILED_SHADOW : data.status === 'skipped' ? 'shadow-[var(--shadow-1)]' : EDGE_SHADOW,
       data.status === 'running' && '[animation:fp-edge-glow_1.6s_ease-in-out_infinite]',
       state.kind === 'workflow' && !state.workflow && '!border-[var(--state-warning)]',
-      state.kind === 'project' && !state.projectId && '!border-[var(--state-warning)]',
-      data.active && 'outline-2 outline-[var(--ring-contrast)] [outline-offset:-2px]'
+      state.kind === 'project' && !state.projectId && '!border-[var(--state-warning)]'
     ]"
-    :style="{ '--edge': EDGE[data.status] }"
+    :style="cardStyle"
   >
     <!-- 输入锚点：单点贴左缘，荧光呼吸提示「数据从这里进来」 -->
     <Handle
@@ -178,6 +220,26 @@ const snapshot = computed(() => {
         :disabled="data.status === 'running' || !runProject"
         title="执行到此节点为止（含全部上游），下游不执行"
         @click.stop="runProject?.(state.nodeKey)"
+      />
+      <!-- 循环节点：进入循环体编辑 -->
+      <UiIconButton
+        v-if="canOpenBody"
+        icon="pencil"
+        size="sm"
+        variant="ghost"
+        class="opacity-0 transition-opacity duration-[var(--t-fast)] focus-visible:opacity-100 group-hover:opacity-100"
+        title="编辑循环体：把要逐项执行的步骤放进去"
+        @click.stop="openBody?.(state.nodeKey)"
+      />
+      <!-- 循环体内工作流卡：编辑入口只挂在图标上，点卡片不再进入编辑 -->
+      <UiIconButton
+        v-if="canEditNode"
+        icon="pencil"
+        size="sm"
+        variant="ghost"
+        class="opacity-0 transition-opacity duration-[var(--t-fast)] focus-visible:opacity-100 group-hover:opacity-100"
+        title="编辑此工作流"
+        @click.stop="editNode?.(state.nodeKey)"
       />
     </header>
 
@@ -211,9 +273,27 @@ const snapshot = computed(() => {
       >{{ data.error || '执行失败，点击查看错误堆栈与上下文快照' }}</span>
     </div>
 
-    <!-- 输出锚点：单点（第一个输出端口），悬浮可看端口概况 -->
+    <!-- 输出锚点：条件节点双出口（满足在上 / 不满足在下，颜色区分）；其余单点 -->
+    <template v-if="isIf">
+      <Handle
+        id="true"
+        type="source"
+        :position="Position.Right"
+        class="!right-[-5px] !top-[38%] !h-[9px] !w-[9px] !border-[var(--surface-panel)] !rounded-full !bg-[var(--state-success)] hover:![box-shadow:0_0_8px_2px_color-mix(in_srgb,var(--state-success)_50%,transparent)]"
+        title="满足：条件为真时走这条"
+      />
+      <Handle
+        id="false"
+        type="source"
+        :position="Position.Right"
+        class="!right-[-5px] !top-[68%] !h-[9px] !w-[9px] !border-[var(--surface-panel)] !rounded-full !bg-[var(--text-tertiary)] hover:!bg-[var(--surface-inverse)]"
+        title="不满足：条件为假时走这条"
+      />
+      <span class="pointer-events-none absolute top-[38%] -translate-y-1/2 font-[var(--font-mono)] text-[8.5px] text-[var(--state-success)]" style="right: 7px">是</span>
+      <span class="pointer-events-none absolute top-[68%] -translate-y-1/2 font-[var(--font-mono)] text-[8.5px] text-3" style="right: 7px">否</span>
+    </template>
     <Handle
-      v-if="outPort"
+      v-else-if="outPort"
       :id="outPort.key"
       type="source"
       :position="Position.Right"

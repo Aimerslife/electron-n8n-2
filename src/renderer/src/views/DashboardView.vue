@@ -58,12 +58,19 @@ const publishedIds = computed(
   () => new Set(projects.value.filter((p) => p.status === 'published').map((p) => p.id))
 )
 
+/**
+ * 运行面板只显示项目实例：单工作流的运行（编辑器里点的测试运行）不在这里占卡，
+ * 它的状态走 Lab 运行矩阵与日志页。墙、常驻卡、状态灯统一按 projectId 过滤。
+ */
+const projectInstances = computed(() => run.instances.filter((instance) => instance.projectId))
+const projectFinished = computed(() => run.finished.filter((instance) => instance.projectId))
+
 /** 真正在推进的实例：running / queued */
 const runningNow = computed(() =>
-  run.instances.filter((instance) => instance.status === 'running' || instance.status === 'queued')
+  projectInstances.value.filter((instance) => instance.status === 'running' || instance.status === 'queued')
 )
 
-const pausedInstances = computed(() => run.instances.filter((instance) => instance.status === 'paused'))
+const pausedInstances = computed(() => projectInstances.value.filter((instance) => instance.status === 'paused'))
 
 /**
  * 运行实例墙 = 正在跑 + 成功后常驻的卡片 + 草稿项目被暂停的实例。
@@ -75,12 +82,12 @@ const activeInstances = computed(() => {
   const live = runningNow.value
   const liveProjects = new Set(live.map((instance) => instance.projectId).filter(Boolean))
   const pausedProjects = new Set(pausedInstances.value.map((instance) => instance.projectId).filter(Boolean))
-  const cards = run.finished.filter(
+  const cards = projectFinished.value.filter(
     (instance) =>
       !(instance.projectId && (liveProjects.has(instance.projectId) || pausedProjects.has(instance.projectId)))
   )
   const orphanPaused = pausedInstances.value.filter(
-    (instance) => !instance.projectId || !publishedIds.value.has(instance.projectId)
+    (instance) => instance.projectId && !publishedIds.value.has(instance.projectId)
   )
   return [...live, ...orphanPaused, ...cards]
 })
@@ -219,10 +226,10 @@ const health = computed<{
   dot: 'idle' | 'success' | 'paused' | 'failed'
 }>(() => {
   // 既没有实例、没有常驻卡片、也没有正在启动的运行 → 未运行
-  if (!run.instances.length && !run.finished.length && !run.pendingCount) {
+  if (!projectInstances.value.length && !projectFinished.value.length && !run.pendingCount) {
     return { state: 'idle', tone: 'neutral', dot: 'idle' }
   }
-  const abnormal = run.instances.some(
+  const abnormal = projectInstances.value.some(
     (item) => item.status === 'failed' || item.overQuota || item.memoryWarned
   )
   if (abnormal) return { state: 'error', tone: 'danger', dot: 'failed' }
@@ -258,6 +265,19 @@ async function pause(runId: string): Promise<void> {
 
 async function resume(runId: string): Promise<void> {
   await run.resume(runId)
+}
+
+/** 人工介入响应（manual.confirm 挂起点的确认 / 拒绝） */
+async function respond(
+  runId: string,
+  payload: { nodeKey: string; action: 'confirm' | 'reject'; note?: string }
+): Promise<void> {
+  try {
+    await run.respond(runId, payload)
+    ui.toast(payload.action === 'confirm' ? t('dashboard.manualConfirmed') : t('dashboard.manualRejected'), 'success')
+  } catch (error) {
+    ui.toast(t('dashboard.manualRespondFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  }
 }
 
 const STATUS_TONE: Record<string, 'running' | 'success' | 'warning' | 'danger' | 'neutral'> = {
@@ -315,14 +335,15 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
         <header class="mb-[10px] flex items-center gap-[8px]">
           <h2 class="text-[16px] font-600 text-1">{{ t('dashboard.runningInstances') }}</h2>
           <span class="font-[var(--font-mono)] text-[11px] text-3">{{ activeInstances.length }}</span>
-          <span v-if="run.finished.length" class="text-[11px] text-3">
-            {{ t('dashboard.finishedNote', { count: run.finished.length }) }}
+          <span v-if="projectFinished.length" class="text-[11px] text-3">
+            {{ t('dashboard.finishedNote', { count: projectFinished.length }) }}
           </span>
         </header>
 
         <div v-if="activeInstances.length" class="grid gap-[12px] grid-cols-[repeat(auto-fill,minmax(280px,1fr))]">
           <RunCard v-for="instance in activeInstances" :key="instance.runId" :instance="instance"
             @pause="pause(instance.runId)" @resume="resume(instance.runId)" @stop="stop(instance.runId)"
+            @respond="respond(instance.runId, $event)"
             @logs="router.push({ path: '/logs', query: { runId: instance.runId } })" />
         </div>
 

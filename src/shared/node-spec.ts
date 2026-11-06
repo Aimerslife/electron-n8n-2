@@ -4,7 +4,7 @@
  */
 import type { PortDef, WorkflowType } from './types'
 
-export type NodeGroup = 'script' | 'http' | 'browser' | 'flow' | 'datasource'
+export type NodeGroup = 'script' | 'http' | 'browser' | 'flow' | 'datasource' | 'render' | 'custom' | 'manual'
 
 /**
  * 节点图标名。
@@ -31,6 +31,7 @@ export type NodeIconName =
   | 'database'
   | 'share-alt'
   | 'sync'
+  | 'image'
 
 export type FieldKind =
   | 'text'
@@ -89,6 +90,20 @@ const FRAME_FIELD: NodeFieldSpec = {
   hint: '留空 = 主页面（运行时也会自动识别 iframe 归属）。可直接在页面里拾取 iframe 内元素自动回填；嵌套用 >> 串联，如 #outer >> #inner'
 }
 
+/**
+ * 元素序号（nth）：同一选择器命中多个元素时按 0 基序号取第 N 个。
+ * 典型场景：页面把「订单信息」与「操作区」拆成两个平行块，任何选择器都无法跨容器
+ * 按内容联动 —— 循环体里先用脚本按 $item.orderNo 在左侧行文本里算出行号，这里填
+ * {{input.rowNo}}；两块顺序恰好一致时也可直接用迭代下标 {{input.__index}}。
+ */
+const NTH_FIELD: NodeFieldSpec = {
+  key: 'nth',
+  label: '元素序号（第 N 个）',
+  kind: 'text',
+  placeholder: '{{input.rowNo}}',
+  hint: '可选，留空 = 第一个。0 基序号，支持 {{input.xxx}}：循环体里配合脚本输出的行号，或迭代下标 __index 做左右两块的行号联动'
+}
+
 export const NODE_SPECS: NodeSpec[] = [
   {
     type: 'datasource.read',
@@ -120,12 +135,12 @@ export const NODE_SPECS: NodeSpec[] = [
     label: 'JS 数据加工',
     group: 'script',
     icon: 'code',
-    description: '在沙盒中运行 JavaScript，读取 input 与内置数据源，返回加工后的数据',
+    description: '在沙盒中运行 JavaScript，读取 input 与内置数据源；可 await html2png(html) 内建截图，返回加工后的数据与图片',
     supportedIn: ['script'],
     inputs: ANY_IN,
     outputs: [{ key: 'result', label: '返回值', dataType: 'any' }],
     defaultConfig: {
-      code: '// input 为上一步数据；配置了数据源时 source 即读取结果\n// return 的值会传给下一步\n\nreturn {\n  received: input,\n  rows: source,\n  ok: true\n}',
+      code: '// input 为上一步数据；配置了数据源时 source 即读取结果\n// return 的值会传给下一步\n// 内建 API：const png = await html2png(html, { width: 1280, scale: 2 }) → { image, path, width, height }\n\nreturn {\n  received: input,\n  rows: source,\n  ok: true\n}',
       timeoutMs: 10000,
       memoryMb: 512,
       dataSourceId: '',
@@ -297,9 +312,10 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '选择器',
         kind: 'selector',
         required: true,
-        hint: 'Playwright 选择器引擎语法，由元素拾取自动生成'
+        hint: 'Playwright 选择器引擎语法；支持 {{input.xxx}} 注入上游数据（如 div.row:has-text("{{input.orderNo}}")）。拾取时会附带备用候选，运行期失效自动逐级降级'
       },
       FRAME_FIELD,
+      NTH_FIELD,
       {
         key: 'button',
         label: '按键',
@@ -330,9 +346,10 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '选择器',
         kind: 'selector',
         required: true,
-        hint: 'Playwright 选择器引擎语法，由元素拾取自动生成'
+        hint: 'Playwright 选择器引擎语法；支持 {{input.xxx}} 注入上游数据（如 div.row:has-text("{{input.orderNo}}")）。拾取时会附带备用候选，运行期失效自动逐级降级'
       },
       FRAME_FIELD,
+      NTH_FIELD,
       {
         key: 'value',
         label: '内容',
@@ -354,8 +371,15 @@ export const NODE_SPECS: NodeSpec[] = [
     outputs: [{ key: 'hovered', label: '已悬停', dataType: 'boolean' }],
     defaultConfig: { selector: '', frameSelector: '', timeoutMs: 15000 },
     fields: [
-      { key: 'selector', label: '选择器', kind: 'selector', required: true },
+      {
+        key: 'selector',
+        label: '选择器',
+        kind: 'selector',
+        required: true,
+        hint: '支持 {{input.xxx}} 注入上游数据（按上游数据定位元素）'
+      },
       FRAME_FIELD,
+      NTH_FIELD,
       { key: 'timeoutMs', label: '超时（毫秒）', kind: 'number' }
     ]
   },
@@ -364,7 +388,7 @@ export const NODE_SPECS: NodeSpec[] = [
     label: '等待',
     group: 'browser',
     icon: 'stopwatch',
-    description: '等待元素出现或固定时长',
+    description: '等待元素出现 / 消失，或固定时长',
     supportedIn: ['page'],
     inputs: ANY_IN,
     outputs: [{ key: 'waited', label: '已等待', dataType: 'boolean' }],
@@ -376,11 +400,18 @@ export const NODE_SPECS: NodeSpec[] = [
         kind: 'select',
         options: [
           { value: 'selector', label: '等待元素可见' },
+          { value: 'hidden', label: '等待元素消失' },
           { value: 'timeout', label: '固定时长' }
         ]
       },
-      { key: 'selector', label: '选择器', kind: 'selector' },
+      {
+        key: 'selector',
+        label: '选择器',
+        kind: 'selector',
+        hint: '支持 {{input.xxx}} 注入上游数据（如表格行 div.row:has-text("{{input.orderNo}}")）'
+      },
       FRAME_FIELD,
+      NTH_FIELD,
       { key: 'timeoutMs', label: '时长/超时（毫秒）', kind: 'number' }
     ]
   },
@@ -414,7 +445,7 @@ export const NODE_SPECS: NodeSpec[] = [
         key: 'selector',
         label: '选择器',
         kind: 'selector',
-        hint: '元素类模式使用。判断登录态请选「登录后才出现」的元素（头像 / 退出按钮）'
+        hint: '元素类模式使用。判断登录态请选「登录后才出现」的元素（头像 / 退出按钮）。支持 {{input.xxx}} 注入'
       },
       FRAME_FIELD,
       {
@@ -513,8 +544,15 @@ export const NODE_SPECS: NodeSpec[] = [
       timeoutMs: 15000
     },
     fields: [
-      { key: 'selector', label: '选择器', kind: 'selector', required: true },
+      {
+        key: 'selector',
+        label: '选择器',
+        kind: 'selector',
+        required: true,
+        hint: '支持 {{input.xxx}} 注入上游数据（按上游数据定位元素）'
+      },
       FRAME_FIELD,
+      NTH_FIELD,
       {
         key: 'mode',
         label: '提取内容',
@@ -544,6 +582,7 @@ export const NODE_SPECS: NodeSpec[] = [
     fields: [
       { key: 'selector', label: '选择器（留空为整页）', kind: 'selector' },
       FRAME_FIELD,
+      NTH_FIELD,
       { key: 'fullPage', label: '整页截图', kind: 'boolean' }
     ]
   },
@@ -560,6 +599,7 @@ export const NODE_SPECS: NodeSpec[] = [
     fields: [
       { key: 'selector', label: '触发元素选择器', kind: 'selector', required: true },
       FRAME_FIELD,
+      NTH_FIELD,
       { key: 'timeoutMs', label: '超时（毫秒）', kind: 'number' }
     ]
   },
@@ -568,28 +608,80 @@ export const NODE_SPECS: NodeSpec[] = [
     label: '上传文件',
     group: 'browser',
     icon: 'upload',
-    description: '把本地文件填入页面的 <input type="file">（M7 上传类）',
+    description: '把文件填入页面的 <input type="file">：本地路径或上游给的文件内容（M7 上传类）',
     supportedIn: ['page'],
     inputs: ANY_IN,
-    outputs: [{ key: 'path', label: '文件路径', dataType: 'file' }],
-    defaultConfig: { selector: 'input[type=file]', frameSelector: '', filePath: '', timeoutMs: 30000 },
+    outputs: [
+      { key: 'path', label: '文件路径', dataType: 'file' },
+      { key: 'name', label: '文件名', dataType: 'string' }
+    ],
+    defaultConfig: {
+      selector: 'input[type=file]',
+      frameSelector: '',
+      filePath: '',
+      fileName: '',
+      fileBase64: '',
+      timeoutMs: 30000
+    },
     fields: [
       {
         key: 'selector',
         label: '文件输入框选择器',
         kind: 'selector',
         required: true,
-        hint: '必须是 <input type="file">；隐藏的输入框也能直接 setInputFiles'
+        hint: '必须是 <input type="file">；隐藏的输入框也能直接 setInputFiles。支持 {{input.xxx}} 注入'
       },
       FRAME_FIELD,
+      NTH_FIELD,
       {
         key: 'filePath',
         label: '本地文件',
         kind: 'file',
-        required: true,
-        hint: '绝对路径；多个文件用换行分隔。支持 {{input.xxx}} 注入'
+        hint: '绝对路径；多个文件用换行分隔。支持 {{input.xxx}} 注入。与「文件内容」二选一'
+      },
+      {
+        key: 'fileBase64',
+        label: '文件内容（base64）',
+        kind: 'textarea',
+        hint: '上游直接给文件字节时用这个：支持 {{input.imageBase64}}，可带 data:image/png;base64, 前缀。与「本地文件」二选一'
+      },
+      {
+        key: 'fileName',
+        label: '上传后的文件名',
+        kind: 'text',
+        placeholder: '{{input.orderNo}}.png',
+        hint: '仅内联内容使用。页面上显示的文件名就是它（常被用来断言上传成功），支持 {{input.xxx}}；留空按内容类型生成'
       },
       { key: 'timeoutMs', label: '超时（毫秒）', kind: 'number' }
+    ]
+  },
+  {
+    type: 'manual.confirm',
+    label: '人工介入',
+    group: 'manual',
+    icon: 'comment',
+    description: '挂起流程等待人工处理（验证码 / 风控 / 人工检查），确认或拒绝后继续',
+    supportedIn: ['page', 'http', 'script'],
+    inputs: ANY_IN,
+    outputs: [
+      { key: 'confirm', label: '确认', dataType: 'any' },
+      { key: 'reject', label: '拒绝', dataType: 'any' }
+    ],
+    defaultConfig: {
+      prompt: '请处理页面上的验证码 / 风控弹窗，完成后确认继续',
+      timeoutMinutes: 30,
+      requireNote: false
+    },
+    fields: [
+      {
+        key: 'prompt',
+        label: '提示文案',
+        kind: 'textarea',
+        required: true,
+        hint: '运行时展示给处理人的说明'
+      },
+      { key: 'timeoutMinutes', label: '等待上限（分钟）', kind: 'number', hint: '0 = 不限时；超时按「拒绝」出口继续' },
+      { key: 'requireNote', label: '确认时须填备注', kind: 'boolean' }
     ]
   },
   {
@@ -665,6 +757,36 @@ export const NODE_SPECS: NodeSpec[] = [
     outputs: [{ key: 'result', label: '结果', dataType: 'any' }],
     defaultConfig: { workflowId: '', versionId: null },
     fields: []
+  },
+  {
+    type: 'render.html2png',
+    label: 'HTML 转图片',
+    group: 'render',
+    icon: 'image',
+    description: '把 HTML 离屏渲染为 PNG 图片（配合 JS 数据加工产出的 HTML 使用）',
+    /**
+     * 三种工作流都可用：脚本流（配合 JS 加工节点出报告图）是主场景；
+     * 页面流可截取提取到的 HTML 片段；请求流可把响应 HTML 转成图片。
+     */
+    supportedIn: ['script', 'http', 'page'],
+    inputs: ANY_IN,
+    outputs: [
+      { key: 'image', label: '图片 DataURL', dataType: 'string' },
+      { key: 'path', label: '图片文件', dataType: 'file' }
+    ],
+    defaultConfig: { html: '', width: 1280, scale: 2, background: '#ffffff' },
+    fields: [
+      {
+        key: 'html',
+        label: 'HTML 内容',
+        kind: 'textarea',
+        placeholder: '留空 = 使用上游输入',
+        hint: '留空时自动取上游输入：HTML 字符串、{ html } 或 JS 加工节点的 { res: { html } } 均可；填完整 HTML 文档时背景色字段不生效（以文档自身样式为准）'
+      },
+      { key: 'width', label: '视口宽度（px）', kind: 'number', hint: '100~8000，内容按此宽度排版' },
+      { key: 'scale', label: '缩放倍数', kind: 'number', hint: '1~4，2 = 2 倍高清输出' },
+      { key: 'background', label: '背景色', kind: 'text', placeholder: '#ffffff', hint: 'HTML 为片段时作为页面底色' }
+    ]
   }
 ]
 
@@ -673,7 +795,13 @@ export const NODE_SPEC_MAP: Record<string, NodeSpec> = Object.fromEntries(
 )
 
 export function getNodeSpec(type: string): NodeSpec | undefined {
-  return NODE_SPEC_MAP[type]
+  // 自定义节点优先：用户删除/重建同名内建类型的场景不存在（前缀隔离），但顺序统一放前面更直观
+  return customSpecs.get(type) ?? NODE_SPEC_MAP[type]
+}
+
+/** 全量节点规格（内建 + 已注册的自定义节点），palette 与校验共用 */
+export function allNodeSpecs(): NodeSpec[] {
+  return [...NODE_SPECS, ...customSpecs.values()]
 }
 
 export function createNodeFromSpec(
@@ -706,5 +834,107 @@ export const NODE_GROUP_LABEL: Record<NodeGroup, string> = {
   http: '数据请求',
   browser: '页面操作',
   flow: '流程控制',
-  datasource: '数据源'
+  datasource: '数据源',
+  render: '渲染',
+  custom: '自定义',
+  manual: '人工'
+}
+
+/* ---------------- 自定义节点（P2 开放）：用户在沙盒语义里定义的可复用节点 ---------------- */
+
+/**
+ * 自定义节点的参数字段。
+ *
+ * 运行时语义：字段值平铺存在节点 `config` 里（与内建节点一致），执行器把
+ * config 中除保留字段（timeoutMs / memoryMb）外的全部键打包成沙盒变量
+ * `params` 传给脚本 —— 因此 key 必须避开保留字段，且是合法标识符。
+ */
+export interface CustomNodeFieldDef {
+  key: string
+  label: string
+  kind: 'text' | 'textarea' | 'number' | 'boolean'
+  defaultValue?: string | number | boolean
+  hint?: string
+  required?: boolean
+}
+
+export interface CustomNodeDef {
+  id: string
+  name: string
+  description: string
+  icon: NodeIconName
+  /**
+   * 沙盒脚本，语义与 script.js 一致：可用 `input`（上游数据）、`params`（节点
+   * 配置参数）、`await html2png(...)`；`return` 的值即输出端口 `result`。
+   */
+  script: string
+  timeoutMs: number
+  memoryMb: number
+  supportedIn: WorkflowType[]
+  fields: CustomNodeFieldDef[]
+  createdAt: string
+  updatedAt: string
+}
+
+/** 自定义节点 type 前缀：`custom.<id>`，与内建类型彻底隔离 */
+export const CUSTOM_NODE_PREFIX = 'custom.'
+
+export function customNodeType(id: string): string {
+  return `${CUSTOM_NODE_PREFIX}${id}`
+}
+
+export function isCustomNodeType(type: string): boolean {
+  return type.startsWith(CUSTOM_NODE_PREFIX)
+}
+
+/** 执行器把 config 里这些键当作运行控制，不进 params */
+export const CUSTOM_NODE_RESERVED_KEYS = ['timeoutMs', 'memoryMb'] as const
+
+function defaultFieldValue(field: CustomNodeFieldDef): string | number | boolean {
+  if (field.defaultValue !== undefined) return field.defaultValue
+  if (field.kind === 'number') return 0
+  if (field.kind === 'boolean') return false
+  return ''
+}
+
+/** 用户定义 → 节点规格（palette / 配置面板 / 引擎元数据共用同一份转换） */
+export function defToSpec(def: CustomNodeDef): NodeSpec {
+  return {
+    type: customNodeType(def.id),
+    label: def.name,
+    group: 'custom',
+    icon: def.icon,
+    description: def.description,
+    supportedIn: def.supportedIn,
+    inputs: ANY_IN,
+    outputs: [{ key: 'result', label: '返回值', dataType: 'any' }],
+    defaultConfig: {
+      ...Object.fromEntries(def.fields.map((field) => [field.key, defaultFieldValue(field)])),
+      timeoutMs: def.timeoutMs,
+      memoryMb: def.memoryMb
+    },
+    fields: def.fields.map((field) => ({
+      key: field.key,
+      label: field.label,
+      kind: field.kind,
+      hint: field.hint,
+      required: field.required
+    }))
+  }
+}
+
+/**
+ * 自定义节点规格注册表（模块级单例，渲染进程全局生效）。
+ * 存储层（SQLite）持久化定义；启动时与 CRUD 后由 store 调 register 同步进来，
+ * palette、NodeConfigPanel 的 getNodeSpec 因此无需感知存储。
+ */
+const customSpecs = new Map<string, NodeSpec>()
+
+export function registerCustomNodeSpecs(defs: CustomNodeDef[]): void {
+  customSpecs.clear()
+  for (const def of defs) customSpecs.set(customNodeType(def.id), defToSpec(def))
+}
+
+export function listCustomNodeTypes(): string[] {
+  return [...customSpecs.keys()]
 }

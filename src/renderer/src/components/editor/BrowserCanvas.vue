@@ -383,7 +383,7 @@ const ui = useUiStore()
 
       <InputText
         v-model="urlDraft"
-        class="!h-[var(--h-input-sm)] w-full max-w-[420px] !flex-1 !rounded-[var(--r-field)] !border !border-hairline !bg-[var(--surface-sunken)] !px-[10px] !font-[var(--font-mono)] !text-[var(--fs-control-sm)] !text-1"
+        class="!h-[var(--h-input-sm)] w-full max-w-[420px] !flex-1 !rounded-[var(--r-input)] !border !border-hairline !bg-[var(--surface-sunken)] !px-[10px] !font-[var(--font-mono)] !text-[var(--fs-control-sm)] !text-1"
         spellcheck="false"
         placeholder="https://"
         :disabled="!store.connected"

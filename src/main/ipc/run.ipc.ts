@@ -8,6 +8,7 @@ import {
   zIdPayload,
   zLogExport,
   zLogQuery,
+  zManualRespond,
   zPathPayload,
   zRemoveRuns,
   zRunIdPayload,
@@ -122,6 +123,15 @@ export function registerRunIpc(): void {
       runService.resume(runId)
     },
     zRunIdPayload
+  )
+
+  // 人工介入响应（manual.confirm 挂起后的确认 / 拒绝）
+  handle(
+    CH.run.manualRespond,
+    ({ runId, nodeKey, action, note }) => {
+      runService.respond(runId, nodeKey, action, note)
+    },
+    zManualRespond
   )
 
   handle(CH.run.instances, () => runService.instances())

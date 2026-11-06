@@ -30,13 +30,49 @@ export interface PickedElementInfo {
   treePath?: string
 }
 
+/**
+ * 策略基准分：**语义定位优先于结构路径**。
+ *
+ * testid / role+name / text 都锚在「元素是什么」上，页面改版（插兄弟、加包裹层、
+ * 类名重排）时通常仍能命中；css / xpath 锚在「元素在哪条路径上」，结构一动就失效。
+ * 因此语义策略的基准分整体高于结构策略，非唯一的语义候选降权后也仍可能与
+ * css 候选一较高下，避免推荐项落在脆弱的 nth-of-type 路径上。
+ */
 const BASE_SCORE: Record<SelectorStrategy, number> = {
   testid: 0.95,
-  role: 0.85,
-  id: 0.8,
-  text: 0.6,
-  css: 0.5,
-  xpath: 0.3
+  role: 0.86,
+  id: 0.78,
+  text: 0.7,
+  css: 0.46,
+  xpath: 0.28,
+  /** AI 兜底候选的基准分：真伪靠下面的 verifySelectorCandidate 回测落分，不从形态猜 */
+  ai: 0.55
+}
+
+/**
+ * AI 兜底候选的单点回测（P2）：真实页面上 `count()` 与可见性落分。
+ * 与规则式生成不同——这里表达式来自 LLM，模型说的不算，count 说了才算：
+ * count=0 直接淘汰（null），语法非法（locator 抛错）同样淘汰；可见性作为加分项。
+ */
+export async function verifySelectorCandidate(
+  host: LocatorHost,
+  selector: string
+): Promise<SelectorCandidate | null> {
+  try {
+    const locator = host.locator(selector)
+    const count = await locator.count()
+    if (count === 0) return null
+    const unique = count === 1
+    let visible = false
+    try {
+      visible = await locator.first().isVisible()
+    } catch {
+      // 可见性探测失败不影响候选资格，只影响分数
+    }
+    return { strategy: 'ai', selector, unique, score: unique ? (visible ? 0.9 : 0.6) : 0.3 }
+  } catch {
+    return null
+  }
 }
 
 /** 隐式角色的最小推导表：只覆盖我们实际会遇到的表单与交互元素 */
@@ -204,6 +240,10 @@ export async function generateSelectors(
       const depth = info.segments.length
       score = Math.max(0.12, score - Math.max(0, depth - 2) * 0.05)
     }
+    // 靠兄弟序定位（:nth-of-type）的 CSS：前面插一个兄弟节点就整体偏移，比类名路径更脆
+    if (draft.strategy === 'css' && draft.selector.includes(':nth-of-type(')) {
+      score = Math.max(0.12, score - 0.06)
+    }
 
     candidates.push({
       strategy: draft.strategy,
@@ -242,4 +282,77 @@ export async function generateSelectors(
 
 export function buildCssPath(segments: PickedElementInfo['segments']): string {
   return cssPathFromSegments(segments)
+}
+
+/* ---------------- 选择器修复建议（R2）：失效选择器的相似变体 ---------------- */
+
+interface SelectorSegment {
+  tag: string
+  classes: string[]
+  nth: number | null
+}
+
+/** 逐段解析组合 CSS 选择器（`div.a > span.b:nth-of-type(2)`）；含其他语法时返回 null */
+function parseCssSelector(selector: string): SelectorSegment[] | null {
+  const parts = selector.split('>').map((part) => part.trim())
+  if (!parts.length || parts.some((part) => !part)) return null
+  const segments: SelectorSegment[] = []
+  for (const part of parts) {
+    const match = part.match(/^([a-zA-Z][\w-]*)((?:\.[\w-]+)*)(?::nth-of-type\((\d+)\))?$/)
+    if (!match) return null
+    segments.push({
+      tag: match[1].toLowerCase(),
+      classes: match[2] ? match[2].split('.').filter(Boolean) : [],
+      nth: match[3] ? Number(match[3]) : null
+    })
+  }
+  return segments
+}
+
+function renderSegment(segment: SelectorSegment, classCount: number, keepNth: boolean): string {
+  const classes = segment.classes
+    .slice(0, classCount)
+    .map((c) => `.${cssEscape(c)}`)
+    .join('')
+  const nth = keepNth && segment.nth ? `:nth-of-type(${segment.nth})` : ''
+  return `${segment.tag}${classes}${nth}`
+}
+
+/**
+ * 失效选择器的「相似元素」变体，按特异性从高到低排列（R2 修复建议）。
+ *
+ * 网站改版的常见形态：插入兄弟节点（nth 全体偏移）、外包一层容器（父级链失效）、
+ * 类名重排（BEM 修饰类变化）。变体依次放宽：去兄弟序 → 收窄类名 → 放宽父级 → 只看叶子。
+ * `#id`、`text=`、`role=`、`xpath=` 等语法无法从选择器本身推断相似特征，
+ * 返回空数组，由调用方提示手动拾取。
+ */
+export function selectorVariants(selector: string): string[] {
+  const segments = parseCssSelector(selector)
+  if (!segments) return []
+  const last = segments.length - 1
+  const variants: string[] = []
+
+  const render = (lastClasses: number, trimParents: boolean): string =>
+    segments
+      .map((segment, index) => {
+        const classCount =
+          index === last ? lastClasses : trimParents && index === last - 1 ? 0 : segment.classes.length
+        return renderSegment(segment, classCount, false)
+      })
+      .join(' > ')
+
+  const push = (value: string): void => {
+    if (value && !variants.includes(value)) variants.push(value)
+  }
+
+  // V1：只去掉兄弟序——插入一个兄弟节点时 nth 全体偏移而真实结构没变
+  push(segments.map((s) => renderSegment(s, s.classes.length, false)).join(' > '))
+  // V2：叶子只留第一个类（修饰类常变，块名稳定）
+  push(render(1, false))
+  // V3：再放宽倒数第二段的类（外包一层容器时父级组合失效）
+  push(render(1, true))
+  // V4：只看叶子本身——结构重排后只有元素自身形态可信
+  push(renderSegment(segments[last], 1, false))
+  push(renderSegment(segments[last], 0, false))
+  return variants
 }

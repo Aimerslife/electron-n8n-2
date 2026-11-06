@@ -61,7 +61,10 @@ export const CH = {
     remove: 'project:remove',
     saveCanvas: 'project:saveCanvas',
     validate: 'project:validate',
-    publish: 'project:publish'
+    publish: 'project:publish',
+    duplicate: 'project:duplicate',
+    export: 'project:export',
+    import: 'project:import'
   },
   schedule: {
     preview: 'schedule:preview'
@@ -71,6 +74,7 @@ export const CH = {
     stop: 'run:stop',
     pause: 'run:pause',
     resume: 'run:resume',
+    manualRespond: 'run:manualRespond',
     instances: 'run:instances',
     previewScript: 'run:previewScript'
   },
@@ -92,6 +96,11 @@ export const CH = {
     test: 'datasource:test',
     preview: 'datasource:preview'
   },
+  customNode: {
+    list: 'custom-node:list',
+    save: 'custom-node:save',
+    remove: 'custom-node:remove'
+  },
   http: {
     /** 请求流响应缓存列表（编辑器「缓存数据」栏） */
     cacheList: 'http:cacheList',
@@ -106,12 +115,15 @@ export const CH = {
     reload: 'browser:reload',
     resize: 'browser:resize',
     setPicking: 'browser:setPicking',
+    /** 浮层策略热更新（自动关闭开关 + 自定义选择器） */
+    setPopupPolicy: 'browser:setPopupPolicy',
     inputMouse: 'browser:inputMouse',
     inputKeyboard: 'browser:inputKeyboard',
     setViewport: 'browser:setViewport',
     htmlTree: 'browser:htmlTree',
     highlight: 'browser:highlight',
     selectorFor: 'browser:selectorFor',
+  selectorFix: 'browser:selectorFix',
     elementAt: 'browser:elementAt',
     /** 把当前会话的登录态立刻落盘（不等关闭浏览器），编辑器里手动登录后立即保存 */
     saveState: 'browser:saveState',

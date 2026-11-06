@@ -2,7 +2,7 @@
  * 浏览器域契约：内嵌浏览器（CDP 截图流）、元素拾取、选择器生成。
  */
 
-export type SelectorStrategy = 'testid' | 'role' | 'id' | 'text' | 'css' | 'xpath'
+export type SelectorStrategy = 'testid' | 'role' | 'id' | 'text' | 'css' | 'xpath' | 'ai'
 
 export interface SelectorCandidate {
   strategy: SelectorStrategy
@@ -12,6 +12,33 @@ export interface SelectorCandidate {
   unique: boolean
   /** 0–1，稳定性评分；低于 0.5 时渲染层标黄 */
   score: number
+}
+
+/**
+ * 选择器降级链（动态匹配的配置侧）：把拾取时回测过的候选按稳定性排序，
+ * 剔除主选择器与不可信的候选，作为运行期的备用定位。
+ *
+ * 剔除规则与理由：
+ * - 非唯一候选：多元素页面上会点到「另一个」元素，静默错点比找不到更危险；
+ * - xpath：依赖兄弟序，改版必挂，留在链上只会拖慢降级探测；
+ * - 分数过低：低于 0.45 的候选基本都是深层结构路径，几乎必然同时失效。
+ */
+export function selectorFallbackChain(
+  candidates: SelectorCandidate[],
+  primary: string,
+  limit = 5
+): string[] {
+  return candidates
+    .filter(
+      (candidate) =>
+        candidate.unique &&
+        candidate.strategy !== 'xpath' &&
+        candidate.score >= 0.45 &&
+        candidate.selector !== primary
+    )
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((candidate) => candidate.selector)
 }
 
 export interface PickedElement {
@@ -62,6 +89,29 @@ export interface Viewport {
   height: number
 }
 
+/**
+ * 一次「浮层被自动关闭」的记录。
+ *
+ * 只记「关掉了一个弹窗」没有排障价值：用户真正想知道的是「关的是哪一块、
+ * 选择器怎么写才能自己指定」。所以两条 CSS 路径都要带上 ——
+ * 容器路径用于判断误杀，控件路径可以直接粘到「自定义关闭选择器」里。
+ */
+export interface PopupDismissalRecord {
+  /** 被判定为浮层的容器路径（可直接用于 highlight / 自定义选择器） */
+  containerSelector: string
+  /** 容器可读签名：标签 + class + 文案开头，给人看的 */
+  container: string
+  /** 实际被点击的关闭控件路径 */
+  controlSelector: string
+  /** 关闭控件描述（aria-label / title / class / 文本） */
+  control: string
+  /** custom = 命中用户配置的选择器；heuristic = 按关闭语义推断出来的 */
+  rule: 'custom' | 'heuristic'
+  /** 记录产生时所在 frame 的地址 */
+  frameUrl: string
+  ts: number
+}
+
 /** 所有浏览器事件的公共字段 */
 export interface BrowserEventBase {
   sessionId: string
@@ -87,6 +137,8 @@ export type BrowserEvent = BrowserEventBase &
     | { type: 'picked'; element: PickedElement }
     | { type: 'picking'; enabled: boolean }
     | { type: 'status'; level: 'info' | 'warn' | 'error'; message: string }
+    /** 浮层守护关掉了若干层：编辑器「弹窗处理」的监测列表靠它上屏 */
+    | { type: 'popup'; items: PopupDismissalRecord[] }
     | { type: 'closed'; reason: string }
   )
 

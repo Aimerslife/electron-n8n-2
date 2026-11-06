@@ -1,4 +1,4 @@
-# 打包配置（验收标准第 7 条：Windows / macOS 安装包）
+# 打包配置（Windows / macOS / Linux 安装包；Linux 适配对应 P2 池项）
 #
 # 设计要点：
 #  1. `files` 精确到 out/main、out/preload、out/renderer 三个目录 —— **不用 out/** 通配。
@@ -64,5 +64,22 @@ mac:
   artifactName: FlowPilot-${version}-${arch}.${ext}
   # 未签名 / 未公证：macOS 需右键打开，或执行 xattr -dr com.apple.quarantine
   identity: null
+
+# Linux（P2）：AppImage 免依赖最通用，deb 面向 Debian/Ubuntu 生态；
+# Electron 44 仅支持 x64 / arm64（64 位），构建矩阵见开发文档 18.1。
+# 图标：build/icon.png（1024×1024）会被自动识别转换；缺省不中断打包。
+linux:
+  category: Utility
+  maintainer: FlowPilot
+  target:
+    - target: AppImage
+      arch:
+        - x64
+        - arm64
+    - target: deb
+      arch:
+        - x64
+        - arm64
+  artifactName: FlowPilot-${version}-${arch}.${ext}
 
 publish: null

@@ -2,7 +2,37 @@
  * 节点执行器注册表 —— 引擎的插件化入口。
  * 新增节点类型只需注册执行器，引擎与状态机无需改动。
  */
-import type { NodeRetryPolicy, WorkflowNode } from '@shared/types'
+import type { NodeRetryPolicy, PopupPolicy, WorkflowNode } from '@shared/types'
+
+/**
+ * 人工介入的用户响应：确认 / 拒绝（note 为面板上填写的备注）。
+ */
+export interface ManualResponse {
+  action: 'confirm' | 'reject'
+  note?: string
+}
+
+/** 人工介入的提示信息（执行器视角；节点身份由 runner 补齐） */
+export interface ManualWaitRequest {
+  prompt: string
+  requireNote: boolean
+  /** 等待上限毫秒；0 = 不限时（到点按「拒绝」结算，由实现方负责） */
+  timeoutMs: number
+}
+
+/**
+ * 人工介入桥：执行器通过它把流程挂起，等运行面板上的用户操作唤醒。
+ * 实现方（run.service）负责待办登记、事件广播、超时与运行中止时的结算；
+ * 缺省（编辑器「发送测试」等旁路）时 manual.confirm 直接报错，而不是假装挂起。
+ */
+export interface ManualBridge {
+  waitFor: (req: ManualWaitRequest) => Promise<ManualResponse>
+}
+
+/** RunGraphOptions 层的底层桥（带完整节点身份，由 runner 转发时补齐） */
+export interface ManualBridgeImpl {
+  waitFor: (req: ManualWaitRequest & { nodeKey: string; nodeName: string }) => Promise<ManualResponse>
+}
 
 export interface RunContext {
   runId: string
@@ -23,10 +53,28 @@ export interface RunContext {
    * 保守起见只做「主路径取不到才回退」，不改变任何原本能解析的引用。
    */
   inputFallbacks?: Record<string, unknown>
+  /**
+   * 本次运行的输入（工作流首节点收到的那份数据）。
+   *
+   * 为什么需要它：数据沿链路只能「一跳」存活 —— 动作类节点（打开页面 / 点击）
+   * 只输出自己的结果，`browser.goto` 之后下游就再也看不到订单号这类字段了。
+   * 这里让 `{{input.xxx}}` 在整条工作流内都能解析到本次运行的输入，
+   * 而不是逼用户把同一份数据用假节点逐跳搬运。
+   * 优先级最低：节点自己的输入端口与上游完整输出都优先。
+   */
+  runInput?: unknown
   logger: (message: string, payload?: unknown) => void
   signal: AbortSignal
   /** 等待暂停闸门（在节点边界挂起） */
   waitIfPaused: () => Promise<void>
+  /**
+   * 订阅「暂停请求」：pause() 被调用的瞬间同步触发回调。
+   * 编排执行器（flow.workflow / flow.project）把它转发给内层闸门的 onPause，
+   * 让内层的可中断节点（等待/提取/导航）也能被立即打断——只转发 wait 的话，
+   * 内层只能等当前节点跑完才挂起，用户看到的就是「点了暂停还在跑」。
+   * 外层闸门本身不支持订阅时为 undefined（内层自动降级为节点边界挂起）。
+   */
+  onPauseRequest?: (listener: () => void) => () => void
   /** 资源/时间限制 */
   defaultTimeoutMs: number
   workspaceDir: string
@@ -43,10 +91,22 @@ export interface RunContext {
    */
   defaultRetry?: NodeRetryPolicy
   /**
+   * 项目级弹窗策略（是否自动关浮层 / 自定义关闭选择器）。
+   *
+   * 浏览器会话开出来之后不能改注入的脚本，所以必须在 `acquirePage` 之前
+   * 就随上下文传进来；缺省时按「自动关闭、无自定义选择器」处理。
+   */
+  popupPolicy?: PopupPolicy
+  /**
    * 当前生效的环境变量（M5 P1）。
    * 执行器里的 `{{env.KEY}}` 就查这张表；编排嵌套时由内层工作流自己的环境填充。
    */
   env: Record<string, string>
+  /**
+   * 人工介入桥（manual.confirm 专用）：由运行服务注入，嵌套运行由编排执行器
+   * 转发外层桥 —— 待办统一挂在外层运行上，运行面板一处处理。
+   */
+  manual?: ManualBridge
 }
 
 export interface NodeOutput {

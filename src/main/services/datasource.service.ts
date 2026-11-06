@@ -1,8 +1,8 @@
 /**
- * M7 数据连接器服务：本地文件（CSV/JSON/Excel）/ API / SQLite / MySQL。
+ * M7 数据连接器服务：本地文件（CSV/JSON/Excel）/ API / SQLite / MySQL / PostgreSQL / WebDAV。
  *
  * 安全策略（对应开发文档 7.2）：
- *  - mysql 密码只存 safeStorage 密文（data_source.secret 列），绝不明文落盘；
+ *  - SQL 类与 WebDAV 数据源密码只存 safeStorage 密文（data_source.secret 列），绝不明文落盘；
  *    系统钥匙串不可用时拒绝保存带密码的数据源，而不是静默降级明文。
  *  - SQL 类数据源只允许 SELECT / WITH 开头的只读语句；SQLite 附加 readonly 打开双保险。
  *  - 文件路径不限制目录（用户本机单机应用，工作空间可任意切换），但只读打开。
@@ -68,7 +68,7 @@ function limitRows<T>(rows: T[], maxRows: number): { value: T[]; truncated: bool
   return { value: rows.slice(0, maxRows), truncated: true }
 }
 
-/** SELECT/WITH 之外一律拒绝（SQLite 另有 readonly 双保险，MySQL 靠这道门） */
+/** SELECT/WITH 之外一律拒绝（SQLite 另有 readonly 双保险，MySQL/PostgreSQL 靠这道门） */
 function assertReadOnlyQuery(sql: string): void {
   const stripped = sql
     .replace(/--[^\n]*/g, ' ')
@@ -77,6 +77,11 @@ function assertReadOnlyQuery(sql: string): void {
   if (!/^(select|with)\b/i.test(stripped)) {
     throw new Error('数据源只允许 SELECT / WITH 查询（防止误写）')
   }
+}
+
+/** 密码走 safeStorage secret 通道的数据源类型（SQL 类 + WebDAV） */
+function isPasswordType(type: string): boolean {
+  return type === 'mysql' || type === 'postgres' || type === 'webdav'
 }
 
 /* ------------------------------------------------------------------ */
@@ -92,7 +97,7 @@ export { parseCsv } from './csv'
 export interface ReadPayloadOptions {
   type: DataSourceType
   config: Record<string, unknown>
-  /** mysql 密码（明文，来自 secret 解密或表单直传） */
+  /** SQL 类数据源密码（明文，来自 secret 解密或表单直传） */
   password?: string
   maxRows?: number
 }
@@ -112,14 +117,15 @@ function num(config: Record<string, unknown>, key: string, fallback: number): nu
   return Number.isFinite(value) && value > 0 ? value : fallback
 }
 
-async function readFilePayload(config: Record<string, unknown>, maxRows: number): Promise<ReadPayloadResult> {
-  const path = str(config, 'path')
-  if (!path) throw new Error('未配置文件路径')
-  if (!existsSync(path)) throw new Error(`文件不存在：${path}`)
-
-  const ext = extname(path).toLowerCase()
+/** 按扩展名把内容解析成行集：本地文件与 WebDAV 拉取共用（xlsx 走 buffer，其余走文本） */
+function parseTabularContent(
+  ext: string,
+  content: { text?: string; buffer?: Buffer },
+  config: Record<string, unknown>,
+  maxRows: number
+): ReadPayloadResult {
   if (ext === '.json') {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
+    const parsed = JSON.parse(content.text ?? '') as unknown
     if (Array.isArray(parsed)) {
       const limited = limitRows(parsed, maxRows)
       return { value: limited.value, total: parsed.length }
@@ -128,16 +134,18 @@ async function readFilePayload(config: Record<string, unknown>, maxRows: number)
   }
 
   if (ext === '.csv' || ext === '.txt' || ext === '.tsv') {
-    const text = readFileSync(path, 'utf8')
     const delimiter = str(config, 'delimiter') || 'auto'
     const header = config.header !== false
-    const parsed = parseCsv(text, { delimiter: delimiter === 'auto' ? undefined : delimiter, header })
+    const parsed = parseCsv(content.text ?? '', {
+      delimiter: delimiter === 'auto' ? undefined : delimiter,
+      header
+    })
     const limited = limitRows(parsed.rows, maxRows)
     return { value: limited.value, total: parsed.rows.length }
   }
 
   if (ext === '.xlsx' || ext === '.xls') {
-    const workbook = XLSX.readFile(path)
+    const workbook = XLSX.read(content.buffer, { type: 'buffer' })
     const sheetName = str(config, 'sheet') || workbook.SheetNames[0]
     if (!sheetName || !workbook.Sheets[sheetName]) {
       throw new Error(`工作表不存在：${sheetName || '(空)'}，可用：${workbook.SheetNames.join('、')}`)
@@ -150,7 +158,22 @@ async function readFilePayload(config: Record<string, unknown>, maxRows: number)
     return { value: limited.value, total: rows.length }
   }
 
-  throw new Error(`不支持的文件类型：${ext || '(无扩展名)'}，支持 csv / json / xlsx / xls`)
+  throw new Error(`不支持的文件类型：${ext || '(无扩展名)'}，支持 csv / tsv / txt / json / xlsx / xls`)
+}
+
+function readFilePayload(config: Record<string, unknown>, maxRows: number): ReadPayloadResult {
+  const path = str(config, 'path')
+  if (!path) throw new Error('未配置文件路径')
+  if (!existsSync(path)) throw new Error(`文件不存在：${path}`)
+
+  const ext = extname(path).toLowerCase()
+  const isSheet = ext === '.xlsx' || ext === '.xls'
+  return parseTabularContent(
+    ext,
+    isSheet ? { buffer: readFileSync(path) } : { text: readFileSync(path, 'utf8') },
+    config,
+    maxRows
+  )
 }
 
 async function readApiPayload(config: Record<string, unknown>, maxRows: number): Promise<ReadPayloadResult> {
@@ -188,6 +211,46 @@ async function readApiPayload(config: Record<string, unknown>, maxRows: number):
     return { value: limited.value, total: extracted.length }
   }
   return { value: extracted, total: 1 }
+}
+
+async function readWebdavPayload(
+  config: Record<string, unknown>,
+  password: string,
+  maxRows: number
+): Promise<ReadPayloadResult> {
+  const url = str(config, 'url')
+  if (!/^https?:\/\//i.test(url)) throw new Error('WebDAV 地址必须以 http:// 或 https:// 开头')
+  let pathname: string
+  try {
+    pathname = new URL(url).pathname
+  } catch {
+    throw new Error('WebDAV 地址格式不正确')
+  }
+  const ext = extname(pathname).toLowerCase()
+  if (!['.csv', '.tsv', '.txt', '.json', '.xlsx', '.xls'].includes(ext)) {
+    throw new Error(`不支持的文件类型：${ext || '(无扩展名)'}，支持 csv / tsv / txt / json / xlsx / xls`)
+  }
+
+  const timeoutMs = num(config, 'timeoutMs', 30000)
+  const headers: Record<string, string> = {}
+  const user = str(config, 'user')
+  if (user) {
+    // Basic Auth：密码来自 safeStorage 解密（匿名账号省略该头）
+    headers.Authorization = `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`
+  }
+
+  const response = await undiciRequest(url, { headers, headersTimeout: timeoutMs, bodyTimeout: timeoutMs })
+  if (response.statusCode >= 400) {
+    throw new Error(`WebDAV HTTP ${response.statusCode}：请检查地址与账号凭据`)
+  }
+  const buffer = Buffer.from(await response.body.arrayBuffer())
+  const isSheet = ext === '.xlsx' || ext === '.xls'
+  return parseTabularContent(
+    ext,
+    isSheet ? { buffer } : { text: buffer.toString('utf8') },
+    config,
+    maxRows
+  )
 }
 
 async function readSqlitePayload(config: Record<string, unknown>, maxRows: number): Promise<ReadPayloadResult> {
@@ -251,6 +314,48 @@ async function readMysqlPayload(
   }
 }
 
+async function readPostgresPayload(
+  config: Record<string, unknown>,
+  password: string,
+  maxRows: number
+): Promise<ReadPayloadResult> {
+  const host = str(config, 'host') || '127.0.0.1'
+  const port = num(config, 'port', 5432)
+  const user = str(config, 'user')
+  const database = str(config, 'database')
+  const query = str(config, 'query')
+  if (!user) throw new Error('未配置用户名')
+  if (!database) throw new Error('未配置数据库名')
+  if (!query.trim()) throw new Error('未配置查询语句')
+  assertReadOnlyQuery(query)
+
+  // 延迟 import：与 mysql2 同款——不连库时不加载驱动
+  let pg: typeof import('pg')
+  try {
+    pg = await import('pg')
+  } catch {
+    throw new Error('PostgreSQL 驱动未安装（pg），请重新安装应用依赖')
+  }
+
+  const client = new pg.Client({
+    host,
+    port,
+    user,
+    password,
+    database,
+    connectionTimeoutMillis: 8000
+  })
+  await client.connect()
+  try {
+    const result = await client.query(query)
+    const rows = (result.rows ?? []) as Row[]
+    const limited = limitRows(rows, maxRows)
+    return { value: limited.value, total: rows.length }
+  } finally {
+    await client.end()
+  }
+}
+
 export async function readPayload(options: ReadPayloadOptions): Promise<ReadPayloadResult> {
   const maxRows = Math.max(0, options.maxRows ?? 0)
   switch (options.type) {
@@ -262,6 +367,10 @@ export async function readPayload(options: ReadPayloadOptions): Promise<ReadPayl
       return readSqlitePayload(options.config, maxRows)
     case 'mysql':
       return readMysqlPayload(options.config, options.password ?? '', maxRows)
+    case 'postgres':
+      return readPostgresPayload(options.config, options.password ?? '', maxRows)
+    case 'webdav':
+      return readWebdavPayload(options.config, options.password ?? '', maxRows)
     default:
       throw new Error(`未知数据源类型：${options.type as string}`)
   }
@@ -300,7 +409,7 @@ async function refreshPollCache(id: string): Promise<void> {
   } catch {
     return
   }
-  const password = row.type === 'mysql' ? decryptSecret(row.secret) : ''
+  const password = isPasswordType(row.type) ? decryptSecret(row.secret) : ''
   try {
     const result = await readPayload({ type: row.type as DataSourceType, config, password, maxRows: 0 })
     pollCache.set(id, { value: result.value, fetchedAt: Date.now(), error: null })
@@ -356,8 +465,8 @@ function toDataSource(row: DataSourceRow): DataSource {
   } catch {
     config = {}
   }
-  // mysql config 里不回传密码字段（hasPassword 表达有无）
-  if (row.type === 'mysql' && typeof config.password === 'string') delete config.password
+  // SQL 类 config 里不回传密码字段（hasPassword 表达有无）
+  if (isPasswordType(row.type) && typeof config.password === 'string') delete config.password
   return {
     id: row.id,
     name: row.name,
@@ -390,7 +499,7 @@ export async function readDataSourceById(id: string, maxRows = 0): Promise<unkno
   const row = dataSourceDao.get(id)
   if (!row) throw new Error(`数据源不存在：${id}`)
   const config = JSON.parse(row.configJson) as Record<string, unknown>
-  const password = row.type === 'mysql' ? decryptSecret(row.secret) : ''
+  const password = isPasswordType(row.type) ? decryptSecret(row.secret) : ''
   const result = await readPayload({ type: row.type as DataSourceType, config, password, maxRows })
   return result.value
 }
@@ -404,7 +513,7 @@ export function createDataSource(input: {
   const now = nowIso()
   const config = { ...input.config }
   let secret: string | null = null
-  if (input.type === 'mysql' && input.password) {
+  if (isPasswordType(input.type) && input.password) {
     secret = encryptSecret(input.password)
   }
   const row: DataSourceRow = {
@@ -439,7 +548,7 @@ export function updateDataSource(input: {
     const config = { ...input.config }
     patch.configJson = JSON.stringify(config)
   }
-  if (existing.type === 'mysql') {
+  if (isPasswordType(existing.type)) {
     if (input.password === null) patch.secret = null
     else if (typeof input.password === 'string' && input.password) patch.secret = encryptSecret(input.password)
   }
@@ -476,7 +585,7 @@ export async function testDataSource(input: {
     if (!row) throw new Error(`数据源不存在：${input.id}`)
     type = row.type as DataSourceType
     config = JSON.parse(row.configJson) as Record<string, unknown>
-    if (input.password === undefined) password = row.type === 'mysql' ? decryptSecret(row.secret) : ''
+    if (input.password === undefined) password = isPasswordType(row.type) ? decryptSecret(row.secret) : ''
   } else {
     if (!input.type) throw new Error('测试草稿数据源必须提供 type')
     type = input.type
@@ -505,7 +614,7 @@ export async function previewDataSource(id: string, limit = 50): Promise<DataSou
   const row = dataSourceDao.get(id)
   if (!row) throw new Error(`数据源不存在：${id}`)
   const config = JSON.parse(row.configJson) as Record<string, unknown>
-  const password = row.type === 'mysql' ? decryptSecret(row.secret) : ''
+  const password = isPasswordType(row.type) ? decryptSecret(row.secret) : ''
   const result = await readPayload({ type: row.type as DataSourceType, config, password, maxRows: limit })
 
   let rows: Row[]

@@ -101,7 +101,8 @@ function fallbackState(node: ProjectCanvasNode): ProjectNodeState {
     type: null,
     ports: { inputs: [{ key: 'input', label: '输入', dataType: 'any' }], outputs: [] },
     pinnedVersion: null,
-    draftBehind: false
+    draftBehind: false,
+    control: null
   }
 }
 
@@ -130,6 +131,22 @@ function patchSelection(): void {
 }
 
 /**
+ * 引用解析（resolveNodes）完成后补节点卡数据。
+ *
+ * 只靠 structureKey 重建有一个盲区：空画布加入首个节点时 VueFlow 随 v-if 刚挂载，
+ * 随后 states 从「加载中」占位换成解析结果（structureKey 虽已变化），
+ * 但首挂载窗口内外部数组的同 id 节点 data 不会被采纳——节点卡永远停在
+ * 「加载中…」，循环节点的「编辑循环体」按钮（依赖 state.control）不会出现。
+ * 这里按引用补齐 data.state，与 patchStatuses 同一套轻量模式。
+ */
+function patchStates(): void {
+  for (const node of flowNodes.value) {
+    const state = props.states[node.id]
+    if (state && node.data.state !== state) node.data.state = state
+  }
+}
+
+/**
  * 结构指纹：节点位置 / 引用 / 端口 / 连线任一变化都要重建。
  * 端口必须进指纹 —— 否则在编辑器里给请求流加了输出映射，画布上的端口不会刷新。
  */
@@ -152,6 +169,7 @@ const structureKey = computed(() =>
 )
 
 watch(structureKey, syncFlow, { immediate: true })
+watch(() => props.states, patchStates)
 watch(() => [props.statuses, props.errors], patchStatuses, { deep: true })
 watch(() => props.selectedKey, patchSelection)
 

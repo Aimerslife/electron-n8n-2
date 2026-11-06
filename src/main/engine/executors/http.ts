@@ -194,6 +194,45 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`
 }
 
+/**
+ * 瞬时网络错误判定：只重试网络层故障（DNS 抖动、连接被重置、握手/读写超时）。
+ * HTTP 4xx/5xx 是服务端的明确应答，重试同样的请求没有意义，不在此列。
+ */
+const TRANSIENT_NET_CODES = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'ECONNABORTED',
+  'EPIPE',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT'
+])
+
+function isTransientNetworkError(error: unknown): boolean {
+  const err = error as { code?: string; message?: string }
+  if (err?.code && TRANSIENT_NET_CODES.has(err.code)) return true
+  return /socket hang up|other side closed/i.test(err?.message ?? '')
+}
+
+/** 可被运行中止信号打断的 sleep：停止运行时立即退出重试等待 */
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer)
+        reject(new Error('请求被中止'))
+      },
+      { once: true }
+    )
+  })
+}
+
 function extractMappings(
   config: HttpRequestConfig,
   json: unknown
@@ -417,17 +456,41 @@ export const httpExecutor: NodeExecutor = {
     let text: string
     let savedFile: { path: string; fileName: string; sizeBytes: number } | null = null
     try {
-      const response = await request(url, {
-        method,
-        headers,
-        body: built.body,
-        headersTimeout: timeout,
-        bodyTimeout: timeout,
-        signal: ctx.signal,
-        dispatcher
-      })
-      status = response.statusCode
-      responseHeaders = response.headers as Record<string, string | string[]>
+      // 网络层瞬时错误自动重试：定时任务无人值守，DNS/连接抖动应当自愈而不是整趟失败
+      const MAX_RETRIES = 2
+      const RETRY_BASE_MS = 1_000
+      let attempt = 0
+      for (;;) {
+        let response: Awaited<ReturnType<typeof request>>
+        try {
+          response = await request(url, {
+            method,
+            headers,
+            body: built.body,
+            headersTimeout: timeout,
+            bodyTimeout: timeout,
+            signal: ctx.signal,
+            dispatcher
+          })
+        } catch (error) {
+          if (ctx.signal.aborted) throw error
+          attempt += 1
+          if (attempt > MAX_RETRIES || !isTransientNetworkError(error)) throw error
+          const delay = RETRY_BASE_MS * attempt
+          ctx.logger(
+            `网络错误（${(error as Error).message}），${delay / 1000}s 后重试（第 ${attempt}/${MAX_RETRIES} 次）`
+          )
+          await abortableSleep(delay, ctx.signal)
+          // binary body 是一次性文件流，重试前必须重新打开；文本 body 天然可重放
+          if (typeof built.body !== 'string' && built.body !== undefined) {
+            const rebuilt = buildBody({ ...config, body: resolvedBody })
+            if (rebuilt.error) throw new Error(rebuilt.error)
+            built.body = rebuilt.body
+          }
+          continue
+        }
+        status = response.statusCode
+        responseHeaders = response.headers as Record<string, string | string[]>
 
       if (config.saveToFile) {
         // R7：响应体经流式管道直接写盘，不整体读进内存——大文件下载不会顶爆进程
@@ -458,6 +521,8 @@ export const httpExecutor: NodeExecutor = {
         text = ''
       } else {
         text = await response.body.text()
+      }
+      break // 请求与响应读取全部成功，退出重试循环
       }
     } catch (error) {
       const message = ctx.signal.aborted

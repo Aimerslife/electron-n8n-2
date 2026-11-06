@@ -60,9 +60,26 @@ function hide(): void {
 /** 彻底释放：把 title 还回去，交还控制权 */
 function release(): void {
   hide()
-  if (host && savedTitle) host.setAttribute('title', savedTitle)
+  // 只在宿主没有 title 时才还回接管时的旧值：若 Vue 在接管期间更新过 :title
+  // （如主题按钮的提示跟随主题状态变化），DOM 上已是最新文案，不能拿旧值覆盖 ——
+  // 否则 Vue 的 diff 认为属性已是新值不再重写，提示会永久停留在旧文案（落后一拍）。
+  if (host && savedTitle && !host.hasAttribute('title')) host.setAttribute('title', savedTitle)
   host = null
   savedTitle = ''
+}
+
+/**
+ * 接管期间宿主的 :title 若被 Vue 更新（DOM 上重新出现 title），同步新文案并再次摘除：
+ * 气泡内容与 savedTitle 都跟着走，避免「点完按钮提示还是上一个主题」的错位。
+ */
+function syncHostTitle(): void {
+  if (!host) return
+  const current = host.getAttribute('title')
+  if (!current) return
+  savedTitle = current
+  label.value = normalize(current)
+  host.removeAttribute('title')
+  place()
 }
 
 function onMouseOver(event: MouseEvent): void {
@@ -70,8 +87,11 @@ function onMouseOver(event: MouseEvent): void {
   pointer.y = event.clientY
 
   const target = event.target as HTMLElement | null
-  // 光标还在接管中的元素内部：它的 title 已经摘掉，直接沿用当前气泡
-  if (host && target && host.contains(target)) return
+  // 光标还在接管中的元素内部：检查 :title 是否被 Vue 更新过，同步后沿用当前气泡
+  if (host && target && host.contains(target)) {
+    syncHostTitle()
+    return
+  }
 
   const el = target?.closest?.('[title]') as HTMLElement | null
   if (!el) {

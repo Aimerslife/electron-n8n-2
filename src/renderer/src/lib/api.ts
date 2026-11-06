@@ -149,13 +149,22 @@ export const api = {
     saveCanvas: (id: string, canvas: import('@shared/types').ProjectCanvas) =>
       invoke(CH.project.saveCanvas, { id, canvas }),
     validate: (id: string) => invoke(CH.project.validate, { id }),
-    publish: (id: string) => invoke(CH.project.publish, { id })
+    publish: (id: string) => invoke(CH.project.publish, { id }),
+    duplicate: (id: string) => invoke(CH.project.duplicate, { id }),
+    /** 导出项目为 JSON（全量）或 Markdown（文档 + 内嵌数据块）；用户取消返回 null */
+    export: (id: string, format: 'json' | 'md') => invoke(CH.project.export, { id, format }),
+    /** 从文件导入（JSON 全量重建 / Markdown 骨架生成）；用户取消返回 null */
+    import: (sourcePath?: string) => invoke(CH.project.import, { sourcePath })
   },
   run: {
     start: (payload: import('@shared/api').StartRunPayload) => invoke(CH.run.start, payload),
     stop: (runId: string) => invoke(CH.run.stop, { runId }),
     pause: (runId: string) => invoke(CH.run.pause, { runId }),
     resume: (runId: string) => invoke(CH.run.resume, { runId }),
+    respond: (
+      runId: string,
+      payload: { nodeKey: string; action: 'confirm' | 'reject'; note?: string }
+    ) => invoke(CH.run.manualRespond, { runId, ...payload }),
     instances: () => invoke(CH.run.instances),
     previewScript: (id: string) => invoke(CH.run.previewScript, { id })
   },
@@ -194,6 +203,11 @@ export const api = {
       invoke(CH.datasource.test, payload),
     preview: (id: string, limit?: number) => invoke(CH.datasource.preview, { id, limit })
   },
+  customNode: {
+    list: () => invoke(CH.customNode.list),
+    save: (payload: ApiMap['custom-node:save']['req']) => invoke(CH.customNode.save, payload),
+    remove: (id: string) => invoke(CH.customNode.remove, { id })
+  },
   browser: {
     open: (payload: ApiMap['browser:open']['req']) => invoke(CH.browser.open, payload),
     close: (sessionId: string) => invoke(CH.browser.close, { sessionId }),
@@ -204,6 +218,9 @@ export const api = {
       invoke(CH.browser.resize, { sessionId, width, height }),
     setPicking: (sessionId: string, enabled: boolean) =>
       invoke(CH.browser.setPicking, { sessionId, enabled }),
+    /** 浮层策略热更新：拨开关 / 改选择器后立刻推给运行中的页面 */
+    setPopupPolicy: (payload: ApiMap['browser:setPopupPolicy']['req']) =>
+      invoke(CH.browser.setPopupPolicy, payload),
     inputMouse: (payload: ApiMap['browser:inputMouse']['req']) =>
       invoke(CH.browser.inputMouse, payload),
     inputKeyboard: (payload: ApiMap['browser:inputKeyboard']['req']) =>
@@ -221,6 +238,8 @@ export const api = {
     saveState: (sessionId: string) => invoke(CH.browser.saveState, { sessionId }),
     selectorFor: (sessionId: string, selector: string) =>
       invoke(CH.browser.selectorFor, { sessionId, selector }),
+    suggestFix: (sessionId: string, selector: string, actionType?: string) =>
+      invoke(CH.browser.selectorFix, { sessionId, selector, actionType }),
     elementAt: (sessionId: string, x: number, y: number) =>
       invoke(CH.browser.elementAt, { sessionId, x, y })
   }

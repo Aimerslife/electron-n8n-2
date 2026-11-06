@@ -4,6 +4,7 @@
  * 否则一个 `undefined` 就能把 SQLite 写入变成难查的静默失败。
  */
 import { z } from 'zod'
+import type { ProjectCanvas } from './types'
 
 export const zWorkflowType = z.enum(['page', 'http', 'script'])
 export const zLoginMode = z.enum(['guest', 'authed'])
@@ -58,19 +59,42 @@ export const zWorkflowGraph = z.object({
  */
 export const zProjectCanvasNode = z.object({
   nodeKey: z.string().min(1).max(120),
-  kind: z.enum(['workflow', 'project']).optional(),
-  workflowId: z.string().min(1).nullish(),
-  projectId: z.string().min(1).nullish(),
-  versionId: z.string().nullish(),
-  position: z.object({ x: z.number(), y: z.number() })
+  // 仅用于 saveCanvas 写入校验（读取归一化在 service 层），渲染层写入时总是显式带 kind
+  kind: z.enum(['workflow', 'project', 'control']),
+  workflowId: z.string().min(1).nullable(),
+  projectId: z.string().min(1).nullable(),
+  versionId: z.string().nullable(),
+  position: z.object({ x: z.number(), y: z.number() }),
+  /** kind = control 时的控制流配置：表达式与循环体子画布 */
+  control: z
+    .object({
+      type: z.enum(['for', 'if']),
+      name: z.string().max(60).optional(),
+      items: z.string().max(500).optional(),
+      maxIterations: z.number().int().min(1).max(10_000).optional(),
+      continueOnError: z.boolean().optional(),
+      expression: z.string().max(2000).optional(),
+      // 循环体与画布互相嵌套（画布含节点、节点含循环体）：z.lazy 延迟求值打破循环
+      body: z.lazy(() => zProjectCanvas.optional())
+    })
+    .nullish()
 })
 
-export const zProjectCanvas = z.object({
+export const zProjectCanvas: z.ZodType<ProjectCanvas> = z.object({
   nodes: z.array(zProjectCanvasNode).max(200),
   edges: z.array(zWorkflowEdge).max(500)
 })
 
 export const zProjectSaveCanvas = z.object({ id: z.string().min(1), canvas: zProjectCanvas })
+
+/**
+ * 弹窗处理策略：工作流（编辑器）与项目（编排兜底）共用同一份约束。
+ * 选择器由用户填写，只在页面里 querySelector；限长防止误填整段 HTML。
+ */
+export const zPopupPolicy = z.object({
+  autoDismiss: z.boolean(),
+  closeSelectors: z.array(z.string().min(1).max(200)).max(10)
+})
 
 /** 项目级配置的局部更新：只接受内容字段，调度推导字段（nextRunAt 等）由服务端维护 */
 export const zProjectUpdate = z.object({
@@ -96,6 +120,8 @@ export const zProjectUpdate = z.object({
     .optional(),
   /** 项目级失败策略（M6 6.2）：失败即停 / 继续执行无依赖分支 */
   failurePolicy: z.enum(['continue-independent', 'fail-fast']).optional(),
+  /** 项目级弹窗兜底：页面工作流自己没配时按它走 */
+  popupPolicy: zPopupPolicy.optional(),
   /** 调度触发最小间隔（毫秒）：0 = 不额外限制 */
   minIntervalMs: z.number().int().min(0).max(86_400_000).optional(),
   status: z.enum(['draft', 'tested', 'published']).optional()
@@ -153,6 +179,8 @@ export const zUpdateWorkflow = z.object({
   loginMode: zLoginMode.optional(),
   /** 多环境变量表：zod 默认剥掉未声明的键，漏写等于「保存成功但没存进去」 */
   environment: zWorkflowEnvironment.optional(),
+  /** 弹窗处理：自动关闭浮层 + 自定义关闭选择器（页面工作流编辑器里配置） */
+  popupPolicy: zPopupPolicy.optional(),
   archived: z.boolean().optional()
 })
 
@@ -190,7 +218,10 @@ export const zCredentialCreate = z.object({
   name: z.string().min(1, '名称不能为空').max(120),
   site: z.string().nullish(),
   username: z.string().nullish(),
-  password: z.string().nullish()
+  password: z.string().nullish(),
+  /** 登录页地址：登录态过期时用账号密码自动重登 */
+  loginUrl: z.string().nullish(),
+  autoLogin: z.boolean().optional()
 })
 
 /** 凭证更新：字段缺省 = 不修改；显式 null = 清空 */
@@ -199,7 +230,9 @@ export const zCredentialUpdate = z.object({
   name: z.string().min(1).max(120).optional(),
   site: z.string().nullish(),
   username: z.string().nullish(),
-  password: z.string().nullish()
+  password: z.string().nullish(),
+  loginUrl: z.string().nullish(),
+  autoLogin: z.boolean().optional()
 })
 
 /** 日志导出：与列表共用筛选条件，额外带导出格式 */
@@ -253,6 +286,13 @@ export const zBrowserResize = z.object({
 export const zBrowserSetViewport = z.object({ sessionId: z.string().min(1), viewport: zViewport })
 export const zBrowserSetPicking = z.object({ sessionId: z.string().min(1), enabled: z.boolean() })
 
+/** 浮层策略热更新：编辑器里拨开关不必重开浏览器，直接把新策略推给已加载的页面 */
+export const zBrowserSetPopupPolicy = z.object({
+  sessionId: z.string().min(1),
+  autoDismiss: z.boolean(),
+  closeSelectors: z.array(z.string().min(1).max(300)).max(10)
+})
+
 /** HTML 树抓取：maxBytes 封顶，避免整页 DOM 一次性撑爆 IPC 载荷 */
 export const zBrowserHtmlTree = z.object({
   sessionId: z.string().min(1),
@@ -270,6 +310,60 @@ export const zBrowserSelectorFor = z.object({
   sessionId: z.string().min(1),
   selector: z.string().min(1)
 })
+
+export const zBrowserSelectorFix = z.object({
+  sessionId: z.string().min(1),
+  selector: z.string().min(1),
+  /** 节点类型（browser.click 等），给 AI 兜底提供动作语义；缺省按通用元素理解 */
+  actionType: z.string().max(40).optional()
+})
+
+/* --- 自定义节点（P2 开放） --- */
+
+const zCustomNodeField = z.object({
+  /** 合法标识符且避开运行控制保留字段（timeoutMs / memoryMb 在 service 层再拦一次） */
+  key: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, '参数键必须是合法标识符'),
+  label: z.string().min(1),
+  kind: z.enum(['text', 'textarea', 'number', 'boolean']),
+  defaultValue: z.union([z.string(), z.number(), z.boolean()]).optional(),
+  hint: z.string().optional(),
+  required: z.boolean().optional()
+})
+
+export const zCustomNodeDef = z.object({
+  /** 空串 = 新建（主进程生成 id 与时间戳） */
+  id: z.string(),
+  name: z.string().min(1),
+  description: z.string(),
+  icon: z.enum([
+    'code',
+    'arrow-right-arrow-left',
+    'globe',
+    'bullseye',
+    'pencil',
+    'eye',
+    'eye-dropper',
+    'stopwatch',
+    'comment',
+    'camera',
+    'download',
+    'upload',
+    'th-large',
+    'database',
+    'share-alt',
+    'sync',
+    'image'
+  ]),
+  script: z.string().min(1),
+  timeoutMs: z.number().finite().nonnegative(),
+  memoryMb: z.number().finite().nonnegative(),
+  supportedIn: z.array(z.enum(['page', 'http', 'script'])),
+  fields: z.array(zCustomNodeField),
+  createdAt: z.string(),
+  updatedAt: z.string()
+})
+
+export const zCustomNodeSave = z.object({ def: zCustomNodeDef })
 
 export const zBrowserElementAt = z.object({
   sessionId: z.string().min(1),
@@ -296,7 +390,13 @@ export const zSettingPatch = z
     logRetentionDays: z.number().int().min(0),
     logRetentionCount: z.number().int().min(0),
     updateFeedUrl: z.string().max(500),
-    maxDownloadSizeMb: z.number().int().min(0).max(102_400)
+    maxDownloadSizeMb: z.number().int().min(0).max(102_400),
+    /** AI 服务（P2）：明文 apiKey 仅存在于本次传输，主进程加密后写 apiKeyEnc，传空串即清除 */
+    ai: z.object({
+      baseUrl: z.string().max(500),
+      model: z.string().max(120),
+      apiKey: z.string().max(400).optional()
+    })
   })
   .partial()
 
@@ -314,6 +414,14 @@ export const zSessionPayload = z.object({ sessionId: z.string().min(1) })
 export const zClipboardWrite = z.object({ text: z.string() })
 export const zRemoveRuns = z.object({ runIds: z.array(z.string().min(1)).max(200) })
 
+/** 人工介入响应（manual.confirm 挂起时的用户操作） */
+export const zManualRespond = z.object({
+  runId: z.string().min(1),
+  nodeKey: z.string().min(1),
+  action: z.enum(['confirm', 'reject']),
+  note: z.string().optional()
+})
+
 /** 浏览器内核下载：start 触发 / cancel 中止 */
 export const zBrowserDownload = z.object({ action: z.enum(['start', 'cancel']) })
 
@@ -321,7 +429,7 @@ export const zBrowserDownload = z.object({ action: z.enum(['start', 'cancel']) }
 /* M7 数据连接器                                                       */
 /* ------------------------------------------------------------------ */
 
-export const zDataSourceType = z.enum(['file', 'api', 'sqlite', 'mysql'])
+export const zDataSourceType = z.enum(['file', 'api', 'sqlite', 'mysql', 'postgres', 'webdav'])
 
 /** 各类型配置做「关键字段存在性」校验，细节交由 service 的解析层报可读错误 */
 export const zDataSourceConfig = z.record(z.string(), z.unknown())

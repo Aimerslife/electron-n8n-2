@@ -3,6 +3,7 @@ import type {
   BrowserEvent,
   DomElementInfo,
   PickedElement,
+  PopupDismissalRecord,
   SelectorCandidate,
   Viewport
 } from '@shared/browser'
@@ -39,6 +40,13 @@ export const useBrowserStore = defineStore('browser', () => {
   const picking = ref(false)
   const picked = ref<PickedElement | null>(null)
   const statuses = ref<BrowserStatusLine[]>([])
+  /**
+   * 本会话里被自动关掉的浮层。
+   *
+   * 用户看不到「守护到底有没有在跑」是最大的信任问题：页面上的弹窗被悄悄关掉，
+   * 界面上没有任何痕迹。这里留着最近几条，编辑器能直接展示「关了哪个元素」。
+   */
+  const popupLog = ref<PopupDismissalRecord[]>([])
   const html = ref('')
   const htmlTruncated = ref(false)
   const loadingTree = ref(false)
@@ -139,6 +147,12 @@ export const useBrowserStore = defineStore('browser', () => {
         picked.value = event.element
         pushStatus('info', `已选中 <${event.element.tag}> · 置信度 ${(event.element.confidence * 100).toFixed(0)}%`)
         break
+      case 'popup':
+        // 只收编辑器会话：运行期的浮层记录会随节点日志落到运行详情里，
+        // 混进左栏反而分不清「这是我刚打开页面时关的」还是「自动化跑的时候关的」
+        if (isRun) break
+        popupLog.value = [...popupLog.value, ...event.items].slice(-20)
+        break
       case 'status':
         pushStatus(event.level, event.message)
         break
@@ -202,6 +216,7 @@ export const useBrowserStore = defineStore('browser', () => {
       // 用户显式启动了预览：投屏让位，避免运行画面的帧盖掉可交互的预览画面
       mirrorRunId.value = null
       mirrorSessionId.value = null
+      popupLog.value = []
       url.value = result.url
       title.value = result.title
       viewport.value = result.viewport
@@ -222,6 +237,7 @@ export const useBrowserStore = defineStore('browser', () => {
     frame.value = null
     picked.value = null
     picking.value = false
+    popupLog.value = []
     stopFpsMeter()
     await api.browser.close(id).catch(() => undefined)
   }
@@ -314,6 +330,21 @@ export const useBrowserStore = defineStore('browser', () => {
     return api.browser.selectorFor(sessionId.value, selector)
   }
 
+  /** 修复建议（R2 + P2 AI 兜底）：失效选择器按相似变体重找元素并生成候选；两条路都没修出返回 null */
+  async function suggestFix(
+    selector: string,
+    actionType?: string
+  ): Promise<{
+    candidates: SelectorCandidate[]
+    recommended: SelectorCandidate
+    confidence: number
+    describe: string
+    source?: 'rules' | 'ai'
+  } | null> {
+    if (!sessionId.value) throw new Error('内嵌浏览器未启动')
+    return api.browser.suggestFix(sessionId.value, selector, actionType)
+  }
+
   function bindEvents(): () => void {
     return onEvent(ev.browserEvent, (payload) => handleEvent(payload as BrowserEvent))
   }
@@ -364,6 +395,27 @@ export const useBrowserStore = defineStore('browser', () => {
       .catch(() => undefined)
   }
 
+  /** 清空监测记录：用户排查完一批误杀，需要有「从零开始看」的入口 */
+  function clearPopupLog(): void {
+    popupLog.value = []
+  }
+
+  /**
+   * 浮层策略热更新。
+   *
+   * 页面已经加载完，重新注入守护脚本没有机会，只能把新值推给运行中的浏览器；
+   * 会话没打开时静默跳过 —— 下次 open 会按工作流最新配置注入。
+   */
+  async function applyPopupPolicy(policy: {
+    autoDismiss: boolean
+    closeSelectors: string[]
+  }): Promise<void> {
+    if (!sessionId.value) return
+    await api.browser
+      .setPopupPolicy({ sessionId: sessionId.value, ...policy })
+      .catch(() => undefined)
+  }
+
   return {
     sessionId,
     opening,
@@ -376,6 +428,9 @@ export const useBrowserStore = defineStore('browser', () => {
     picking,
     picked,
     statuses,
+    popupLog,
+    clearPopupLog,
+    applyPopupPolicy,
     html,
     htmlTruncated,
     loadingTree,
@@ -399,6 +454,7 @@ export const useBrowserStore = defineStore('browser', () => {
     highlight,
     elementAt,
     selectorFor,
+    suggestFix,
     bindEvents,
     sendMouseMove,
     sendMouse,

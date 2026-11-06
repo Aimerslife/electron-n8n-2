@@ -9,8 +9,10 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { RunInstance } from '@shared/types'
+import type { ManualPendingRequest, RunInstance } from '@shared/types'
 import UiBadge from '@/ui/UiBadge.vue'
+import UiButton from '@/ui/UiButton.vue'
+import UiInput from '@/ui/UiInput.vue'
 import UiMeter from '@/ui/UiMeter.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import UiStatusDot from '@/ui/UiStatusDot.vue'
@@ -19,7 +21,14 @@ import { formatDuration, formatMemory } from '@/lib/format'
 import { cnCron } from '@/lib/cron'
 
 const props = defineProps<{ instance: RunInstance }>()
-const emit = defineEmits<{ pause: []; resume: []; stop: []; logs: [] }>()
+const emit = defineEmits<{
+  pause: []
+  resume: []
+  stop: []
+  logs: []
+  /** 人工介入响应（manual.confirm 挂起时的确认 / 拒绝），由父组件转发到运行 store */
+  respond: [payload: { nodeKey: string; action: 'confirm' | 'reject'; note?: string }]
+}>()
 
 const now = ref(Date.now())
 let timer: number | undefined
@@ -63,6 +72,25 @@ const memTone = computed(() => {
 })
 
 const cronText = computed(() => (props.instance.cronExpr ? cnCron(props.instance.cronExpr) : null))
+
+/* --- 人工介入待办（manual.confirm 挂起） --- */
+
+/** 每个待办节点一份备注草稿（确认时随响应提交） */
+const noteDraft = ref<Record<string, string>>({})
+
+function waitingMinutes(since: string): string {
+  const mins = Math.floor(Math.max(0, now.value - new Date(since).getTime()) / 60000)
+  return mins < 1 ? '刚刚' : `${mins} 分钟`
+}
+
+function confirmDisabled(req: ManualPendingRequest): boolean {
+  return req.requireNote && !(noteDraft.value[req.nodeKey] ?? '').trim()
+}
+
+function respond(req: ManualPendingRequest, action: 'confirm' | 'reject'): void {
+  emit('respond', { nodeKey: req.nodeKey, action, note: noteDraft.value[req.nodeKey]?.trim() || undefined })
+  if (action === 'confirm') delete noteDraft.value[req.nodeKey]
+}
 </script>
 
 <template>
@@ -122,6 +150,41 @@ const cronText = computed(() => (props.instance.cronExpr ? cnCron(props.instance
           :height="3"
         />
         <span class="text-right font-[var(--font-mono)] text-[11px] text-2">{{ formatMemory(instance.metric.memoryMb) }}</span>
+      </div>
+    </div>
+
+    <!-- 人工介入待办（manual.confirm 挂起）：确认 / 拒绝，备注可留痕 -->
+    <div
+      v-if="instance.manualPending?.length"
+      class="flex flex-col gap-[8px] border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[10px]"
+    >
+      <div class="flex items-center gap-[6px] text-[11px] font-600 text-2">
+        <UiIcon name="comment" class="text-[13px] text-[var(--state-warning)]" />
+        待人工处理
+      </div>
+      <div v-for="req in instance.manualPending" :key="req.nodeKey" class="flex flex-col gap-[6px]">
+        <div class="flex items-baseline justify-between gap-[8px]">
+          <span class="overflow-hidden text-ellipsis whitespace-nowrap text-[12px] font-500 text-1">{{ req.nodeName }}</span>
+          <span class="flex-none font-[var(--font-mono)] text-[10px] text-3">已等待 {{ waitingMinutes(req.since) }}</span>
+        </div>
+        <p class="line-clamp-3 text-[11px] leading-[1.5] text-3">{{ req.prompt }}</p>
+        <UiInput
+          v-model="noteDraft[req.nodeKey]"
+          size="sm"
+          :placeholder="req.requireNote ? '备注（确认时必填）' : '备注（可选）'"
+        />
+        <div class="flex items-center justify-end gap-[6px]">
+          <UiButton variant="bare" size="sm" @click="respond(req, 'reject')">拒绝</UiButton>
+          <UiButton
+            variant="primary"
+            size="sm"
+            icon="check-circle"
+            :disabled="confirmDisabled(req)"
+            @click="respond(req, 'confirm')"
+          >
+            确认继续
+          </UiButton>
+        </div>
       </div>
     </div>
 

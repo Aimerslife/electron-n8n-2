@@ -38,7 +38,7 @@ function selectTab(tab: TabItem): void {
   if (route.fullPath !== tab.path) void router.push(tab.path)
 }
 
-/** 「+」：新建标签默认打开运行页；重复路径只会激活已有标签 */
+/** 「+」：新建标签默认打开运行面板；重复路径只会激活已有标签 */
 function newTab(): void {
   tabs.open('/dashboard')
   if (route.fullPath !== '/dashboard') void router.push('/dashboard')
@@ -206,7 +206,7 @@ async function openWorkspace(): Promise<void> {
       <UiButton
         v-if="viewFile"
         variant="bare"
-        class="no-drag ml-[2px] inline-flex h-[22px] max-w-[600px] min-w-0 flex-none cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[var(--r-chip)] border border-transparent px-[8px] font-[var(--font-mono)] text-[11px] text-3 transition-colors duration-[var(--t-fast)] hover:border-hairline hover:bg-surface hover:text-body focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
+        class="no-drag ml-[2px] inline-flex h-[22px] max-w-[280px] min-w-0 flex-none cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[var(--r-chip)] border border-transparent px-[8px] font-[var(--font-mono)] text-[11px] text-3 transition-colors duration-[var(--t-fast)] hover:border-hairline hover:bg-surface hover:text-body focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
         :title="`${routeDetail}\n点击复制`"
         @click="copyRoute"
       >

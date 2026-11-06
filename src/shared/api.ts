@@ -3,6 +3,7 @@
  * preload 依据它生成 `window.api.*` 的类型化签名，渲染层 100% 获得类型推导。
  */
 import type {
+  AiSettings,
   AppInfo,
   AppSettings,
   BrowserDownloadState,
@@ -10,6 +11,7 @@ import type {
   Credential,
   DataSource,
   DataSourceType,
+  PopupPolicy,
   Project,
   ProjectCanvas,
   ProjectValidation,
@@ -40,6 +42,8 @@ import type {
   Viewport
 } from './browser'
 import type { WorkflowEnvironment } from './env'
+import type { CustomNodeDef } from './node-spec'
+import type { ProjectImportResult } from './project-bundle'
 
 export interface WindowState {
   maximized: boolean
@@ -52,6 +56,10 @@ export interface CredentialCreatePayload {
   site?: string | null
   username?: string | null
   password?: string | null
+  /** 登录页地址：登录态过期时自动重新登录用 */
+  loginUrl?: string | null
+  /** 是否允许自动填表登录 */
+  autoLogin?: boolean
 }
 
 /** 凭证更新：字段缺省 = 不修改；显式 null = 清空 */
@@ -61,6 +69,8 @@ export interface CredentialUpdatePayload {
   site?: string | null
   username?: string | null
   password?: string | null
+  loginUrl?: string | null
+  autoLogin?: boolean
 }
 
 export interface CreateWorkflowPayload {
@@ -89,6 +99,8 @@ export interface UpdateWorkflowPayload {
   loginMode?: 'guest' | 'authed'
   /** 多环境变量表（M5 P1）：整表覆盖式保存 */
   environment?: WorkflowEnvironment
+  /** 弹窗处理策略：整块覆盖式保存 */
+  popupPolicy?: PopupPolicy
   archived?: boolean
 }
 
@@ -156,6 +168,11 @@ export interface SelectorForResult {
   recommended: SelectorCandidate
   confidence: number
   describe: string
+  /**
+   * 候选来源：`rules` = 相似变体规则式；`ai` = LLM 兜底（P2 AI 辅助选择器修复）。
+   * selectorFor 不带该字段（拾取永远走规则式生成）。
+   */
+  source?: 'rules' | 'ai'
 }
 
 /** 数据源连通性测试结果 */
@@ -204,7 +221,13 @@ export interface ApiMap {
 
   // --- settings ---
   'setting:get': { req: void; res: AppSettings }
-  'setting:update': { req: Partial<AppSettings>; res: AppSettings }
+  /** ai 段放宽：apiKey 明文仅存在于传输，主进程加密后写 apiKeyEnc，不进入渲染层类型 */
+  'setting:update': {
+    req: Partial<Omit<AppSettings, 'ai'>> & {
+      ai?: Partial<AiSettings> & { apiKey?: string }
+    }
+    res: AppSettings
+  }
   'setting:reset': { req: void; res: AppSettings }
   'setting:export': { req: void; res: string | null }
   'setting:import': { req: void; res: AppSettings | null }
@@ -242,6 +265,19 @@ export interface ApiMap {
   'project:saveCanvas': { req: { id: string; canvas: ProjectCanvas }; res: Project }
   'project:validate': { req: { id: string }; res: ProjectValidation }
   'project:publish': { req: { id: string }; res: Project }
+  'project:duplicate': { req: { id: string }; res: Project }
+  'project:export': {
+    /** targetPath 直传时跳过保存对话框（自动化 / CLI 场景） */
+    req: { id: string; format: 'json' | 'md'; targetPath?: string }
+    /** 用户取消另存对话框时返回 null */
+    res: { path: string; format: 'json' | 'md' } | null
+  }
+  'project:import': {
+    /** sourcePath 直传时跳过打开对话框（自动化 / CLI 场景）；UI 调用不传 */
+    req: { sourcePath?: string }
+    /** 用户取消打开对话框时返回 null */
+    res: ProjectImportResult | null
+  }
 
   // --- schedule ---
   'schedule:preview': {
@@ -255,6 +291,11 @@ export interface ApiMap {
   'run:pause': { req: { runId: string }; res: void }
   'run:resume': { req: { runId: string }; res: void }
   'run:instances': { req: void; res: RunInstance[] }
+  /** 人工介入响应（manual.confirm）：确认 / 拒绝，note 为可选备注（requireNote 时必填） */
+  'run:manualRespond': {
+    req: { runId: string; nodeKey: string; action: 'confirm' | 'reject'; note?: string }
+    res: void
+  }
   'run:previewScript': { req: { id: string }; res: PreviewScriptResult }
 
   // --- log ---
@@ -293,6 +334,12 @@ export interface ApiMap {
     res: DataSource
   }
   'datasource:remove': { req: { id: string }; res: void }
+
+  // --- customNode（P2 自定义节点） ---
+  'custom-node:list': { req: void; res: CustomNodeDef[] }
+  /** 创建与更新共用：id 为空 = 新建（主进程生成） */
+  'custom-node:save': { req: { def: CustomNodeDef }; res: CustomNodeDef }
+  'custom-node:remove': { req: { id: string }; res: void }
   /** 测试连通性：传 id 测已存数据源，或传完整 config 测未保存的草稿 */
   'datasource:test': {
     req: {
@@ -337,6 +384,10 @@ export interface ApiMap {
     res: Viewport
   }
   'browser:setPicking': { req: { sessionId: string; enabled: boolean }; res: void }
+  'browser:setPopupPolicy': {
+    req: { sessionId: string; autoDismiss: boolean; closeSelectors: string[] }
+    res: void
+  }
   'browser:inputMouse': { req: BrowserInputMouse; res: void }
   'browser:inputKeyboard': { req: BrowserInputKeyboard; res: void }
   'browser:setViewport': { req: { sessionId: string; viewport: Viewport }; res: Viewport }
@@ -348,6 +399,11 @@ export interface ApiMap {
   'browser:selectorFor': {
     req: { sessionId: string; selector: string }
     res: SelectorForResult
+  }
+  /** 修复建议（R2）：失效选择器先走相似变体，无果且配置了 AI 时走 LLM 兜底；res 为 null 即两条路都没修出 */
+  'browser:selectorFix': {
+    req: { sessionId: string; selector: string; actionType?: string }
+    res: SelectorForResult | null
   }
   /** 坐标处的元素信息（结构定位用，不生成选择器） */
   'browser:elementAt': {

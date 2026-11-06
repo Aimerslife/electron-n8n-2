@@ -30,13 +30,15 @@ const ui = useUiStore()
 const log = useLogStore()
 const { t } = useI18n()
 
-type Category = 'appearance' | 'storage' | 'resource' | 'playwright' | 'logs' | 'about'
+type Category = 'appearance' | 'storage' | 'resource' | 'playwright' | 'sandbox' | 'ai' | 'logs' | 'about'
 
 const CATEGORIES: Array<{ key: Category; icon: IconName }> = [
   { key: 'appearance', icon: 'palette' },
   { key: 'storage', icon: 'objects-column' },
   { key: 'resource', icon: 'gauge' },
   { key: 'playwright', icon: 'lock' },
+  { key: 'sandbox', icon: 'code' },
+  { key: 'ai', icon: 'sparkles' },
   { key: 'logs', icon: 'align-left' },
   { key: 'about', icon: 'info' }
 ]
@@ -74,6 +76,43 @@ const localeItems = [
   { value: 'zh-CN', label: '简体中文' },
   { value: 'en-US', label: 'English' }
 ]
+
+/* ---------------- AI 服务（P2）：选择器修复的 LLM 兜底 ---------------- */
+
+const aiBaseUrl = ref('')
+const aiModel = ref('')
+const aiApiKeyInput = ref('')
+const aiSaving = ref(false)
+/** 密钥是否已配置（只看密文存在与否；渲染层永远拿不到明文） */
+const aiHasKey = computed(() => Boolean(settings.settings?.ai?.apiKeyEnc))
+
+/** 进入 AI 段时从当前设置同步 baseUrl / model；密钥不回填，只显示「已配置」徽标 */
+watch(active, (key) => {
+  if (key !== 'ai') return
+  aiBaseUrl.value = settings.settings?.ai?.baseUrl ?? ''
+  aiModel.value = settings.settings?.ai?.model ?? ''
+  aiApiKeyInput.value = ''
+})
+
+/**
+ * 保存 AI 配置：baseUrl / model 每次全量提交；密钥按最小暴露原则提交——
+ * 输入了新值才带 apiKey 字段（更新），留空 = 现有密钥保持不动，清除走专门按钮。
+ */
+async function saveAi(clearKey = false): Promise<void> {
+  aiSaving.value = true
+  try {
+    const ai: Record<string, string> = { baseUrl: aiBaseUrl.value.trim(), model: aiModel.value.trim() }
+    if (clearKey) ai.apiKey = ''
+    else if (aiApiKeyInput.value.trim()) ai.apiKey = aiApiKeyInput.value.trim()
+    await settings.update({ ai } as never)
+    aiApiKeyInput.value = ''
+    ui.toast(t('settings.ai.saved'), 'success')
+  } catch (error) {
+    ui.toast(t('settings.toast.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    aiSaving.value = false
+  }
+}
 
 onMounted(async () => {
   if (!settings.ready || settings.error) await settings.load()
@@ -114,14 +153,32 @@ async function chooseDir(key: 'workspaceDir' | 'downloadDir' | 'browserDir'): Pr
 }
 
 async function exportConfig(): Promise<void> {
-  const file = await api.setting.exportFile()
-  if (file) ui.toast(t('settings.toast.exported'), 'success', file)
+  try {
+    const file = await api.setting.exportFile()
+    if (file) ui.toast(t('settings.toast.exported'), 'success', file)
+  } catch (error) {
+    // 不吞错：保存对话框 / 写盘失败要让用户看见，而不是静默 rejection
+    ui.toast(
+      t('settings.toast.exportFailed'),
+      'danger',
+      error instanceof Error ? error.message : String(error)
+    )
+  }
 }
 
 async function importConfig(): Promise<void> {
-  const next = await api.setting.importFile()
-  if (!next) return
-  ui.toast(t('settings.toast.imported'), 'success')
+  try {
+    const next = await api.setting.importFile()
+    if (!next) return
+    ui.toast(t('settings.toast.imported'), 'success')
+  } catch (error) {
+    // 典型失败：选了非 JSON 文件或结构不符合设置 schema —— 给出具体原因
+    ui.toast(
+      t('settings.toast.importFailed'),
+      'danger',
+      error instanceof Error ? error.message : String(error)
+    )
+  }
 }
 
 /* ---------------- 检查更新（M9）：handler 断链收口后的 UI 入口 ---------------- */
@@ -511,6 +568,70 @@ async function cancelKernelDownload(): Promise<void> {
           </div>
         </section>
 
+        <!-- 脚本环境：展示脚本沙箱内置的工具库白名单 -->
+        <section v-if="active === 'sandbox'" class="flex max-w-[640px] flex-col gap-[18px]">
+          <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.sandbox.title') }}</h2>
+          <p class="m-0 text-[12px] text-3">{{ t('settings.sandbox.libsHint') }}</p>
+          <div class="overflow-hidden border border-hairline rounded-[var(--r-card)]">
+            <div class="grid grid-cols-[110px_110px_80px_1fr] gap-x-[12px] border-b border-hairline bg-[var(--surface-sunken)] px-[14px] py-[8px] text-[11px] font-500 text-3">
+              <span>{{ t('settings.sandbox.columns.globalName') }}</span>
+              <span>{{ t('settings.sandbox.columns.package') }}</span>
+              <span>{{ t('settings.sandbox.columns.version') }}</span>
+              <span>{{ t('settings.sandbox.columns.description') }}</span>
+            </div>
+            <div
+              v-for="lib in info?.sandboxLibs ?? []"
+              :key="lib.name"
+              class="grid grid-cols-[110px_110px_80px_1fr] items-center gap-x-[12px] border-b border-hairline px-[14px] py-[10px] text-[12px] last:border-b-0"
+            >
+              <UiMono :text="lib.globalName" />
+              <span class="text-2">{{ lib.name }}</span>
+              <span class="font-[var(--font-mono)] text-[11px] text-3">{{ lib.version || '—' }}</span>
+              <span class="min-w-0 break-words text-[11px] leading-[1.5] text-3">{{ t(`settings.sandbox.desc${lib.name[0].toUpperCase()}${lib.name.slice(1)}`) }}</span>
+            </div>
+          </div>
+          <p class="m-0 text-[11px] leading-[1.6] text-3">{{ t('settings.sandbox.safetyNote') }}</p>
+        </section>
+
+        <!-- AI 服务（P2）：选择器修复的 LLM 兜底，OpenAI 兼容端点 -->
+        <section v-if="active === 'ai'" class="flex max-w-[640px] flex-col gap-[18px]">
+          <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.ai.title') }}</h2>
+          <p class="m-0 text-[12px] leading-[1.6] text-3">{{ t('settings.ai.intro') }}</p>
+          <UiField :label="t('settings.ai.baseUrl')" :hint="t('settings.ai.baseUrlHint')">
+            <UiInput
+              v-model="aiBaseUrl"
+              mono
+              block
+              :placeholder="t('settings.ai.baseUrlPlaceholder')"
+            />
+          </UiField>
+          <UiField :label="t('settings.ai.model')">
+            <UiInput v-model="aiModel" mono block placeholder="gpt-4o-mini" />
+          </UiField>
+          <UiField :label="t('settings.ai.apiKey')">
+            <div class="flex items-center gap-[8px]">
+              <UiInput
+                v-model="aiApiKeyInput"
+                type="password"
+                block
+                :placeholder="aiHasKey ? t('settings.ai.apiKeySetPlaceholder') : t('settings.ai.apiKeyPlaceholder')"
+              />
+              <UiBadge :tone="aiHasKey ? 'success' : 'neutral'" size="sm">
+                {{ aiHasKey ? t('settings.ai.keyConfigured') : t('settings.ai.keyMissing') }}
+              </UiBadge>
+            </div>
+          </UiField>
+          <p class="m-0 text-[11px] leading-[1.6] text-3">{{ t('settings.ai.encryptedHint') }}</p>
+          <div class="flex gap-[8px]">
+            <UiButton variant="primary" icon="check" :loading="aiSaving" @click="saveAi()">
+              {{ t('settings.ai.save') }}
+            </UiButton>
+            <UiButton v-if="aiHasKey" variant="bare" icon="eraser" :loading="aiSaving" @click="saveAi(true)">
+              {{ t('settings.ai.clearKey') }}
+            </UiButton>
+          </div>
+        </section>
+
         <!-- 日志 -->
         <section v-if="active === 'logs'" class="flex max-w-[640px] flex-col gap-[18px]">
           <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.logs.title') }}</h2>
@@ -551,10 +672,16 @@ async function cancelKernelDownload(): Promise<void> {
             <div><dt>{{ t('settings.about.platform') }}</dt><dd>{{ info?.platform }} / {{ info?.arch }}</dd></div>
             <div>
               <dt>{{ t('settings.about.encryption') }}</dt>
-              <dd>
-                <UiBadge :tone="info?.encryptionAvailable ? 'success' : 'warning'" size="sm">
-                  {{ info?.encryptionAvailable ? t('settings.about.keychainAvailable') : t('settings.about.degraded') }}
-                </UiBadge>
+              <dd class="flex flex-col gap-[4px]">
+                <div>
+                  <UiBadge :tone="info?.encryptionAvailable ? 'success' : 'warning'" size="sm">
+                    {{ info?.encryptionAvailable ? t('settings.about.keychainAvailable') : t('settings.about.degraded') }}
+                  </UiBadge>
+                </div>
+                <!-- 降级后果说明（Linux 无钥匙串场景）：密码不落盘、快照明文但权限收紧 -->
+                <span v-if="!info?.encryptionAvailable" class="text-[11px] leading-[1.5] text-3">
+                  {{ t('settings.about.degradedHint') }}
+                </span>
               </dd>
             </div>
           </div>

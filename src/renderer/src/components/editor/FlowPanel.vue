@@ -3,10 +3,11 @@
  * 自动化流程图（Vue Flow）。
  * 默认垂直串联，节点位置由用户拖拽决定并落库；运行时按节点状态实时着色。
  */
-import type { Ref } from 'vue'
+import { provide, type Ref } from 'vue'
 import { MarkerType, VueFlow, useVueFlow, type Connection, type Edge, type Node } from '@vue-flow/core'
 import type { NodeStatus, WorkflowNode, WorkflowType } from '@shared/types'
-import { NODE_GROUP_LABEL, NODE_SPECS, type NodeGroup } from '@shared/node-spec'
+import { allNodeSpecs, NODE_GROUP_LABEL, type NodeGroup } from '@shared/node-spec'
+import CustomNodeManagerDialog from './CustomNodeManagerDialog.vue'
 import FlowNodeCard from './FlowNodeCard.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import UiIcon from '@/ui/UiIcon.vue'
@@ -55,7 +56,15 @@ const emit = defineEmits<{
       targetHandle: string | null
     }
   ]
+  /** 打开循环节点的内部子图（flow.loop 的 body 不铺在顶层画布上） */
+  openLoop: [id: string]
 }>()
+
+/**
+ * 节点卡在 Vue Flow 的自定义节点里，拿不到宿主的 emits，
+ * 用 provide/inject 把「打开循环体」这一条命令透下去。
+ */
+provide('fp:open-loop', (id: string) => emit('openLoop', id))
 
 function onConnect(payload: Connection): void {
   if (!props.editable || !payload.source || !payload.target) return
@@ -155,7 +164,8 @@ watch(structureKey, syncFlow, { immediate: true })
 watch(() => props.statuses, patchStatuses, { deep: true })
 watch(() => props.selectedId, patchStatuses)
 
-defineExpose({ sync: syncFlow })
+/** fit：宿主（循环体面板）在节点测量完成后再框一次视口，避免只露出半截 */
+defineExpose({ sync: syncFlow, fit: () => fitView({ padding: 0.2 }) })
 
 /* ---------------- 拖拽回写位置 ---------------- */
 function onNodeDragStop(payload: { node: Node }): void {
@@ -168,15 +178,17 @@ function onNodeDragStop(payload: { node: Node }): void {
 /* ---------------- 添加节点 ---------------- */
 const paletteOpen = ref(false)
 const paletteGroup = ref<NodeGroup | 'all'>('all')
+/** 自定义节点管理对话框（P2 开放） */
+const nodeManagerOpen = ref(false)
 
 const availableSpecs = computed(() =>
-  NODE_SPECS.filter((spec) => spec.supportedIn.includes(props.workflowType)).filter(
+  allNodeSpecs().filter((spec) => spec.supportedIn.includes(props.workflowType)).filter(
     (spec) => paletteGroup.value === 'all' || spec.group === paletteGroup.value
   )
 )
 
 const groups = computed(() => {
-  const set = new Set(NODE_SPECS.filter((s) => s.supportedIn.includes(props.workflowType)).map((s) => s.group))
+  const set = new Set(allNodeSpecs().filter((s) => s.supportedIn.includes(props.workflowType)).map((s) => s.group))
   return [
     { value: 'all', label: t('editor.flow.filterAll') },
     ...Array.from(set).map((group) => ({ value: group, label: NODE_GROUP_LABEL[group] }))
@@ -347,21 +359,26 @@ const shortcutHints = computed(() => [
 
 <template>
   <section class="flex h-full min-h-0 flex-col bg-[var(--surface-sunken)]">
-    <header class="flex h-[34px] flex-none items-center gap-[8px] border-b border-hairline bg-surface px-[10px]">
-      <span class="section-label">{{ t('editor.flow.title') }}</span>
-      <span class="font-[var(--font-mono)] text-[11px] text-3">{{ t('editor.flow.nodeCount', { count: nodes.length }) }}</span>
-      <!-- 快捷键标识：只读画布没有编辑动作，就不列这些键 -->
-      <div v-if="editable" class="shortcuts">
+    <header
+      class="flex h-[34px] flex-none items-center gap-[8px] overflow-hidden whitespace-nowrap border-b border-hairline bg-surface px-[10px]">
+      <span class="section-label flex-none">{{ t('editor.flow.title') }}</span>
+      <span class="flex-none font-[var(--font-mono)] text-[11px] text-3">
+        {{ t('editor.flow.nodeCount', { count: nodes.length }) }}
+      </span>
+      <!-- 快捷键标识：只读画布没有编辑动作，就不列这些键；画布变窄时先让这段被裁掉 -->
+      <div v-if="editable" class="shortcuts min-w-0 overflow-hidden">
         <UiKbd v-for="hint in shortcutHints" :key="hint.keys" :title="hint.label">{{ hint.keys }}</UiKbd>
       </div>
       <span class="flex-1" />
-      <UiButton variant="secondary" size="x-sm" icon="plus" @click="paletteOpen = true">
-        {{ t('editor.flow.addNode') }}
-      </UiButton>
-      <UiIconButton icon="list" size="sm" :title="t('editor.flow.autoLayout')" @click="autoLayout" />
-      <UiIconButton icon="search-minus" size="sm" :title="t('project.canvas.zoomOut')" @click="zoomOut()" />
-      <UiIconButton icon="search-plus" size="sm" :title="t('project.canvas.zoomIn')" @click="zoomIn()" />
-      <UiIconButton icon="expand" size="sm" :title="t('project.canvas.fitView')" @click="fitView({ padding: 0.2 })" />
+      <div class="flex flex-none items-center gap-[4px]">
+        <UiButton variant="secondary" size="x-sm" icon="plus" @click="paletteOpen = true">
+          {{ t('editor.flow.addNode') }}
+        </UiButton>
+        <UiIconButton icon="list" size="sm" :title="t('editor.flow.autoLayout')" @click="autoLayout" />
+        <UiIconButton icon="search-minus" size="sm" :title="t('project.canvas.zoomOut')" @click="zoomOut()" />
+        <UiIconButton icon="search-plus" size="sm" :title="t('project.canvas.zoomIn')" @click="zoomIn()" />
+        <UiIconButton icon="expand" size="sm" :title="t('project.canvas.fitView')" @click="fitView({ padding: 0.2 })" />
+      </div>
     </header>
 
     <div
@@ -409,7 +426,18 @@ const shortcutHints = computed(() => [
       @close="paletteOpen = false"
     >
       <div class="flex flex-col gap-[12px]">
-        <UiSegmented v-model="paletteGroup" size="sm" :items="groups" />
+        <div class="flex flex-wrap items-center gap-[8px]">
+          <UiSegmented v-model="paletteGroup" size="sm" :items="groups" class="shrink-0" />
+          <UiButton
+            variant="bare"
+            size="sm"
+            icon="th-large"
+            class="ml-auto inline-flex shrink-0 items-center gap-[4px] whitespace-nowrap text-[11px] font-500 text-[var(--text-secondary)] transition-colors duration-[var(--t-fast)] hover:text-[var(--text-primary)]"
+            @click="nodeManagerOpen = true"
+          >
+            {{ t('customNode.manage') }}
+          </UiButton>
+        </div>
         <div class="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-[8px]">
           <UiButton
             v-for="spec in availableSpecs"
@@ -426,6 +454,9 @@ const shortcutHints = computed(() => [
         </div>
       </div>
     </UiDialog>
+
+    <!-- P2 自定义节点管理：palette 内联入口，保存后立即同步 spec 注册表 -->
+    <CustomNodeManagerDialog :open="nodeManagerOpen" @close="nodeManagerOpen = false" />
   </section>
 </template>
 

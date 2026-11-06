@@ -228,7 +228,7 @@ async function reveal(path: string): Promise<void> {
         {{ RUN_LABEL[runStatus] }}
       </UiBadge>
       <span v-if="durationMs !== null" class="font-[var(--font-mono)] text-[11px] text-3">{{ formatDuration(durationMs) }}</span>
-      <span v-if="runId" class="font-[var(--font-mono)] text-[11px] text-3">{{ runId }}</span>
+      <span v-if="runId" class="min-w-0 truncate font-[var(--font-mono)] text-[11px] text-3" :title="runId">{{ runId }}</span>
       <span class="flex-1" />
       <span class="font-[var(--font-mono)] text-[11px] text-3">{{ t('project.output.stepCount', { count: steps.length }) }}</span>
     </header>
@@ -274,7 +274,7 @@ async function reveal(path: string): Promise<void> {
 
         <template v-if="selected">
           <div class="mb-[10px] flex items-center gap-[8px]">
-            <span class="text-[12px] font-600 text-1">{{ selected.name }}</span>
+            <span class="min-w-0 truncate text-[12px] font-600 text-1" :title="selected.name">{{ selected.name }}</span>
             <UiBadge size="sm" :tone="NODE_TONE[selected.status]">
               {{ STATUS_LABEL[selected.status] }}
             </UiBadge>
@@ -365,8 +365,8 @@ async function reveal(path: string): Promise<void> {
               <div v-for="file in filePaths" :key="file.key" class="flex items-center gap-[10px] border border-hairline rounded-[var(--r-card)] p-[10px]">
                 <UiIcon name="file" />
                 <div class="flex min-w-0 flex-1 flex-col gap-[2px]">
-                  <span class="text-[11px] font-600 text-1">{{ file.key }}</span>
-                  <span class="break-all font-[var(--font-mono)] text-[11px] text-3">{{ file.path }}</span>
+                  <span class="truncate text-[11px] font-600 text-1" :title="file.key">{{ file.key }}</span>
+                  <span class="truncate font-[var(--font-mono)] text-[11px] text-3" :title="file.path">{{ file.path }}</span>
                 </div>
                 <UiButton variant="secondary" size="sm" icon="folder-open" @click="reveal(file.path)">
                   {{ t('project.output.reveal') }}

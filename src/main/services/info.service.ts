@@ -10,9 +10,23 @@ import { projectDao } from '../store/dao/project.dao'
 import { workflowDao } from '../store/dao/workflow.dao'
 import { runService } from './run.service'
 import { resolveBrowserExecutable } from '../playwright/resolve'
+import { SANDBOX_LIBS } from '../engine/sandbox'
 import { collectProcessMetrics } from '../monitors/resource'
 
 const require = createRequire(import.meta.url)
+
+/**
+ * 系统钥匙串可用性探测（带兜底）。
+ * Linux 无 keyring 服务（如最小化桌面/容器）时 isEncryptionAvailable 可能抛异常，
+ * 统一折叠为 false —— 与 credential.service 的降级口径一致。
+ */
+function encryptionAvailableSafe(): boolean {
+  try {
+    return safeStorage.isEncryptionAvailable()
+  } catch {
+    return false
+  }
+}
 
 /**
  * 整机 CPU 采样：os.cpus() 给的是累计时间片，必须两次取样做差。
@@ -80,8 +94,10 @@ export async function getAppInfo(): Promise<AppInfo> {
     arch: process.arch,
     workspaceDir: getSettings().workspaceDir,
     dbPath: getDatabasePath(),
-    encryptionAvailable: safeStorage.isEncryptionAvailable(),
+    // Linux 部分环境（无 keyring 服务）调用可能抛异常，兜底为不可用
+    encryptionAvailable: encryptionAvailableSafe(),
     playwrightVersion: packageVersion('playwright-core'),
+    sandboxLibs: SANDBOX_LIBS.map((lib) => ({ ...lib, version: packageVersion(lib.name) })),
     chromiumRevision: chromium.revision,
     chromiumInstalled: chromium.installed,
     browserSource: browser.source,

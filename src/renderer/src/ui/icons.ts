@@ -19,6 +19,7 @@
 
 import AlignLeft from '@primeicons/vue/align-left'
 import AngleDoubleDown from '@primeicons/vue/angle-double-down'
+import AngleDoubleRight from '@primeicons/vue/angle-double-right'
 import AngleRight from '@primeicons/vue/angle-right'
 import AngleDoubleUp from '@primeicons/vue/angle-double-up'
 import ArrowDownRight from '@primeicons/vue/arrow-down-right'
@@ -115,9 +116,13 @@ import UserMinus from '@primeicons/vue/user-minus'
 import Verified from '@primeicons/vue/verified'
 import WavePulse from '@primeicons/vue/wave-pulse'
 import WindowMaximize from '@primeicons/vue/window-maximize'
+import Image from '@primeicons/vue/image'
 import Sparkles from '@primeicons/vue/sparkles';
 
 export const ICONS = {
+  /* ---- 媒体 ---- */
+  image: Image,
+
   /* ---- 导航与结构 ---- */
   'grid-2': Grid2,
   'th-large': ThLarge,
@@ -131,6 +136,7 @@ export const ICONS = {
   'arrow-right-arrow-left': ArrowRightArrowLeft,
 
   /* ---- 方向与折叠 ---- */
+  'angle-double-right': AngleDoubleRight,
   'arrow-left': ArrowLeft,
   'arrow-right': ArrowRight,
   'arrow-down-right': ArrowDownRight,

@@ -5,6 +5,7 @@
 import { BrowserWindow } from 'electron'
 import type {
   NodeStatus,
+  PopupPolicy,
   ProjectFailurePolicy,
   ProjectResourceQuota,
   ProjectRetryPolicy,
@@ -24,8 +25,11 @@ import { workflowDao } from '../store/dao/workflow.dao'
 import { projectDao } from '../store/dao/project.dao'
 import { syncProject } from './scheduler.service'
 import { PauseGate, runGraph } from '../engine/runner'
+import type { ManualResponse, ManualWaitRequest } from '../engine/registry'
+import type { ManualPendingRequest } from '@shared/types'
 import { pruneGraphToAncestors } from '../engine/prune'
 import { registerBuiltinExecutors } from '../engine/executors'
+import type { ProjectRunMode } from '../engine/executors/workflow'
 import { composeProjectGraph, markProjectTested, validateProject } from './project.service'
 import { getSettings } from './config.service'
 import { collectPidMetrics, collectProcessMetrics } from '../monitors/resource'
@@ -47,6 +51,14 @@ interface PendingEvent {
   durationMs: number | null
 }
 
+/** 人工介入待办条目：登记时创建，complete / fail 二选一结算 */
+interface ManualEntry {
+  req: ManualPendingRequest
+  timer?: NodeJS.Timeout
+  complete: (response: ManualResponse) => void
+  fail: (error: Error) => void
+}
+
 interface ActiveRun {
   runId: string
   gate: PauseGate
@@ -54,6 +66,8 @@ interface ActiveRun {
   projectId: string | null
   workflowId: string | null
   workflowName: string
+  /** 项目运行涉及的引用工作流（含循环体/嵌套项目内层）；单工作流运行为空数组 */
+  orchestrated: Array<{ workflowId: string; workflowName: string }>
   projectName: string
   trigger: TriggerType
   status: RunStatus
@@ -72,6 +86,8 @@ interface ActiveRun {
   failurePolicy: ProjectFailurePolicy
   /** 项目级默认重试（M6）；单工作流运行没有 */
   retryPolicy: ProjectRetryPolicy | null
+  /** 弹窗策略：自动关闭浮层 + 自定义关闭选择器；项目运行取兜底，单工作流取自己的配置 */
+  popupPolicy: PopupPolicy | null
   cronExpr: string | null
   /** 当前生效的环境变量（单工作流运行时来自其 environment） */
   env: Record<string, string>
@@ -79,6 +95,8 @@ interface ActiveRun {
   /** 全局水位告警去重（同一次运行只记一次） */
   memoryWarned: boolean
   buffer: PendingEvent[]
+  /** 等待人工介入的挂起点（manual.confirm），key = nodeKey */
+  manualPending: Map<string, ManualEntry>
   flushTimer: NodeJS.Timeout
   metricTimer: NodeJS.Timeout
 }
@@ -186,6 +204,11 @@ export const runService = {
       projectId: plan.projectId,
       workflowId: plan.workflowId,
       workflowName: plan.workflowName,
+      // 「执行到此为止」裁剪后重算涉及的工作流，被剪掉的下游不冒充运行中
+      orchestrated:
+        payload.stopAtNodeKey && plan.projectId
+          ? collectOrchestratedWorkflows(graph, plan.mode)
+          : plan.orchestrated,
       projectName: plan.projectName,
       trigger,
       status: 'running',
@@ -200,12 +223,14 @@ export const runService = {
       metric: { cpu: 0, memoryMb: 0, browserCount: 0 },
       quota: plan.quota,
       retryPolicy: plan.retryPolicy,
+      popupPolicy: plan.popupPolicy,
       failurePolicy: plan.failurePolicy ?? 'continue-independent',
       cronExpr: plan.cronExpr,
       env: plan.env,
       overQuota: false,
       memoryWarned: false,
       buffer: [],
+      manualPending: new Map(),
       flushTimer: setInterval(() => flushBuffer(run), FLUSH_INTERVAL_MS),
       metricTimer: setInterval(() => void sampleMetrics(run), METRIC_INTERVAL_MS)
     }
@@ -262,6 +287,22 @@ export const runService = {
     broadcastInstances()
   },
 
+  /**
+   * 人工介入响应（manual.confirm）：结算对应待办，节点按 confirm / reject 出口继续。
+   * 校验失败抛错 → IPC 折叠为 error，由运行面板 toast 提示。
+   */
+  respond(runId: string, nodeKey: string, action: 'confirm' | 'reject', note?: string): void {
+    const run = activeRuns.get(runId)
+    if (!run) throw new Error('运行不存在或已结束')
+    const entry = run.manualPending.get(nodeKey)
+    if (!entry) throw new Error('该步骤没有等待中的人工介入请求')
+    if (action === 'confirm' && entry.req.requireNote && !String(note ?? '').trim()) {
+      throw new Error('该步骤要求填写备注后才能确认')
+    }
+    entry.complete({ action, note: note?.trim() || undefined })
+    broadcastInstances()
+  },
+
   instances(): RunInstance[] {
     const now = Date.now()
     return [...activeRuns.values()].map((run) => ({
@@ -270,6 +311,7 @@ export const runService = {
       projectName: run.projectName,
       workflowId: run.workflowId,
       workflowName: run.workflowName,
+      orchestrated: run.orchestrated.length ? run.orchestrated : undefined,
       status: run.status,
       trigger: run.trigger,
       startedAt: run.startedAtIso,
@@ -280,7 +322,8 @@ export const runService = {
       quota: run.quota,
       metric: run.metric,
       overQuota: run.overQuota,
-      memoryWarned: run.memoryWarned
+      memoryWarned: run.memoryWarned,
+      manualPending: [...run.manualPending.values()].map((entry) => entry.req)
     }))
   },
 
@@ -371,17 +414,125 @@ function broadcastInstances(): void {
   broadcast(EVENT_CH.runInstances, runService.instances())
 }
 
+/**
+ * 登记一条人工介入待办并返回等待 promise（manual.confirm 的挂起原语）。
+ *  - 广播 node:waiting：画布节点按 paused 着色，运行面板从实例待办里看到它；
+ *  - 超时（timeoutMs>0）到点按「拒绝」结算，流程走兜底分支；
+ *  - 运行被停止时 reject —— runner 会把它记为 skipped 而不是失败。
+ */
+function registerManual(
+  run: ActiveRun,
+  emit: (event: RunEvent) => void,
+  req: ManualWaitRequest & { nodeKey: string; nodeName: string }
+): Promise<ManualResponse> {
+  return new Promise<ManualResponse>((resolve, reject) => {
+    const entry: ManualEntry = {
+      req: {
+        runId: run.runId,
+        nodeKey: req.nodeKey,
+        nodeName: req.nodeName,
+        prompt: req.prompt,
+        requireNote: req.requireNote,
+        since: nowIso(),
+        timeoutMs: req.timeoutMs
+      },
+      complete: (response) => {
+        cleanup()
+        resolve(response)
+      },
+      fail: (error) => {
+        cleanup()
+        reject(error)
+      }
+    }
+    const cleanup = (): void => {
+      run.manualPending.delete(req.nodeKey)
+      if (entry.timer) clearTimeout(entry.timer)
+      run.controller.signal.removeEventListener('abort', onAbort)
+    }
+    const onAbort = (): void => entry.fail(new Error('运行已中止'))
+
+    if (req.timeoutMs > 0) {
+      entry.timer = setTimeout(() => entry.complete({ action: 'reject', note: '等待人工处理超时' }), req.timeoutMs)
+      entry.timer.unref?.()
+    }
+    run.controller.signal.addEventListener('abort', onAbort)
+    run.manualPending.set(req.nodeKey, entry)
+
+    emit({
+      runId: run.runId,
+      projectId: run.projectId,
+      workflowId: run.workflowId,
+      workflowName: run.workflowName,
+      type: 'node:waiting',
+      nodeKey: req.nodeKey,
+      nodeName: req.nodeName,
+      status: 'paused',
+      message: req.prompt,
+      payload: { requireNote: req.requireNote, timeoutMs: req.timeoutMs },
+      ts: nowIso()
+    })
+    broadcastInstances()
+  })
+}
+
 interface RunPlan {
   projectId: string | null
   workflowId: string | null
   workflowName: string
   projectName: string
   graph: WorkflowGraph
+  /** 运行模式：测试跟草稿、正式锁快照；嵌套项目统计工作流时用同一模式装配 */
+  mode: ProjectRunMode
+  /** 项目运行涉及的引用工作流（单工作流运行为空数组） */
+  orchestrated: Array<{ workflowId: string; workflowName: string }>
   quota: ProjectResourceQuota | null
   retryPolicy: ProjectRetryPolicy | null
   failurePolicy: ProjectFailurePolicy | null
+  popupPolicy: PopupPolicy | null
   cronExpr: string | null
   env: Record<string, string>
+}
+
+/**
+ * 一次编排运行涉及的全部引用工作流：画布上的工作流节点 + 循环体子图 +
+ * 嵌套项目内层的工作流，按 workflowId 去重。
+ * Lab「运行工作流」用这份清单计数：项目只要在跑，它包含的每个工作流都算运行中——
+ * 串行编排（maxNodeConcurrency=1）同一时刻只执行一个内层工作流，
+ * 按「此刻正在执行」数永远数不到画布全貌，用户会以为其余工作流没被运行。
+ */
+function collectOrchestratedWorkflows(
+  graph: WorkflowGraph,
+  mode: ProjectRunMode
+): Array<{ workflowId: string; workflowName: string }> {
+  const seen = new Map<string, string>()
+  const visitedProjects = new Set<string>()
+
+  const walk = (part: WorkflowGraph): void => {
+    for (const node of part.nodes) {
+      if (node.type === 'flow.workflow') {
+        const workflowId = String(node.config.workflowId ?? '')
+        if (workflowId && !seen.has(workflowId)) {
+          seen.set(workflowId, String(node.config.workflowName ?? node.name ?? workflowId))
+        }
+      } else if (node.type === 'flow.loop') {
+        // 循环体子图装在节点里（composeCanvasGraph 放进 config.body）
+        const body = node.config.body as WorkflowGraph | undefined
+        if (body?.nodes?.length) walk(body)
+      } else if (node.type === 'flow.project') {
+        // 嵌套项目：按同一模式装配子项目画布后继续向内收集（visited 防环）
+        const projectId = String(node.config.projectId ?? '')
+        if (projectId && !visitedProjects.has(projectId)) {
+          visitedProjects.add(projectId)
+          const nested = projectDao.get(projectId)
+          if (nested) walk(composeProjectGraph(nested, mode))
+        }
+      }
+    }
+  }
+
+  walk(graph)
+  return [...seen].map(([workflowId, workflowName]) => ({ workflowId, workflowName }))
 }
 
 /**
@@ -405,15 +556,20 @@ function resolveRunPlan(payload: StartRunPayload, isTest: boolean): RunPlan {
       throw new Error(`画布校验未通过：${errors.map((issue) => issue.message).join('；')}`)
     }
 
+    const mode: ProjectRunMode = isTest ? 'draft' : 'snapshot'
+    const graph = composeProjectGraph(project, mode)
     return {
       projectId: project.id,
       workflowId: null,
       workflowName: project.name,
       projectName: project.name,
-      graph: composeProjectGraph(project, isTest ? 'draft' : 'snapshot'),
+      graph,
+      mode,
+      orchestrated: collectOrchestratedWorkflows(graph, mode),
       quota: project.resource,
       retryPolicy: project.retryPolicy,
       failurePolicy: project.failurePolicy,
+      popupPolicy: project.popupPolicy,
       cronExpr: project.cronExpr,
       // 编排运行时每个被引用工作流各有自己的环境，由 flow.workflow 执行器注入
       env: {}
@@ -428,9 +584,14 @@ function resolveRunPlan(payload: StartRunPayload, isTest: boolean): RunPlan {
     workflowName: workflow.name,
     projectName: workflow.name,
     graph: workflow.draft,
+    mode: isTest ? 'draft' : 'snapshot',
+    orchestrated: [],
     quota: null,
     retryPolicy: null,
     failurePolicy: null,
+    // 单工作流运行取这条工作流自己的配置：页面工作流编辑器里点「测试运行」就是这条路，
+    // 编辑器里配的弹窗策略必须在这里生效，否则用户会觉得配置没起作用
+    popupPolicy: workflow.popupPolicy,
     cronExpr: null,
     env: activeEnvVars(workflow.environment)
   }
@@ -476,6 +637,8 @@ async function execute(
       defaultRetry: run.retryPolicy ?? undefined,
       // 项目级失败策略（M6 6.2）：失败即停 / 继续执行无依赖分支
       failurePolicy: run.failurePolicy,
+      // 项目级弹窗策略：浏览器会话据此决定是否自动关闭浮层、按哪些选择器关
+      popupPolicy: run.popupPolicy ?? undefined,
       env: run.env,
       // 节点并行度（6.2）：设置页「节点并行度」，浏览器节点在 runner 内部串行化
       concurrency: Math.max(1, settings.maxNodeConcurrency),
@@ -483,6 +646,10 @@ async function execute(
       initialInputFallback,
       signal: run.controller.signal,
       pauseGate: run.gate,
+      // 人工介入（manual.confirm）：待办挂本次运行，运行面板响应后流程继续
+      manualBridge: {
+        waitFor: (req) => registerManual(run, emit, req)
+      },
       onEvent: emit,
       /**
        * 「运行过程」面板：只有测试运行采集节点快照。
@@ -556,6 +723,9 @@ async function execute(
     })
     engineLog.error('运行异常终止', error)
   } finally {
+    // 兜底：无论怎么结束都不能留下未结算的挂起 promise（否则执行器协程泄漏）
+    for (const entry of run.manualPending.values()) entry.fail(new Error('运行已结束'))
+    run.manualPending.clear()
     clearInterval(run.flushTimer)
     clearInterval(run.metricTimer)
     flushBuffer(run)

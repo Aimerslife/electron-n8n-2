@@ -47,6 +47,12 @@ function nodeToLines(node: WorkflowNode, index: number): string[] {
   const options = timeout > 0 ? `, { timeout: ${timeout} }` : ''
 
   switch (node.type) {
+    case 'manual.confirm': {
+      // 导出脚本无法还原人工交互：醒目占位，提示使用者自行补人工确认逻辑
+      const minutes = Number(config.timeoutMinutes ?? 30)
+      const timeoutNote = minutes > 0 ? `（等待上限 ${minutes} 分钟，超时应走兜底分支）` : '（不限时）'
+      return [label, `// 人工介入${timeoutNote}：请在此处加入人工确认逻辑（如 waitPendingApproval()），确认后继续`]
+    }
     case 'browser.goto': {
       const waitUntil = String(config.waitUntil ?? 'domcontentloaded')
       return [label, `await page.goto(${quote(config.url)}, { waitUntil: ${quote(waitUntil)} })`]

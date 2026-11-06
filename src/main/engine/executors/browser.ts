@@ -4,13 +4,15 @@
  * 会话策略：一次运行内**复用同一个浏览器会话**（存在 run 级共享变量里），
  * 运行结束时由引擎统一回收 —— 避免每个节点都新开一个 Chromium 导致进程爆炸。
  */
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { Frame, FrameLocator, Locator, Page } from 'playwright-core'
 import type { NodeExecutor, RunContext } from '../registry'
-import { resolveTemplate } from '../template'
+import { resolveTemplate, unresolvedTemplates } from '../template'
 import { browserPool } from '../../playwright/pool'
 import { frameChainOf } from '../../playwright/frame-chain'
+import { selectorVariants } from '../../playwright/selector-gen'
+import { dismissPopups } from '../../playwright/popup-guard'
 import { workflowDao } from '../../store/dao/workflow.dao'
 import { BrowserSession } from '../../playwright/session'
 import { browserLog } from '../../utils/logger'
@@ -54,6 +56,13 @@ function abortableSleep(ctx: RunContext, ms: number): Promise<void> {
   })
 }
 
+/** 当前运行的浏览器会话（没碰过浏览器节点时返回 null） */
+export function sessionOf(ctx: RunContext): BrowserSession | null {
+  const sessionId = ctx.vars[SESSION_VAR]
+  if (typeof sessionId !== 'string') return null
+  return browserPool.get(sessionId) ?? null
+}
+
 export async function acquirePage(ctx: RunContext): Promise<Page> {
   const cached = ctx.vars[SESSION_VAR]
   if (typeof cached === 'string') {
@@ -90,7 +99,11 @@ export async function acquirePage(ctx: RunContext): Promise<Page> {
     headless: ctx.headless,
     // 登录态按凭证复用：同一网站的多条工作流共享一份快照
     credentialId: workflow?.credentialId ?? null,
-    defaultTimeoutMs: ctx.defaultTimeoutMs
+    defaultTimeoutMs: ctx.defaultTimeoutMs,
+    // 浮层处理跟随项目配置：缺省自动关闭（升级通知 / 系统错误提示会不定时插进来盖住目标元素），
+    // 关掉时完全交回给流程，自定义选择器用于关不掉的自定义浮层
+    autoDismissPopups: ctx.popupPolicy?.autoDismiss ?? true,
+    popupCloseSelectors: ctx.popupPolicy?.closeSelectors ?? []
   })
   ctx.vars[SESSION_VAR] = opened.sessionId
   return browserPool.require(opened.sessionId).getPage()
@@ -183,6 +196,27 @@ function screenshotDir(ctx: RunContext): string {
 }
 
 /**
+ * 选择器插值：把 `{{input.xxx}}` 换成上游数据。
+ *
+ * 数据驱动的定位必须能在选择器里引用上游字段 —— 典型场景是「在数据表格里按订单号
+ * 找到那一行」（`div.row:has-text("{{input.orderNo}}")`）。只支持静态选择器时，
+ * 批量处理只能写死某一条数据，「遍历一批单据」根本没法表达。
+ *
+ * 插值后仍有占位符说明上游缺数据：直接把缺失路径报出来，
+ * 而不是让 Playwright 抛「找不到元素」把排查方向引到选择器语法上。
+ */
+function selectorOf(ctx: RunContext, raw: unknown): string {
+  const template = String(raw ?? '')
+  if (!template.includes('{{')) return template
+  const resolved = resolveTemplate(template, ctx)
+  const missing = unresolvedTemplates(resolved)
+  if (missing.length) {
+    throw new Error(`选择器模板未能解析（上游缺少 ${missing.join('、')}）：${resolved}`)
+  }
+  return resolved
+}
+
+/**
  * 元素定位的作用域根：配置了 `frameSelector` 时先进入 iframe。
  *
  * Playwright 的 locator **不会穿透 iframe** —— `page.locator()` 只能看到主文档，
@@ -243,14 +277,228 @@ async function adoptFrameScope(
   browserLog.info(`选择器「${selector}」已自动识别为 iframe 内元素：${config.frameSelector}`)
 }
 
-/** 取节点目标元素的 locator（自动带上 iframe 作用域，必要时先探测所属 iframe） */
-async function nodeLocator(
+/* ---------------- 元素定位：候选链降级 + 运行时自愈 ---------------- */
+
+/**
+ * 解析可选的 nth 配置：同一选择器命中多个元素时按 0 基序号取第 N 个。
+ * 支持 {{input.xxx}} 模板（循环体里配合 __index / 「按文本找行号」的脚本输出
+ * 实现左右两块的行号联动）。未配置返回 undefined；配置了但解析不出非负整数直接报错，
+ * 不静默回退到第一个 —— 那等于把「点错行」伪装成「点对了」。
+ */
+function nthOf(ctx: RunContext, config: Record<string, unknown>): number | undefined {
+  const raw = config.nth
+  if (raw === undefined || raw === null || String(raw).trim() === '') return undefined
+  const resolved = resolveTemplate(String(raw), ctx).trim()
+  const value = Number(resolved)
+  if (!Number.isInteger(value) || value < 0) {
+    throw new Error(`元素序号（nth）不是有效的非负整数：${resolved}`)
+  }
+  return value
+}
+
+/** 单个降级候选的探测预算：够一次页面渲染，又不至于把失败拖成分钟级 */
+const FALLBACK_PROBE_MS = 900
+
+/** 探测状态：常规交互要可见；隐藏元素（如 input[type=file]）只能要求挂载 */
+type ProbeState = 'visible' | 'attached'
+
+/**
+ * 探测候选在当前作用域里是否可用。
+ *
+ * 先用 `isVisible()` 做即时判定（热路径，不额外等待）；未命中再给一个短预算
+ * 等它挂载/显形——页面刚导航完成时元素常常晚几十毫秒出现，直接判失败会误降级，
+ * 等于把「慢一点」变成「用错选择器」。
+ *
+ * 指定了 nth 时探测的就是第 N 个元素本身（而不是第一个）—— 否则「第一个可见、
+ * 第 N 个还没渲染」会误通过探测，把失败推迟到点击阶段。
+ */
+async function probeSelector(
+  root: Page | FrameLocator,
+  selector: string,
+  timeoutMs: number,
+  state: ProbeState,
+  nth?: number
+): Promise<boolean> {
+  let locator = root.locator(selector)
+  locator = nth !== undefined && nth >= 0 ? locator.nth(nth) : locator.first()
+  try {
+    if (state === 'visible' && (await locator.isVisible().catch(() => false))) return true
+    await locator.waitFor({ state, timeout: timeoutMs })
+    return true
+  } catch {
+    return false
+  }
+}
+
+interface ResolvedTarget {
+  locator: Locator
+  /** 实际命中的选择器：可能是主选择器、降级候选或自愈变体 */
+  selector: string
+  /** 是否降级到了备用候选 */
+  degraded: boolean
+  /** 是否由相似变体自愈命中（命中后回写配置） */
+  healed: boolean
+}
+
+/** 组装定位链：主选择器 + 拾取时带上的备用候选 */
+function locatorChain(config: Record<string, unknown>, selector: string): string[] {
+  const fallbacks = Array.isArray(config.selectorFallbacks)
+    ? config.selectorFallbacks.filter(
+        (item): item is string => typeof item === 'string' && item.trim().length > 0
+      )
+    : []
+  return [selector, ...fallbacks].filter((item) => item.trim().length > 0)
+}
+
+/**
+ * 即时探测：不等待，直接问「现在可见吗」。
+ * 布尔判定类节点（browser.check）专用——它必须快速给出答案，不能为降级探测付等待成本。
+ */
+async function firstVisibleSelector(
+  root: Page | FrameLocator,
+  selectors: string[]
+): Promise<string | null> {
+  for (const selector of selectors) {
+    if (await root.locator(selector).first().isVisible().catch(() => false)) return selector
+  }
+  return null
+}
+
+/**
+ * 取节点目标元素的 locator（自动带上 iframe 作用域，必要时先探测所属 iframe）。
+ *
+ * 三级定位（动态匹配的执行侧）：
+ * 1. 主选择器——给完整等待预算，失败前行为与改造前完全一致；
+ * 2. `config.selectorFallbacks`——拾取时回测过唯一性的高分候选，逐个短预算探测；
+ * 3. `selectorVariants(selector)`——配置的选择器全失效时按相似变体自愈
+ *    （去兄弟序 → 收窄类名 → 放宽父级 → 只看叶子）。
+ *
+ * 全部落空时交回主 locator，让动作按自己的 timeout 抛「找不到元素」——
+ * 报错信息里的选择器必须仍是用户配置的那一个，否则排查方向会被误导。
+ */
+async function resolveLocator(
   page: Page,
   config: Record<string, unknown>,
-  selector: string
-): Promise<Locator> {
+  selector: string,
+  options: { timeoutMs?: number; state?: ProbeState; nth?: number } = {}
+): Promise<ResolvedTarget> {
+  const nth = options.nth
+  const applyNth = (locator: Locator): Locator =>
+    nth !== undefined && nth >= 0 ? locator.nth(nth) : locator
   await adoptFrameScope(page, config, selector)
-  return locatorRoot(page, config).locator(selector)
+  const root = locatorRoot(page, config)
+  const state = options.state ?? 'visible'
+  const timeoutMs = options.timeoutMs ?? 15000
+  const probeMs = Math.min(FALLBACK_PROBE_MS, timeoutMs)
+
+  /**
+   * 数据驱动的选择器（含 `{{...}}`）只认它自己。
+   *
+   * 备用候选与相似变体都是「拾取那一刻这个元素」留下的静态路径；降级过去可能命中
+   * 另一行（另一条订单），属于静默点错单 —— 比直接报「找不到元素」严重得多。
+   */
+  const dynamic = `${config.selector ?? ''}${config.checkSelector ?? ''}`.includes('{{')
+  const chain = dynamic ? [selector] : locatorChain(config, selector)
+  for (let index = 0; index < chain.length; index++) {
+    const candidate = chain[index].trim()
+    if (!candidate) continue
+    const budget = index === 0 ? timeoutMs : probeMs
+    if (await probeSelector(root, candidate, budget, state, nth)) {
+      return {
+        locator: applyNth(root.locator(candidate)),
+        selector: candidate,
+        degraded: index > 0,
+        healed: false
+      }
+    }
+  }
+
+  if (!dynamic) {
+    for (const variant of selectorVariants(selector)) {
+      if (await probeSelector(root, variant, probeMs, state, nth)) {
+        return { locator: applyNth(root.locator(variant)), selector: variant, degraded: true, healed: true }
+      }
+    }
+  }
+
+  return { locator: applyNth(root.locator(selector)), selector, degraded: false, healed: false }
+}
+
+/**
+ * 自愈回写：把运行期找回的选择器写回草稿，下次运行不再走降级探测。
+ *
+ * 只改 `draft` —— 发布快照是「流程长什么样」的冻结证据，不能被运行时偷偷改写；
+ * 写回后项目画布会提示草稿领先已发布版本，由用户决定是否重新发布。
+ */
+function persistHealedSelector(
+  ctx: RunContext,
+  node: { id: string; name?: string; config: Record<string, unknown> },
+  selector: string
+): void {
+  if (!ctx.workflowId) return
+  /**
+   * 含上游数据引用的选择器绝不回写：自愈命中是「这一次」的具体值（某个订单号 / 文件名），
+   * 写回草稿等于把配置固化成那一条数据，下一批数据会全部命中同一个元素。
+   */
+  const configured = `${node.config.selector ?? ''}${node.config.checkSelector ?? ''}`
+  if (configured.includes('{{')) {
+    browserLog.info(`选择器含上游数据引用，跳过自愈回写：${selector}`)
+    return
+  }
+  const workflow = workflowDao.get(ctx.workflowId)
+  const target = workflow?.draft.nodes.find((item) => item.id === node.id)
+  if (!workflow || !target) return
+  target.config = { ...target.config, selector, selectorFallbacks: [] }
+  workflowDao.update(workflow.id, { draft: workflow.draft })
+  browserLog.info(`选择器已自愈写回「${node.name ?? node.id}」：${selector}`)
+}
+
+/** 降级 / 自愈时留下可追溯的运行日志（自愈额外回写配置） */
+function noteResolution(
+  ctx: RunContext,
+  node: { id: string; name?: string; config: Record<string, unknown> },
+  target: ResolvedTarget
+): void {
+  if (!target.degraded) return
+  const label = target.healed ? '已自愈' : '已降级到备用候选'
+  ctx.logger(`选择器${label}：${target.selector}`, { configured: node.config.selector })
+  if (target.healed) persistHealedSelector(ctx, node, target.selector)
+}
+
+/**
+ * 「点到了盖在上面的另一层」的识别特征。
+ *
+ * 只有这几类报错值得重试：元素本身在、只是被浮层挡住。
+ * 「找不到元素 / 元素不可见」属于配置或页面结构问题，重试多少次都一样。
+ */
+const OVERLAY_BLOCK_PATTERN =
+  /intercepts pointer events|not receiving pointer events|subtree intercepts|element is not stable|element is outside of the viewport|another element would receive/i
+
+function isOverlayBlock(error: unknown): boolean {
+  return error instanceof Error && OVERLAY_BLOCK_PATTERN.test(error.message)
+}
+
+/**
+ * 主动清扫一次浮层，并把页面侧累计的关闭记录写进当前节点的运行日志。
+ *
+ * 常驻脚本（popup-guard）已经在页面里监听 DOM 变化，这里额外做两件事：
+ *  1. 动作被拦下时立刻扫一遍，不必等 MutationObserver 的节拍；
+ *  2. 让「刚才有个通知被自动关掉了」可见 —— 静默吞掉弹窗，
+ *     会让「页面明明弹了错误提示，流程却当没发生」这类问题无从排查。
+ */
+async function sweepPopups(ctx: RunContext, page: Page, reason: string): Promise<void> {
+  const closed = await dismissPopups(page)
+  if (!closed.length) return
+  /**
+   * 日志必须带上「关掉的是哪个元素」：只说「关了 1 个弹窗」，用户既无法判断
+   * 是不是误杀，也没法把这层浮层加进自定义选择器。
+   */
+  const detail = closed.slice(0, 3).map((item) => {
+    const rule = item.rule === 'custom' ? '自定义选择器' : '关闭语义'
+    const target = item.containerSelector || item.container
+    return `${target}（${rule}：${item.controlSelector || item.control}）`
+  })
+  ctx.logger(`已自动关闭 ${closed.length} 个浮层弹窗（${reason}）`, detail)
 }
 
 /**
@@ -306,6 +554,15 @@ export const browserGotoExecutor: NodeExecutor = {
       | 'load'
       | 'networkidle'
     await page.goto(url, { waitUntil, timeout: ctx.defaultTimeoutMs })
+    /**
+     * 打开后如果落在登录页，说明快照过期了：有账号密码就先自己登回来再重开目标页。
+     * 重开只做一次，不做无限重试 —— 登录页仍然出现就是账号侧的问题，交给后续节点报真实错误。
+     */
+    const session = sessionOf(ctx)
+    if (session) {
+      const recovered = await session.recoverLoginIfNeeded(url).catch(() => false)
+      if (recovered) return { url: page.url() }
+    }
     return { url: page.url() }
   }
 }
@@ -316,14 +573,26 @@ export const browserClickExecutor: NodeExecutor = {
   async run(ctx, node) {
     throwIfAborted(ctx)
     const page = await acquirePage(ctx)
-    const selector = String(node.config.selector)
+    const selector = selectorOf(ctx, node.config.selector)
     const timeout = numeric(node.config.timeoutMs, ctx.defaultTimeoutMs)
-    const locator = await nodeLocator(page, node.config, selector)
-    await locator.click({
+    const target = await resolveLocator(page, node.config, selector, {
+      timeoutMs: timeout,
+      nth: nthOf(ctx, node.config)
+    })
+    noteResolution(ctx, node, target)
+    const clickOptions = {
       timeout,
       button: (node.config.button as 'left' | 'right' | 'middle') ?? 'left',
       clickCount: numeric(node.config.clickCount, 1)
-    })
+    }
+    try {
+      await target.locator.click(clickOptions)
+    } catch (error) {
+      if (!isOverlayBlock(error)) throw error
+      // 弹窗盖住了目标：关掉它再试一次；仍失败就把原始错误抛出去，不掩盖真实原因
+      await sweepPopups(ctx, page, '点击被浮层遮挡')
+      await target.locator.click(clickOptions)
+    }
     return { clicked: true }
   }
 }
@@ -334,14 +603,23 @@ export const browserFillExecutor: NodeExecutor = {
   async run(ctx, node) {
     throwIfAborted(ctx)
     const page = await acquirePage(ctx)
-    const selector = String(node.config.selector)
+    const selector = selectorOf(ctx, node.config.selector)
     const raw = node.config.value
     // 支持上游数据注入：值形如 {{input.xxx}} 时从上下文取值
     const value = resolveTemplate(String(raw ?? ''), ctx)
-    const locator = await nodeLocator(page, node.config, selector)
-    await locator.fill(value, {
-      timeout: numeric(node.config.timeoutMs, ctx.defaultTimeoutMs)
+    const timeout = numeric(node.config.timeoutMs, ctx.defaultTimeoutMs)
+    const target = await resolveLocator(page, node.config, selector, {
+      timeoutMs: timeout,
+      nth: nthOf(ctx, node.config)
     })
+    noteResolution(ctx, node, target)
+    try {
+      await target.locator.fill(value, { timeout })
+    } catch (error) {
+      if (!isOverlayBlock(error)) throw error
+      await sweepPopups(ctx, page, '输入被浮层遮挡')
+      await target.locator.fill(value, { timeout })
+    }
     return { value }
   }
 }
@@ -352,10 +630,13 @@ export const browserHoverExecutor: NodeExecutor = {
   async run(ctx, node) {
     throwIfAborted(ctx)
     const page = await acquirePage(ctx)
-    const locator = await nodeLocator(page, node.config, String(node.config.selector))
-    await locator.hover({
-      timeout: numeric(node.config.timeoutMs, ctx.defaultTimeoutMs)
+    const timeout = numeric(node.config.timeoutMs, ctx.defaultTimeoutMs)
+    const target = await resolveLocator(page, node.config, selectorOf(ctx, node.config.selector), {
+      timeoutMs: timeout,
+      nth: nthOf(ctx, node.config)
     })
+    noteResolution(ctx, node, target)
+    await target.locator.hover({ timeout })
     return { hovered: true }
   }
 }
@@ -372,10 +653,37 @@ export const browserWaitExecutor: NodeExecutor = {
       return { waited: true }
     }
     const page = await acquirePage(ctx)
-    const selector = String(node.config.selector ?? '').trim()
+    const selector = selectorOf(ctx, node.config.selector).trim()
     if (!selector) throw new Error('等待元素模式下必须提供选择器')
-    const locator = await nodeLocator(page, node.config, selector)
-    await locator.waitFor({ state: 'visible', timeout })
+    if (mode === 'hidden') {
+      /**
+       * 等元素消失。**不能走 resolveLocator**：它要求元素先可见，而这里的语义
+       * 恰恰是「元素不存在 / 不可见即满足」（元素从未存在也算满足）。
+       *
+       * 这是「提交后那一行从列表消失」的唯一可用信号 —— 用固定等待猜时间，
+       * 表格慢一拍就会在下一轮点到还没刷新的旧行。
+       */
+      await adoptFrameScope(page, node.config, selector)
+      const root = locatorRoot(page, node.config)
+      const hiddenLocator = root.locator(selector)
+      const hiddenNth = nthOf(ctx, node.config)
+      await (hiddenNth !== undefined && hiddenNth >= 0
+        ? hiddenLocator.nth(hiddenNth)
+        : hiddenLocator.first()
+      ).waitFor({ state: 'hidden', timeout })
+      return { waited: true }
+    }
+    const target = await resolveLocator(page, node.config, selector, {
+      timeoutMs: timeout,
+      nth: nthOf(ctx, node.config)
+    })
+    noteResolution(ctx, node, target)
+    /**
+     * 取第一个：等待的是「这类元素出现了没有」，而表格行 / 列表项天然是多元素，
+     * 不加 `.first()` 会直接撞上 Playwright 的 strict mode 检查
+     * （`locator resolved to 3 elements`）——「等表格渲染」这种最常见用法反而必失败。
+     */
+    await target.locator.first().waitFor({ state: 'visible', timeout })
     return { waited: true }
   }
 }
@@ -400,14 +708,16 @@ export const browserCheckExecutor: NodeExecutor = {
     throwIfAborted(ctx)
     const page = await acquirePage(ctx)
     const mode = String(node.config.mode ?? 'visible')
-    const selector = String(node.config.selector ?? '').trim()
     const value = String(node.config.value ?? '').trim()
     // 检测是「快速回答」：默认 3s，别让一个否命题把运行拖满默认的 30s
     const timeout = numeric(node.config.timeoutMs, 3000)
 
     let ok = false
     let detail = ''
+    let selector = ''
     try {
+      // 选择器可能引用上游数据：解析失败同样只是「不满足」，不能把检测变成运行失败
+      selector = selectorOf(ctx, node.config.selector).trim()
       // 元素类模式（visible / text）跟随 iframe 作用域；cookie / url 模式与 frame 无关。
       // 放在 try 内：frameSelector 写错也只是「不满足」，不能把整次运行打断。
       if (mode !== 'cookie' && mode !== 'url') await adoptFrameScope(page, node.config, selector)
@@ -420,9 +730,10 @@ export const browserCheckExecutor: NodeExecutor = {
         ok = page.url().toLowerCase().includes(value.toLowerCase())
         detail = `当前 URL：${page.url()}`
       } else if (mode === 'text') {
-        const locator = root.locator(selector).first()
-        // isVisible 是即时判断，不抛错也不等：它才是「存在吗」的正确问法
-        if (await locator.isVisible().catch(() => false)) {
+        // 即时探测整条定位链：主选择器因改版失效而备用候选仍命中时，结论不该翻转成「不满足」
+        const hit = await firstVisibleSelector(root, locatorChain(node.config, selector))
+        if (hit) {
+          const locator = root.locator(hit).first()
           const text = (await locator.innerText({ timeout }).catch(() => '')) ?? ''
           ok = text.includes(value)
           detail = `元素文本：${text.replace(/\s+/g, ' ').slice(0, 80)}`
@@ -430,7 +741,7 @@ export const browserCheckExecutor: NodeExecutor = {
           detail = '元素不可见'
         }
       } else {
-        ok = await root.locator(selector).first().isVisible().catch(() => false)
+        ok = (await firstVisibleSelector(root, locatorChain(node.config, selector))) !== null
         detail = ok ? '元素可见' : '元素不可见'
       }
     } catch (error) {
@@ -473,7 +784,7 @@ export const browserAuthExecutor: NodeExecutor = {
     const session = typeof sessionId === 'string' ? browserPool.get(sessionId) : undefined
     if (!session) throw new Error('浏览器会话不可用，无法检测登录状态')
 
-    const checkSelector = String(node.config.checkSelector ?? '').trim()
+    const checkSelector = selectorOf(ctx, node.config.checkSelector).trim()
     const loginUrl = String(node.config.loginUrl ?? '').trim()
     const loginPattern = String(node.config.loginPathPattern ?? '').trim().toLowerCase()
     const timeout = numeric(node.config.timeoutMs, 5000)
@@ -492,8 +803,10 @@ export const browserAuthExecutor: NodeExecutor = {
 
     // waitFor 而不是 isVisible：登录标记元素常在导航后异步渲染，要给它一个超时窗口
     const loginMarkVisible = async (): Promise<boolean> => {
-      const locator = await nodeLocator(page, node.config, checkSelector)
-      return locator
+      // 登录标记元素同样走定位链：主选择器因改版失效而备用候选仍命中时，
+      // 不能误判成「未登录」，否则会把已登录的运行分流到免登录分支
+      const target = await resolveLocator(page, node.config, checkSelector, { timeoutMs: timeout })
+      return target.locator
         .first()
         .waitFor({ state: 'visible', timeout })
         .then(() => true)
@@ -643,11 +956,18 @@ export const browserExtractExecutor: NodeExecutor = {
   async run(ctx, node) {
     throwIfAborted(ctx)
     const page = await acquirePage(ctx)
-    const selector = String(node.config.selector)
+    const selector = selectorOf(ctx, node.config.selector)
     const mode = String(node.config.mode ?? 'text')
     const multiple = node.config.multiple === true
     const timeout = numeric(node.config.timeoutMs, ctx.defaultTimeoutMs)
-    const locator = await nodeLocator(page, node.config, selector)
+    // 提取只要求元素存在：隐藏节点（display:none 的容器文案）同样有提取价值
+    const target = await resolveLocator(page, node.config, selector, {
+      timeoutMs: timeout,
+      state: 'attached',
+      nth: nthOf(ctx, node.config)
+    })
+    noteResolution(ctx, node, target)
+    const locator = target.locator
 
     if (!multiple) {
       await locator.first().waitFor({ state: 'attached', timeout })
@@ -678,10 +998,15 @@ export const browserScreenshotExecutor: NodeExecutor = {
     throwIfAborted(ctx)
     const page = await acquirePage(ctx)
     const file = join(screenshotDir(ctx), `${ctx.runId}-${node.id}.png`)
-    const selector = String(node.config.selector ?? '').trim()
+    const selector = selectorOf(ctx, node.config.selector).trim()
     if (selector) {
-      const locator = await nodeLocator(page, node.config, selector)
-      await locator.screenshot({ path: file })
+      const target = await resolveLocator(page, node.config, selector, {
+        timeoutMs: ctx.defaultTimeoutMs,
+        state: 'attached',
+        nth: nthOf(ctx, node.config)
+      })
+      noteResolution(ctx, node, target)
+      await target.locator.screenshot({ path: file })
     } else {
       await page.screenshot({ path: file, fullPage: node.config.fullPage === true })
     }
@@ -694,7 +1019,8 @@ export const browserScreenshotExecutor: NodeExecutor = {
  *
  * `suggestedFilename()` 来自服务端 `Content-Disposition`，完全由远端控制：
  * 出现 `..\\`、绝对路径或盘符时，直接 join 会把文件写出下载目录（甚至覆盖系统文件）。
- * 这里只取 basename，并剔除 Windows 不允许的字符。
+ * 这里先统一斜杠再取 basename（顺带消掉 Linux 的 `/` 分隔符），并剔除各平台
+ * 文件名不允许的字符（Windows 保留字符 + 控制字符）。
  */
 function safeFileName(raw: string, fallback: string): string {
   const name = basename(raw.replace(/\\/g, '/'))
@@ -712,8 +1038,18 @@ export const browserDownloadExecutor: NodeExecutor = {
     const page = await acquirePage(ctx)
     const timeout = numeric(node.config.timeoutMs, 60_000)
     const downloadPromise = page.waitForEvent('download', { timeout })
-    const trigger = await nodeLocator(page, node.config, String(node.config.selector))
-    await trigger.click({ timeout })
+    const resolved = await resolveLocator(page, node.config, selectorOf(ctx, node.config.selector), {
+      timeoutMs: timeout,
+      nth: nthOf(ctx, node.config)
+    })
+    noteResolution(ctx, node, resolved)
+    try {
+      await resolved.locator.click({ timeout })
+    } catch (error) {
+      if (!isOverlayBlock(error)) throw error
+      await sweepPopups(ctx, page, '下载点击被浮层遮挡')
+      await resolved.locator.click({ timeout })
+    }
     const download = await downloadPromise
     const dir = join(ctx.downloadDir, 'downloads')
     mkdirSync(dir, { recursive: true })
@@ -727,37 +1063,135 @@ export const browserDownloadExecutor: NodeExecutor = {
 }
 
 /**
+ * 内联文件内容解码：接受纯 base64，也接受 data URL（`data:image/png;base64,...`）。
+ *
+ * base64 里可能夹带换行（邮件 / JSON 里常见），统一剔除后再解码。
+ *
+ * 兜底：上游常把 html2png 的返回对象整体插进来（`{{input.img}}` 指向
+ * `{image, path, width, height}` 而非 `.image`），模板引擎 JSON.stringify 后
+ * data URL 被裹在中间 —— base64 解码器会跳过非法字符继续解码，`{"image":"`
+ * 与 `data:image/png;base64,` 里的合法字符恰好凑成 24 个（6 组），
+ * 解出 18 字节垃圾前缀贴在 PNG 头上，上传出去就是「破损图片」。
+ * 这里主动把 data URL 主体抽出来，写错脚本也能传对图。
+ */
+function inlinePayload(raw: string): { base64: string; rescued: boolean } {
+  const wrapped = /data:[\w.+-]+\/[\w.+-]+;base64,([A-Za-z0-9+/=]+)/.exec(raw)
+  if (wrapped && wrapped.index > 0) {
+    return { base64: wrapped[1].replace(/\s+/g, ''), rescued: true }
+  }
+  return { base64: raw.replace(/^data:[^,]*,/, '').replace(/\s+/g, ''), rescued: false }
+}
+
+function decodeInlineFile(raw: string): Buffer {
+  const cleaned = inlinePayload(raw).base64
+  if (!cleaned) throw new Error('内联文件内容为空')
+  const buffer = Buffer.from(cleaned, 'base64')
+  if (!buffer.length) throw new Error('内联文件内容不是有效的 base64')
+  return buffer
+}
+
+/**
+ * 内联上传的文件名。
+ *
+ * 页面上的文件名是「上传成功」最常被断言的依据（`getByText("订单号.png")`），
+ * 而 `setInputFiles(path)` 直接用磁盘文件名当 `File.name` —— 所以落盘时必须
+ * 用目标文件名，不能加时间戳前缀污染它。
+ */
+function inlineUploadName(
+  ctx: RunContext,
+  node: { id: string; config: Record<string, unknown> }
+): string {
+  const template = String(node.config.fileName ?? '').trim()
+  if (template) {
+    const resolved = resolveTemplate(template, ctx)
+    const missing = unresolvedTemplates(resolved)
+    if (missing.length) {
+      throw new Error(`文件名模板未能解析（上游缺少 ${missing.join('、')}）：${resolved}`)
+    }
+    return safeFileName(resolved, `${node.id}.bin`)
+  }
+  // 没配文件名时按 data URL 头里的 MIME 给个可读扩展名
+  const mime = /^data:([^;,]+)/i.exec(String(node.config.fileBase64 ?? '').trim())?.[1] ?? ''
+  const ext = mime.includes('/')
+    ? (mime.split('/')[1] ?? 'bin').replace(/^x-/, '').replace('jpeg', 'jpg')
+    : 'bin'
+  return `upload-${node.id}.${ext}`
+}
+
+/**
  * 上传文件到页面的 <input type="file">（M7 上传类）。
  *
  * 用 setInputFiles 而不是模拟点击文件选择框：原生文件对话框不属于页面，
  * Playwright 也接管不了；setInputFiles 对隐藏输入框同样有效。
- * 多文件用换行/逗号分隔，路径支持 {{input.xxx}} 注入。
+ *
+ * 两种来源：
+ *  - `filePath`：本地绝对路径，多文件用换行 / 逗号分隔（支持 {{input.xxx}}）；
+ *  - `fileBase64`：上游直接给文件内容（如接口返回的图片 base64）。
+ *    setInputFiles 只接受路径，所以先落到本次运行的 `uploads/` 再交给它 ——
+ *    落盘而非内存 Buffer 的代价很小，换来的是运行产物可回看（这次到底传了什么）。
  */
 export const browserUploadExecutor: NodeExecutor = {
   type: 'browser.upload',
   validate: (node) => {
     const errors: string[] = []
     if (!String(node.config.selector ?? '').trim()) errors.push('文件输入框选择器不能为空')
-    if (!String(node.config.filePath ?? '').trim()) errors.push('本地文件路径不能为空')
+    const hasPath = Boolean(String(node.config.filePath ?? '').trim())
+    const hasInline = Boolean(String(node.config.fileBase64 ?? '').trim())
+    if (!hasPath && !hasInline) errors.push('请提供本地文件路径或内联文件内容')
+    if (hasPath && hasInline) errors.push('本地文件与内联文件内容只能填一项')
     return errors
   },
   async run(ctx, node) {
     throwIfAborted(ctx)
-    const page = await acquirePage(ctx)
-    const timeout = numeric(node.config.timeoutMs, ctx.defaultTimeoutMs)
-    const raw = resolveTemplate(String(node.config.filePath), ctx)
-    const paths = raw
+    const rawPaths = resolveTemplate(String(node.config.filePath ?? ''), ctx)
+    const paths = rawPaths
       .split(/[\r\n,]+/)
       .map((item) => item.trim())
       .filter(Boolean)
-    if (!paths.length) throw new Error('本地文件路径解析为空')
+    const inline = resolveTemplate(String(node.config.fileBase64 ?? ''), ctx).trim()
+    if (paths.length && inline) {
+      throw new Error('「本地文件」与「文件内容」只能填一项：请清空其中一个')
+    }
+    if (!paths.length && !inline) {
+      throw new Error('请提供本地文件路径或内联文件内容')
+    }
 
     const missing = paths.filter((item) => !existsSync(item))
     if (missing.length) throw new Error(`本地文件不存在：${missing.join('、')}`)
 
-    const locator = await nodeLocator(page, node.config, String(node.config.selector))
-    await locator.setInputFiles(paths.length === 1 ? paths[0] : paths, { timeout })
-    return { path: paths.length === 1 ? paths[0] : paths }
+    const page = await acquirePage(ctx)
+    const timeout = numeric(node.config.timeoutMs, ctx.defaultTimeoutMs)
+
+    let files = paths
+    if (inline) {
+      const name = inlineUploadName(ctx, node)
+      const dir = join(ctx.downloadDir, 'uploads')
+      mkdirSync(dir, { recursive: true })
+      const saved = join(dir, name)
+      const payload = inlinePayload(inline)
+      if (payload.rescued) {
+        ctx.logger(
+          '文件内容里裹着序列化对象（上游多半把 html2png 返回的 {image,...} 整体传了下来而非 .image），已自动提取其中的 data URL；建议改上游脚本：img 取 result.image',
+          { level: 'warn' }
+        )
+      }
+      writeFileSync(saved, decodeInlineFile(inline))
+      files = [saved]
+      ctx.logger(`已把内联内容落盘为上传文件：${name}`, { path: saved })
+    }
+
+    // 文件输入框常被 CSS 隐藏，探测只能要求「挂载」而不是「可见」
+    const target = await resolveLocator(page, node.config, selectorOf(ctx, node.config.selector), {
+      timeoutMs: timeout,
+      state: 'attached',
+      nth: nthOf(ctx, node.config)
+    })
+    noteResolution(ctx, node, target)
+    await target.locator.setInputFiles(files.length === 1 ? files[0] : files, { timeout })
+    return {
+      path: files.length === 1 ? files[0] : files,
+      name: files.length === 1 ? basename(files[0]) : files.map((item) => basename(item))
+    }
   }
 }
 

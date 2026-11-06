@@ -102,7 +102,8 @@ export const workflowRefExecutor: NodeExecutor = {
      * 即使跑的是发布快照，环境变量也取**当前值** —— 域名/密钥属于部署配置，
      * 发布锁定的应该是「流程长什么样」，而不是把上一次的环境变量一起冻住。
      */
-    const linkedEnv = activeEnvVars(workflowDao.get(config.workflowId)?.environment)
+    const linkedWorkflow = workflowDao.get(config.workflowId)
+    const linkedEnv = activeEnvVars(linkedWorkflow?.environment)
 
     engineLog.debug('编排节点开始', {
       node: node.name,
@@ -132,14 +133,22 @@ export const workflowRefExecutor: NodeExecutor = {
       maxPages: ctx.maxPages,
       // 项目级重试向内层传递：重试的真正粒度是「工作流里的节点」，而不是整个工作流
       defaultRetry: ctx.defaultRetry,
+      // 弹窗策略跟着被引用工作流走：同一项目里不同站点的浮层形态完全不同，
+      // 用外层项目的一套配置去关内层页面只会误判。每条工作流各开一个浏览器会话，
+      // 所以内层换策略不会影响外层已经开着的页面。
+      popupPolicy: linkedWorkflow?.popupPolicy,
       env: linkedEnv,
       concurrency: 1,
       initialInput: ctx.inputs.input,
       // 连同兜底完整输出一起转发：外层 input 被画布连线收窄过（见 RunContext.inputFallbacks）
       initialInputFallback: ctx.inputFallbacks?.input,
       signal: ctx.signal,
-      // 转发外层的暂停闸门：暂停在**内层节点边界**生效，与单工作流运行的语义一致
-      pauseGate: { wait: ctx.waitIfPaused },
+      // 转发外层的暂停闸门：wait 负责节点边界挂起，onPause 让内层可中断节点
+      // （等待/提取/导航）也能被立即打断——只传 wait 的话，循环体引用的子工作流
+      // 要等当前节点跑完才响应暂停，用户看到的就是「点了暂停还在跑」
+      pauseGate: { wait: ctx.waitIfPaused, onPause: ctx.onPauseRequest },
+      // 人工介入待办统一挂外层运行：内层 manual.confirm 复用外层的桥
+      manualBridge: ctx.manual,
       onEvent: (event) => {
         // 内层步骤以日志形式留痕（日志中心可下钻），画布只按画布节点着色
         if (event.type === 'node:start') {

@@ -35,7 +35,17 @@ export async function findWorkflowContext(
   const projects = await api.project.list().catch(() => [] as Project[])
   let fallback: { projectId: string; nodeKey: string } | null = null
   for (const project of projects) {
-    const node = project.canvas.nodes.find((item) => item.workflowId === workflowId)
+    let node = project.canvas.nodes.find((item) => item.workflowId === workflowId)
+    // 循环体内部引用：key 带「循环节点key//」前缀，反查同样认领（编辑器据此取迭代数据）
+    if (!node) {
+      for (const item of project.canvas.nodes) {
+        const inner = item.control?.body?.nodes.find((child) => child.workflowId === workflowId)
+        if (inner) {
+          node = { ...inner, nodeKey: `${item.nodeKey}//${inner.nodeKey}` }
+          break
+        }
+      }
+    }
     if (!node) continue
     const hit = { projectId: project.id, nodeKey: node.nodeKey }
     if (project.lastTestRunId) return hit
@@ -48,6 +58,10 @@ export async function findWorkflowContext(
 export async function loadInputPort(projectId: string, nodeKey: string): Promise<InputPortState> {
   const project = await api.project.get(projectId).catch(() => null)
   if (!project) return { status: 'no-run' }
+
+  // 循环体内部节点：key 是「循环节点key//内部key」，连线在 body 子画布里
+  const sep = nodeKey.indexOf('//')
+  if (sep > 0) return loadBodyInputPort(project, nodeKey.slice(0, sep), nodeKey.slice(sep + 2))
 
   const edges = project.canvas.edges.filter(
     (edge) => edge.target === nodeKey && (!edge.targetHandle || edge.targetHandle === 'input')
@@ -67,6 +81,63 @@ export async function loadInputPort(projectId: string, nodeKey: string): Promise
   let fullOutput: Record<string, unknown> = {}
   for (const edge of edges) {
     const output = stripSidecar(outputs[edge.source])
+    if (output === undefined) continue
+    fullOutput = (output ?? {}) as Record<string, unknown>
+    input = fullOutput
+  }
+  return { status: 'ok', input, fullOutput, inputPortKey: undefined }
+}
+
+/**
+ * 循环体内部节点的 input 解析。
+ *
+ * 引擎执行时循环体里每个节点对每一项各跑一遍，节点在 nodeOutputs 里留下的是
+ * 最后一轮的结果；编辑器测试运行取数据要对齐「首轮」语义：
+ *  - 内部首节点（无 body 入边）：input 是迭代数组的第一项 —— 从循环节点输出里
+ *    取 items[0]（done 汇总 `{done:{items,…}}` 与运行摘要 `{items,…}` 两种形态都认）；
+ *  - 内部非首节点：取 body 上游节点（复合 key）最近一轮的输出，供 {{input.x}} 引用预览。
+ */
+async function loadBodyInputPort(
+  project: Project,
+  forKey: string,
+  innerKey: string
+): Promise<InputPortState> {
+  const owner = project.canvas.nodes.find((node) => node.nodeKey === forKey)
+  const body = owner?.control?.body
+  if (!body) return { status: 'no-upstream' }
+
+  if (!project.lastTestRunId) return { status: 'no-run' }
+  const detail = await api.log.detail(project.lastTestRunId).catch(() => null)
+  const outputs =
+    (detail?.record.context as { nodeOutputs?: Record<string, unknown> } | null)?.nodeOutputs ?? {}
+  if (!outputs[forKey]) return { status: 'no-run' }
+
+  const incoming = body.edges.filter((edge) => edge.target === innerKey)
+  if (!incoming.length) {
+    // 内部首节点：直接吃迭代项 —— 给上游数组的第一项
+    const loopOutput = outputs[forKey] as { done?: { items?: unknown[] }; items?: unknown[] } | null
+    const items = loopOutput?.done?.items ?? loopOutput?.items
+    if (!Array.isArray(items) || !items.length) return { status: 'no-run' }
+    const first = items[0]
+    return {
+      status: 'ok',
+      input: first,
+      fullOutput: (first && typeof first === 'object' && !Array.isArray(first)
+        ? (first as Record<string, unknown>)
+        : { value: first }) as Record<string, unknown>,
+      inputPortKey: undefined
+    }
+  }
+
+  // 内部非首节点：取 body 上游节点的最近一轮输出
+  const sources = incoming
+    .map((edge) => edge.source)
+    .filter((source) => `${forKey}//${source}` in outputs)
+  if (!sources.length) return { status: 'no-run' }
+  let input: unknown
+  let fullOutput: Record<string, unknown> = {}
+  for (const source of sources) {
+    const output = stripSidecar(outputs[`${forKey}//${source}`])
     if (output === undefined) continue
     fullOutput = (output ?? {}) as Record<string, unknown>
     input = fullOutput

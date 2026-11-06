@@ -8,6 +8,7 @@ import { computed, ref } from 'vue'
 import type {
   Project,
   ProjectCanvas,
+  ProjectControlConfig,
   ProjectIssue,
   ProjectValidation,
   Workflow,
@@ -15,14 +16,14 @@ import type {
   WorkflowType,
   WorkflowVersion
 } from '@shared/types'
-import { PROJECT_PORTS, deriveWorkflowPorts, findPort, type WorkflowPorts } from '@shared/port'
+import { PROJECT_PORTS, controlPorts, deriveWorkflowPorts, findPort, type WorkflowPorts } from '@shared/port'
 import { api } from '@/lib/api'
 import { deepClone } from '@/lib/clone'
 
-/** 画布节点的解析结果：工作流 / 子项目 + 端口 + 快照状态 */
+/** 画布节点的解析结果：工作流 / 子项目 / 控制节点 + 端口 + 快照状态 */
 export interface ProjectNodeState {
   nodeKey: string
-  kind: 'workflow' | 'project'
+  kind: 'workflow' | 'project' | 'control'
   workflowId: string | null
   /** kind = project 时指向被嵌套的项目 */
   projectId: string | null
@@ -35,6 +36,8 @@ export interface ProjectNodeState {
   pinnedVersion: number | null
   /** 工作流草稿比锁定快照更新 */
   draftBehind: boolean
+  /** kind = control 时的控制流配置 */
+  control: ProjectControlConfig | null
 }
 
 function newKey(prefix: string): string {
@@ -85,8 +88,13 @@ export const useProjectStore = defineStore('project', () => {
     const ids = [
       ...new Set(
         list
-          .filter((node) => node.kind !== 'project' && node.workflowId)
-          .map((node) => node.workflowId as string)
+          .flatMap((node) => [
+          ...(node.kind !== 'project' && node.workflowId ? [node.workflowId] : []),
+          // 循环体内的引用同样要解析：body 里的节点卡也要显示名字与端口
+          ...(node.control?.body?.nodes ?? [])
+            .filter((inner) => inner.kind !== 'project' && inner.workflowId)
+            .map((inner) => inner.workflowId as string)
+          ])
       )
     ]
     const detail = new Map<string, { workflow: Workflow | null; versions: WorkflowVersion[] }>()
@@ -101,12 +109,12 @@ export const useProjectStore = defineStore('project', () => {
       })
     )
 
-    const next: Record<string, ProjectNodeState> = {}
-    for (const node of list) {
+    /** 生成引用节点（workflow / project）的状态；bodyKey 传入时用于循环体内的节点 */
+    const buildRefState = (node: ProjectCanvas['nodes'][number], bodyKey: string | null): ProjectNodeState => {
       if (node.kind === 'project') {
         const nested = projects.value.find((item) => item.id === node.projectId) ?? null
-        next[node.nodeKey] = {
-          nodeKey: node.nodeKey,
+        return {
+          nodeKey: bodyKey ? `${bodyKey}//${node.nodeKey}` : node.nodeKey,
           kind: 'project',
           workflowId: null,
           projectId: node.projectId,
@@ -116,15 +124,15 @@ export const useProjectStore = defineStore('project', () => {
           type: null,
           ports: PROJECT_PORTS,
           pinnedVersion: null,
-          draftBehind: false
+          draftBehind: false,
+          control: null
         }
-        continue
       }
       const found = detail.get(node.workflowId ?? '')
       const workflow = found?.workflow ?? null
       const version = found?.versions.find((item) => item.id === node.versionId) ?? null
-      next[node.nodeKey] = {
-        nodeKey: node.nodeKey,
+      return {
+        nodeKey: bodyKey ? `${bodyKey}//${node.nodeKey}` : node.nodeKey,
         kind: 'workflow',
         workflowId: node.workflowId,
         projectId: null,
@@ -134,8 +142,38 @@ export const useProjectStore = defineStore('project', () => {
         type: workflow?.type ?? null,
         ports: deriveWorkflowPorts(workflow),
         pinnedVersion: version?.version ?? null,
-        draftBehind: !!(workflow && version && workflow.updatedAt > version.publishedAt)
+        draftBehind: !!(workflow && version && workflow.updatedAt > version.publishedAt),
+        control: null
       }
+    }
+
+    const next: Record<string, ProjectNodeState> = {}
+    for (const node of list) {
+      // 控制节点：端口由形态决定；循环体内的引用解析成 `循环节点key//内部key` 的状态
+      if (node.kind === 'control') {
+        const control = node.control ?? null
+        const ports = controlPorts(control?.type ?? 'for')
+        next[node.nodeKey] = {
+          nodeKey: node.nodeKey,
+          kind: 'control',
+          workflowId: null,
+          projectId: null,
+          versionId: null,
+          workflow: null,
+          name: control?.name || (control?.type === 'if' ? '条件节点' : '循环节点'),
+          type: null,
+          ports,
+          pinnedVersion: null,
+          draftBehind: false,
+          control
+        }
+        for (const inner of control?.body?.nodes ?? []) {
+          const state = buildRefState(inner, node.nodeKey)
+          next[state.nodeKey] = state
+        }
+        continue
+      }
+      next[node.nodeKey] = buildRefState(node, null)
     }
     nodeStates.value = next
   }
@@ -244,6 +282,123 @@ export const useProjectStore = defineStore('project', () => {
     return nodeKey
   }
 
+  /** 加入控制节点（循环 / 条件）：循环带空循环体，条件带空表达式待配置；name 留空用默认名 */
+  function addControlNode(type: 'for' | 'if', position: { x: number; y: number }, name?: string): string | null {
+    if (!project.value) return null
+    const nodeKey = newKey('pk')
+    const display = name?.trim() || undefined
+    const control: ProjectControlConfig =
+      type === 'for'
+        ? {
+            type: 'for',
+            name: display ?? '循环节点',
+            items: 'input',
+            maxIterations: 100,
+            continueOnError: false,
+            body: { nodes: [], edges: [] }
+          }
+        : { type: 'if', name: display ?? '条件节点', expression: '' }
+    project.value.canvas.nodes.push({
+      nodeKey,
+      kind: 'control',
+      workflowId: null,
+      projectId: null,
+      versionId: null,
+      control,
+      position
+    })
+    void resolveNodes().then(() => scheduleSave())
+    return nodeKey
+  }
+
+  /** 找到控制节点（可穿透到循环体内查）：返回 [宿主画布引用, 画布节点] */
+  function locateControl(nodeKey: string): { canvas: ProjectCanvas; node: ProjectCanvas['nodes'][number] } | null {
+    if (!project.value) return null
+    const direct = project.value.canvas.nodes.find((item) => item.nodeKey === nodeKey)
+    if (direct) return { canvas: project.value.canvas, node: direct }
+    for (const top of project.value.canvas.nodes) {
+      const body = top.control?.body
+      if (!body) continue
+      const inner = body.nodes.find((item) => item.nodeKey === nodeKey)
+      if (inner) return { canvas: body, node: inner }
+    }
+    return null
+  }
+
+  /** 更新控制节点配置（表达式 / 名称 / 迭代参数等）：检查器表单入口 */
+  function updateControl(nodeKey: string, patch: Partial<ProjectControlConfig>): void {
+    const hit = locateControl(nodeKey)
+    if (!hit || hit.node.kind !== 'control' || !hit.node.control) return
+    hit.node.control = { ...hit.node.control, ...patch }
+    void resolveNodes().then(() => scheduleSave())
+  }
+
+  /** 向循环体加入引用节点 */
+  function addBodyNode(
+    forKey: string,
+    ref: { workflowId?: string; projectId?: string },
+    position: { x: number; y: number }
+  ): string | null {
+    if (!project.value) return null
+    const owner = project.value.canvas.nodes.find((item) => item.nodeKey === forKey)
+    if (!owner?.control?.body) return null
+    const nodeKey = newKey('pk')
+    owner.control.body.nodes.push({
+      nodeKey,
+      kind: ref.projectId ? 'project' : 'workflow',
+      workflowId: ref.workflowId ?? null,
+      projectId: ref.projectId ?? null,
+      versionId: null,
+      position
+    })
+    void resolveNodes().then(() => scheduleSave())
+    return nodeKey
+  }
+
+  function removeBodyNode(forKey: string, nodeKey: string): void {
+    const owner = project.value?.canvas.nodes.find((item) => item.nodeKey === forKey)
+    const body = owner?.control?.body
+    if (!body) return
+    body.nodes = body.nodes.filter((node) => node.nodeKey !== nodeKey)
+    body.edges = body.edges.filter((edge) => edge.source !== nodeKey && edge.target !== nodeKey)
+    scheduleSave()
+  }
+
+  function connectBody(
+    forKey: string,
+    connection: { source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null }
+  ): void {
+    const owner = project.value?.canvas.nodes.find((item) => item.nodeKey === forKey)
+    const body = owner?.control?.body
+    if (!body) return
+    body.edges.push({
+      id: newKey('pe'),
+      source: connection.source,
+      sourceHandle: connection.sourceHandle ?? null,
+      target: connection.target,
+      targetHandle: connection.targetHandle ?? null
+    })
+    scheduleSave()
+  }
+
+  function disconnectBody(forKey: string, edgeId: string): void {
+    const owner = project.value?.canvas.nodes.find((item) => item.nodeKey === forKey)
+    const body = owner?.control?.body
+    if (!body) return
+    body.edges = body.edges.filter((edge) => edge.id !== edgeId)
+    scheduleSave()
+  }
+
+  function moveBodyNode(forKey: string, nodeKey: string, position: { x: number; y: number }): void {
+    const owner = project.value?.canvas.nodes.find((item) => item.nodeKey === forKey)
+    const body = owner?.control?.body
+    if (!body) return
+    const node = body.nodes.find((item) => item.nodeKey === nodeKey)
+    if (!node) return
+    node.position = position
+    scheduleSave()
+  }
+
   function removeNode(nodeKey: string): void {
     if (!project.value) return
     project.value.canvas.nodes = project.value.canvas.nodes.filter((node) => node.nodeKey !== nodeKey)
@@ -337,6 +492,13 @@ export const useProjectStore = defineStore('project', () => {
     scheduleSave,
     addNode,
     addProjectNode,
+    addControlNode,
+    updateControl,
+    addBodyNode,
+    removeBodyNode,
+    connectBody,
+    disconnectBody,
+    moveBodyNode,
     removeNode,
     connect,
     disconnect,

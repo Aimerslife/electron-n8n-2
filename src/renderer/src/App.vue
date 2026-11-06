@@ -8,6 +8,7 @@ import StatusBar from '@/components/shell/StatusBar.vue'
 import RobotGlow from '@/components/shell/RobotGlow.vue'
 import TooltipLayer from '@/components/shell/TooltipLayer.vue'
 import WindowControls from '@/components/shell/WindowControls.vue'
+import CommandPalette from '@/components/shell/CommandPalette.vue'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import { useRunStore } from '@/stores/run'
@@ -67,5 +68,7 @@ onBeforeUnmount(() => {
   <ConfirmDialog />
   <!-- title 气泡统一由自制层显示：Chromium 原生气泡不可换肤，长文本还会撑成大片灰白 -->
   <TooltipLayer />
+  <!-- 命令面板：组件常驻（全局快捷键监听不能随显隐装卸），浮层 DOM 由 v-if 控制 -->
+  <CommandPalette />
   <WindowControls v-if="fullscreen" class="fixed right-2 top-2 z-[80]" />
 </template>

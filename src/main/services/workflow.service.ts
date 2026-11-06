@@ -78,6 +78,7 @@ export const workflowService = {
       loginMode: payload.loginMode,
       credentialId: payload.credentialId,
       environment: payload.environment,
+      popupPolicy: payload.popupPolicy,
       archived: payload.archived
     })
     if (!next) throw new Error('工作流不存在')

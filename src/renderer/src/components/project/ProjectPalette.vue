@@ -28,7 +28,11 @@ import UiIcon from '@/ui/UiIcon.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import type { IconName } from '@/ui/icons'
 
-const props = defineProps<{ workflows: WorkflowSummary[]; projects: Project[]; currentProjectId?: string }>()
+const props = defineProps<{
+  workflows: WorkflowSummary[]
+  projects: Project[]
+  currentProjectId?: string
+}>()
 const emit = defineEmits<{
   add: [workflowId: string]
   addProject: [projectId: string]
@@ -115,10 +119,10 @@ const PROJECT_STATUS_LABEL: Record<string, string> = {
                   @dragstart="onProjectDragStart($event, item.id)"
                   @click="emit('addProject', item.id)"
                 >
-                  <span class="text-[11px] ml-[6px]">{{ item.name }}</span>
+                  <span class="ml-[6px] min-w-0 flex-1 truncate text-[11px]" :title="item.name">{{ item.name }}</span>
                 </SidebarMenuButton>
                 <SidebarMenuBadge>
-                  <span class="text-[10px]">{{ PROJECT_STATUS_LABEL[item.status] ?? item.status }}</span>
+                  <span class="whitespace-nowrap text-[10px]">{{ PROJECT_STATUS_LABEL[item.status] ?? item.status }}</span>
                 </SidebarMenuBadge>
               </SidebarMenuItem>
             </SidebarMenu>
@@ -140,9 +144,9 @@ const PROJECT_STATUS_LABEL: Record<string, string> = {
                   @dragstart="onDragStart($event, item.id)"
                   @click="emit('add', item.id)"
                 >
-                  <span class="text-[11px] ml-[6px]">{{ item.name }}</span>
+                  <span class="ml-[6px] min-w-0 flex-1 truncate text-[11px]" :title="item.name">{{ item.name }}</span>
                 </SidebarMenuButton>
-                <SidebarMenuBadge><span class="text-[10px]">{{ item.nodeCount }}步</span></SidebarMenuBadge>
+                <SidebarMenuBadge><span class="whitespace-nowrap text-[10px]">{{ item.nodeCount }}步</span></SidebarMenuBadge>
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>

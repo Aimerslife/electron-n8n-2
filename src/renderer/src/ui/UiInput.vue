@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 输入框（内部使用 PrimeVue InputText / Textarea）。
- * Aura 规范：白底 + 1px hairline + 8px 圆角 + 32px 高，padding 0 10px。
+ * Aura 规范：白底 + 1px hairline + 5px 圆角 + 36px 高（sm 32px），padding 0 10px。
  *  - 悬停：描边转 #cbd5e1
  *  - 聚焦：描边转 #94a3b8 **并且**叠一层 3px 柔和外环（不是反色内嵌环）
  *  - 占位符 #94a3b8；值文本走 --fs-control（12px）
@@ -90,7 +90,7 @@ const chromePt = {
 
 <template>
   <div
-    class="text-[12px] inline-flex items-center gap-[6px] min-w-0 border border-hairline rounded-[var(--r-field)] bg-surface px-[10px] transition-[border-color,box-shadow] duration-[var(--t-fast)] focus-within:border-[var(--ring-border)] focus-within:[box-shadow:0_0_0_3px_var(--ring-color)]"
+    class="text-[12px] inline-flex items-center gap-[6px] min-w-0 border border-hairline rounded-[var(--r-input)] bg-surface py-[5px] px-[7px] transition-[border-color,box-shadow] duration-[var(--t-fast)] focus-within:border-[var(--ring-border)] focus-within:[box-shadow:0_0_0_3px_var(--ring-color)]"
     :class="[
       heightClass,
       block && 'flex w-full',

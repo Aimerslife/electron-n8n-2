@@ -35,6 +35,43 @@ export const useRunStore = defineStore('run', () => {
 
   const pendingCount = computed(() => pendingRuns.value.length)
 
+  /**
+   * 刚结束运行的余晖（工作区类型徽标绿光用）。
+   *
+   * 快速工作流（单工作流测试运行往往 <3s）跑完时，用户多半还没切到工作区页，
+   * 只按「实例还在运行」亮灯的话绿光永远看不见。run:end 时把该 run 涉及的
+   * 工作流记在这里（结束时刻），视图层据此在余晖窗口内继续闪烁。
+   */
+  const GLOW_AFTERGLOW_MS = 12_000
+  const recentGlow = reactive<Record<string, number>>({})
+  /** runId → 该 run 涉及的工作流 id（run:start 记下，run:end 写入余晖） */
+  const runWorkflows: Record<string, string[]> = {}
+
+  function trackRunWorkflows(runId: string, projectId: string | null, workflowId: string | null): void {
+    const ids = new Set<string>()
+    if (workflowId) ids.add(workflowId)
+    // 项目运行：实例投影可能尚未广播（采样节拍），拿得到就把编排引用一起记上
+    const live = instances.value.find((item) => item.runId === runId)
+    if (live?.workflowId) ids.add(live.workflowId)
+    for (const ref of live?.orchestrated ?? []) ids.add(ref.workflowId)
+    if (ids.size) runWorkflows[runId] = [...ids]
+    void projectId
+  }
+
+  function markRunEnded(runId: string): void {
+    const ids = runWorkflows[runId]
+    delete runWorkflows[runId]
+    if (!ids) return
+    const now = Date.now()
+    for (const id of ids) recentGlow[id] = now
+  }
+
+  /** 余晖是否仍然有效（视图的时钟跳动的驱动下查询） */
+  function inGlowAfterglow(workflowId: string, now: number): boolean {
+    const endedAt = recentGlow[workflowId]
+    return endedAt !== undefined && now - endedAt < GLOW_AFTERGLOW_MS
+  }
+
   function cardKey(instance: RunInstance): string {
     return instance.projectId ?? instance.runId
   }
@@ -132,7 +169,16 @@ export const useRunStore = defineStore('run', () => {
     await refresh()
   }
 
-  const NODE_EVENT_TYPES: RunEvent['type'][] = ['node:start', 'node:success', 'node:failed']
+  /** 人工介入响应（manual.confirm）：主进程校验（requireNote 等）失败会抛错 */
+  async function respond(
+    runId: string,
+    payload: { nodeKey: string; action: 'confirm' | 'reject'; note?: string }
+  ): Promise<void> {
+    await api.run.respond(runId, payload)
+    await refresh()
+  }
+
+  const NODE_EVENT_TYPES: RunEvent['type'][] = ['node:start', 'node:waiting', 'node:success', 'node:failed']
 
   function pushEvent(event: RunEvent): void {
     if (event.nodeKey && event.status && NODE_EVENT_TYPES.includes(event.type)) {
@@ -155,12 +201,21 @@ export const useRunStore = defineStore('run', () => {
           pendingRuns.value = pendingRuns.value.filter((id) => id !== event.runId)
         }, 60_000)
       }
+      trackRunWorkflows(event.runId, event.projectId, event.workflowId)
       const live = instances.value.find((item) => item.runId === event.runId)
       dropFinished(live?.projectId ?? event.projectId)
     }
     if (event.type === 'run:end') {
       pendingRuns.value = pendingRuns.value.filter((id) => id !== event.runId)
       const snapshot = instances.value.find((item) => item.runId === event.runId)
+      // 余晖：该 run 涉及的工作流在结束后一小段时间内继续亮（快速运行也看得见）
+      const glowIds = new Set(runWorkflows[event.runId] ?? [])
+      delete runWorkflows[event.runId]
+      if (snapshot?.workflowId) glowIds.add(snapshot.workflowId)
+      for (const ref of snapshot?.orchestrated ?? []) glowIds.add(ref.workflowId)
+      if (!glowIds.size && event.workflowId) glowIds.add(event.workflowId)
+      const endedAt = Date.now()
+      for (const id of glowIds) recentGlow[id] = endedAt
       if (snapshot && event.status === 'success') {
         /**
          * 只有点击运行（manual）的实例才常驻运行墙：
@@ -206,12 +261,15 @@ export const useRunStore = defineStore('run', () => {
     pendingCount,
     nodeStatus,
     currentNodes,
+    recentGlow,
+    inGlowAfterglow,
     runningCount,
     queuedCount,
     pausedCount,
     totalMemoryMb,
     browserCount,
     statusOf,
+    respond,
     resetRunNodeStates,
     refresh,
     start,

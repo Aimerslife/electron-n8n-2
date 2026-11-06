@@ -13,6 +13,10 @@ export interface CredentialRow {
   site: string | null
   encrypted_payload: string | null
   storage_state_path: string | null
+  /** 登录页地址：登录态过期时用账号密码自动重新登录 */
+  login_url: string | null
+  /** 0/1：是否允许自动填表登录 */
+  auto_login: number
   created_at: string
   updated_at: string
 }
@@ -32,15 +36,30 @@ export const credentialDao = {
     )
   },
 
-  create(input: { name: string; site: string | null; encryptedPayload: string | null }): CredentialRow {
+  create(input: {
+    name: string
+    site: string | null
+    encryptedPayload: string | null
+    loginUrl?: string | null
+    autoLogin?: boolean
+  }): CredentialRow {
     const id = newId('cred')
     const ts = nowIso()
     getDb()
       .prepare(
-        `INSERT INTO credential (id, name, site, encrypted_payload, storage_state_path, created_at, updated_at)
-         VALUES (?, ?, ?, ?, NULL, ?, ?)`
+        `INSERT INTO credential (id, name, site, encrypted_payload, storage_state_path, login_url, auto_login, created_at, updated_at)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)`
       )
-      .run(id, input.name, input.site, input.encryptedPayload, ts, ts)
+      .run(
+        id,
+        input.name,
+        input.site,
+        input.encryptedPayload,
+        input.loginUrl ?? null,
+        input.autoLogin ? 1 : 0,
+        ts,
+        ts
+      )
     const created = this.get(id)
     if (!created) throw new Error('凭证创建失败')
     return created
@@ -54,6 +73,8 @@ export const credentialDao = {
       /** undefined = 不改；null = 清空密文 */
       encryptedPayload?: string | null
       storageStatePath?: string | null
+      loginUrl?: string | null
+      autoLogin?: boolean
     }
   ): CredentialRow | null {
     const sets: string[] = []
@@ -67,6 +88,8 @@ export const credentialDao = {
     if (patch.site !== undefined) push('site', patch.site)
     if (patch.encryptedPayload !== undefined) push('encrypted_payload', patch.encryptedPayload)
     if (patch.storageStatePath !== undefined) push('storage_state_path', patch.storageStatePath)
+    if (patch.loginUrl !== undefined) push('login_url', patch.loginUrl)
+    if (patch.autoLogin !== undefined) push('auto_login', patch.autoLogin ? 1 : 0)
 
     if (!sets.length) return this.get(id)
     push('updated_at', nowIso())

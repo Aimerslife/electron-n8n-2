@@ -390,15 +390,21 @@ function act(kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'): void {
       />
     </header>
 
-    <div class="flex h-[26px] flex-none items-center gap-[8px] border-b border-hairline px-[8px] text-[11px] text-3">
-      <span class="mono">{{ t('editor.dom.elementCount', { count: tree.nodeCount }) }}</span>
-      <span class="mono">{{ t('editor.dom.visibleCount', { count: visibleNodes.length }) }}</span>
-      <span v-if="truncated" class="text-[var(--state-warning)]">{{ t('editor.dom.truncated') }}</span>
-      <span v-if="clipped" class="text-[var(--state-warning)]">
+    <div
+      class="flex h-[26px] flex-none items-center gap-[8px] overflow-hidden border-b border-hairline px-[8px] text-[11px] text-3"
+    >
+      <span class="mono min-w-0 truncate">{{ t('editor.dom.elementCount', { count: tree.nodeCount }) }}</span>
+      <span class="mono min-w-0 truncate">{{ t('editor.dom.visibleCount', { count: visibleNodes.length }) }}</span>
+      <span v-if="truncated" class="flex-none whitespace-nowrap text-[var(--state-warning)]">
+        {{ t('editor.dom.truncated') }}
+      </span>
+      <span v-if="clipped" class="min-w-0 truncate text-[var(--state-warning)]">
         {{ t('editor.dom.clipped', { count: MAX_VISIBLE }) }}
       </span>
-      <span v-if="stale" class="text-[var(--state-warning)]">{{ t('editor.dom.stale') }}</span>
-      <span class="flex-1" />
+      <span v-if="stale" class="flex-none whitespace-nowrap text-[var(--state-warning)]">
+        {{ t('editor.dom.stale') }}
+      </span>
+      <span class="min-w-[4px] flex-1" />
       <UiIconButton
         icon="sitemap"
         size="xs"

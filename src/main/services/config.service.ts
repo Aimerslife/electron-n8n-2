@@ -35,7 +35,9 @@ function defaultSettings(): AppSettings {
     // 没有分发渠道时的正确默认值：留空 → 设置页显示「未配置更新源」
     updateFeedUrl: '',
     /** 下载单文件上限默认 512MB（R7）：0 = 不限制 */
-    maxDownloadSizeMb: 512
+    maxDownloadSizeMb: 512,
+    /** AI 辅助（P2）默认未配置：三项全空 → 选择器修复只走规则式 */
+    ai: { baseUrl: '', model: '', apiKeyEnc: '' }
   }
 }
 

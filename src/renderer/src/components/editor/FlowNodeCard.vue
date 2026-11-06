@@ -7,8 +7,9 @@
  * 类别色通过内联的 --cat 变量下发（8 个 .cat-* 类在 UnoCSS 里没有意义），
  * 状态差异用静态类名表表达，避免 `st-${status}` 这类拼接。
  */
+import { inject } from 'vue'
 import { Handle, Position, type NodeProps } from '@vue-flow/core'
-import type { NodeStatus, WorkflowNode } from '@shared/types'
+import type { NodeStatus, WorkflowGraph, WorkflowNode } from '@shared/types'
 import { getNodeSpec } from '@shared/node-spec'
 import UiMono from '@/ui/UiMono.vue'
 import UiIcon from '@/ui/UiIcon.vue'
@@ -26,8 +27,20 @@ export interface FlowNodeData {
 
 const props = defineProps<NodeProps<FlowNodeData>>()
 
-const inputPorts = computed(() => props.data.node.inputs ?? [])
-const outputPorts = computed(() => props.data.node.outputs ?? [])
+/**
+ * 连接点：优先用节点自带的端口（script 的 outputs 是用户可编辑的），空了回落到
+ * 类型规格的默认值 —— 脚本/迁移直接写进图 JSON 的节点（历史数据、探针造数）常常
+ * 没带端口字段，缺兜底时既没有连接点可拖，也没法和新节点连线。
+ */
+const nodeSpec = computed(() => getNodeSpec(props.data.node.type))
+const inputPorts = computed(() => {
+  const own = props.data.node.inputs
+  return own && own.length ? own : (nodeSpec.value?.inputs ?? [])
+})
+const outputPorts = computed(() => {
+  const own = props.data.node.outputs
+  return own && own.length ? own : (nodeSpec.value?.outputs ?? [])
+})
 
 /** 多个端口沿节点右侧均匀分布，单端口自然落在垂直中点 */
 const portTop = (index: number, total: number): string => `${((index + 1) / (total + 1)) * 100}%`
@@ -92,7 +105,19 @@ const CAT_VAR: Record<NodeCategory, string> = {
   data: 'var(--node-cat-data)'
 }
 
-const cardStyle = computed(() => ({ '--cat': CAT_VAR[category.value] }))
+/**
+ * 选中荧光：贴边一圈蓝环 + 两层向外晕开的光，与画布上选中连线的
+ * drop-shadow 荧光同一色系（--state-running）。走内联 box-shadow：
+ * 失败/运行中的 !border-* 状态描边类不该被选中态抢掉边框色。
+ */
+const SELECT_GLOW =
+  '0 0 0 1px var(--state-running), 0 0 7px color-mix(in srgb, var(--state-running) 55%, transparent), 0 0 18px color-mix(in srgb, var(--state-running) 30%, transparent)'
+
+const cardStyle = computed(() => {
+  const style: Record<string, string> = { '--cat': CAT_VAR[category.value] }
+  if (props.data.active) style.boxShadow = SELECT_GLOW
+  return style
+})
 
 /** 左侧竖条 = 运行状态 */
 const STRIPE_CLASS: Record<NodeStatus, string> = {
@@ -130,12 +155,23 @@ function summary(): string {
   if (typeof code === 'string' && code) return code.split('\n')[0].slice(0, 60)
   return props.data.node.type
 }
+
+/* ---------------- 循环体入口 ---------------- */
+/** 宿主（FlowPanel → 编辑器）下发的「打开循环体」命令；只读画布上没有这个命令 */
+const openLoop = inject<(id: string) => void>('fp:open-loop', () => {})
+
+/** 循环体步骤数：body 不铺在顶层画布上，卡片上必须自己说明里面有几个动作 */
+const loopSteps = computed(() => {
+  if (props.data.node.type !== 'flow.loop') return 0
+  const body = props.data.node.config.body as Partial<WorkflowGraph> | undefined
+  return Array.isArray(body?.nodes) ? body.nodes.length : 0
+})
 </script>
 
 <template>
   <div
     class="relative flex w-[210px] flex-col gap-[5px] border border-hairline rounded-[var(--r-card)] bg-[var(--surface-panel)] pb-[8px] pl-[13px] pr-[10px] pt-[8px] transition-colors duration-[var(--t-fast)]"
-    :class="[BORDER_CLASS[data.status], data.active && 'outline-2 outline-[var(--ring-contrast)] [outline-offset:-2px]']"
+    :class="[BORDER_CLASS[data.status]]"
     :style="cardStyle"
   >
     <span
@@ -191,6 +227,22 @@ function summary(): string {
     <div class="min-w-0 overflow-hidden">
       <UiMono :text="summary()" :size="10.5" />
     </div>
+
+    <!-- 循环节点：步骤藏在 config.body 里，卡片上给一条明确的入口，否则看起来「什么都没配」 -->
+    <button
+      v-if="data.node.type === 'flow.loop'"
+      type="button"
+      class="nodrag loop-entry"
+      :title="t('editor.flow.loopEntryHint')"
+      @click.stop="openLoop(data.node.id)"
+    >
+      <UiIcon name="list" />
+      <span class="loop-entry-label">
+        {{ loopSteps ? t('editor.flow.loopSteps', { count: loopSteps }) : t('editor.flow.loopEmpty') }}
+      </span>
+      <span class="loop-entry-arrow">›</span>
+    </button>
+
     <footer class="flex items-center justify-between gap-[6px]">
       <span class="font-[var(--font-mono)] text-[11px] [color:color-mix(in_srgb,var(--cat)_62%,var(--text-secondary))]">{{ data.node.type }}</span>
       <span
@@ -200,3 +252,42 @@ function summary(): string {
     </footer>
   </div>
 </template>
+
+<style scoped>
+/* 循环体入口：贴卡片底的一条轻按钮，别抢状态与类型那两行的视觉 */
+.loop-entry {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 3px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-chip);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color var(--t-fast), color var(--t-fast), background-color var(--t-fast);
+}
+
+.loop-entry:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+}
+
+.loop-entry-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loop-entry-arrow {
+  flex: none;
+  color: var(--text-tertiary);
+}
+</style>

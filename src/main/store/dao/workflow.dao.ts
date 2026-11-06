@@ -1,5 +1,6 @@
 import type {
   LoginMode,
+  PopupPolicy,
   Workflow,
   WorkflowGraph,
   WorkflowStat,
@@ -8,6 +9,7 @@ import type {
   WorkflowVersion
 } from '@shared/types'
 import { normalizeEnvironment, type WorkflowEnvironment } from '@shared/env'
+import { normalizePopupPolicy } from '@shared/popup'
 import { getDb } from '../db'
 import { newId, nowIso } from '../../utils/id'
 
@@ -23,6 +25,7 @@ interface WorkflowRow {
   login_mode: string
   credential_id: string | null
   env_json: string | null
+  popup_json: string | null
   archived: number
   created_at: string
   updated_at: string
@@ -60,6 +63,7 @@ function mapWorkflow(row: WorkflowRow): Workflow {
     loginMode: (row.login_mode as LoginMode) ?? 'guest',
     credentialId: row.credential_id,
     environment: normalizeEnvironment(safeParse<unknown>(row.env_json, null)),
+    popupPolicy: normalizePopupPolicy(safeParse<unknown>(row.popup_json, null)),
     archived: row.archived === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -120,14 +124,15 @@ export const workflowDao = {
     loginMode: LoginMode
     credentialId: string | null
     environment?: WorkflowEnvironment
+    popupPolicy?: PopupPolicy
   }): Workflow {
     const id = newId('wf')
     const ts = nowIso()
     getDb()
       .prepare(
         `INSERT INTO workflow
-          (id, name, type, description, tags_json, folder, draft_json, target_url, login_mode, credential_id, env_json, archived, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+          (id, name, type, description, tags_json, folder, draft_json, target_url, login_mode, credential_id, env_json, popup_json, archived, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
       )
       .run(
         id,
@@ -141,6 +146,7 @@ export const workflowDao = {
         input.loginMode,
         input.credentialId,
         input.environment ? JSON.stringify(input.environment) : null,
+        input.popupPolicy ? JSON.stringify(input.popupPolicy) : null,
         ts,
         ts
       )
@@ -161,6 +167,7 @@ export const workflowDao = {
       loginMode: LoginMode
       credentialId: string | null
       environment: WorkflowEnvironment
+      popupPolicy: PopupPolicy
       archived: boolean
     }>
   ): Workflow | null {
@@ -180,6 +187,7 @@ export const workflowDao = {
     if (patch.loginMode !== undefined) push('login_mode', patch.loginMode)
     if (patch.credentialId !== undefined) push('credential_id', patch.credentialId)
     if (patch.environment !== undefined) push('env_json', JSON.stringify(patch.environment))
+    if (patch.popupPolicy !== undefined) push('popup_json', JSON.stringify(patch.popupPolicy))
     if (patch.archived !== undefined) push('archived', patch.archived ? 1 : 0)
 
     if (!sets.length) return this.get(id)
@@ -216,6 +224,15 @@ export const workflowDao = {
   publish(id: string): WorkflowVersion {
     const workflow = this.get(id)
     if (!workflow) throw new Error('工作流不存在')
+    return this.insertVersion(id, workflow.draft)
+  },
+
+  /**
+   * 登记一条版本快照（version 号顺延）。publish 是它的特例（快照 = 当前草稿）；
+   * 项目复制场景用它把源工作流的锁定快照原样带到副本工作流下，
+   * 这样副本项目的 versionId 才有快照可指，正式运行行为与原项目一致。
+   */
+  insertVersion(id: string, snapshot: WorkflowGraph, publishedAt?: string): WorkflowVersion {
     const db = getDb()
     const last = db
       .prepare<[string], { version: number | null }>(
@@ -224,16 +241,16 @@ export const workflowDao = {
       .get(id)
     const nextVersion = (last?.version ?? 0) + 1
     const versionId = newId('ver')
-    const ts = nowIso()
+    const ts = publishedAt ?? nowIso()
     db.prepare(
       `INSERT INTO workflow_version (id, workflow_id, version, snapshot_json, published_at)
        VALUES (?, ?, ?, ?, ?)`
-    ).run(versionId, id, nextVersion, JSON.stringify(workflow.draft), ts)
+    ).run(versionId, id, nextVersion, JSON.stringify(snapshot), ts)
     return {
       id: versionId,
       workflowId: id,
       version: nextVersion,
-      snapshot: workflow.draft,
+      snapshot,
       publishedAt: ts
     }
   },
