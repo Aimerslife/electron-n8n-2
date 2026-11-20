@@ -214,8 +214,13 @@ const projectCount = computed(() => stats.value?.projectCount ?? 0)
 const appMemoryMb = computed(() => stats.value?.appMemoryMb ?? 0)
 const memoryLimitMb = computed(() => settingsStore.settings?.memoryLimitMb ?? 0)
 
-// 实例状态是事件驱动的：运行开始 / 结束 / 暂停都即时反映到「当前桶」，不必等下一轮拉取
-watch(runStore.instances, rebuildMatrix)
+// 实例状态是事件驱动的：运行开始 / 结束 / 暂停都即时反映到「当前桶」，不必等下一轮拉取。
+// 必须用 getter：store 的 instances 是整体替换（.value = next），直接传引用会在装配期
+// 捕获首帧数组代理，替换后 watch 永远不触发（实时格子只能等 60s 历史刷新兜底）。
+watch(
+  () => runStore.instances,
+  () => rebuildMatrix()
+)
 
 /* 60s 波形：30 点 × 2s 采样 */
 const WAVE_W = 260

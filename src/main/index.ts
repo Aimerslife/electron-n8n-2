@@ -4,7 +4,9 @@ import { closeDatabase, initDatabase } from './store/db'
 import { runDao } from './store/dao/run.dao'
 import { getSettings } from './services/config.service'
 import { runService } from './services/run.service'
+import { cleanupRunArtifacts } from './services/artifact-cleanup'
 import { schedulerService } from './services/scheduler.service'
+import { mcpService } from './services/mcp.service'
 import { startDataSourcePolling } from './services/datasource.service'
 import { browserPool } from './playwright/pool'
 import { createMainWindow, focusExistingWindow } from './window'
@@ -31,6 +33,8 @@ process.on('unhandledRejection', (reason) => {
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
+  // 退出标志：延后维护任务（prune/产物清理）在退出时不得再触碰已关闭的数据库
+  let quitting = false
   app.on('second-instance', () => focusExistingWindow())
 
   app.whenReady().then(async () => {
@@ -41,10 +45,6 @@ if (!app.requestSingleInstanceLock()) {
       initDatabase(settings.workspaceDir)
       runService.init()
       runService.reconcileOrphans()
-
-      // 日志保留策略：按天数 + 条数清理增长最快的两张表
-      const removed = runDao.prune(settings.logRetentionDays, settings.logRetentionCount)
-      if (removed > 0) mainLog.info(`按保留策略清理了 ${removed} 条运行记录`)
 
       // 生产环境收紧 CSP（开发环境需要 Vite HMR 的 ws 连接）
       if (!process.env.ELECTRON_RENDERER_URL) {
@@ -65,7 +65,24 @@ if (!app.requestSingleInstanceLock()) {
       schedulerService.start()
       // 开了轮询的 API 数据源随应用启动拉起（运行时直接吃缓存）
       startDataSourcePolling()
+      // MCP 服务器按设置启停（启用时空令牌会在这里自动生成并落盘）
+      mcpService.applySettings(settings)
+      // 窗口先出：维护任务（prune 含 VACUUM、产物扫描）是纯后台清理，
+      // 大库上同步做会白屏数秒，与 IPC/调度器无结果依赖，延后空闲执行。
       createMainWindow()
+      setTimeout(() => {
+        if (quitting) return
+        try {
+          // 日志保留策略：按天数 + 条数清理增长最快的两张表
+          const removed = runDao.prune(settings.logRetentionDays, settings.logRetentionCount)
+          if (removed > 0) mainLog.info(`按保留策略清理了 ${removed} 条运行记录`)
+          // 磁盘侧保留策略：上传产物（uploads/）与 html2png 截图超期清理
+          const artifacts = cleanupRunArtifacts(settings.downloadDir, settings.logRetentionDays)
+          if (artifacts > 0) mainLog.info(`按保留策略清理了 ${artifacts} 个运行产物文件`)
+        } catch (error) {
+          mainLog.error('启动期维护任务失败', error)
+        }
+      }, 5000)
 
       app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) createMainWindow()
@@ -90,8 +107,10 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', (event) => {
     if (shuttingDown) return
     shuttingDown = true
+    quitting = true
     event.preventDefault()
     schedulerService.stop()
+    mcpService.stop()
     void runService
       .shutdown()
       .catch((error) => mainLog.error('运行服务关闭失败', error))

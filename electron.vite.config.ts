@@ -51,7 +51,33 @@ export default defineConfig({
     ],
     build: {
       rollupOptions: {
-        input: { index: resolve('src/renderer/index.html') }
+        input: { index: resolve('src/renderer/index.html') },
+        output: {
+          /**
+           * 稳定的 vendor 分包边界。注意 Electron 走 file:// 本地加载，
+           * 拆包没有「HTTP 并行下载」收益，意义在于：
+           * 1) monaco（约 5MB）强制隔离——它是动态 import 按需加载，
+           *    显式分组确保任何 import 路径变化都不会把它并进首屏 chunk；
+           * 2) vue / primevue 生态独立成块，业务代码迭代时不打爆 vendor 缓存
+           *    （keep-alive 场景重复解析的内存峰值也更可控）。
+           */
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined
+            if (id.includes('monaco-editor')) return 'monaco'
+            if (id.includes('/primevue/') || id.includes('/@primevue/') || id.includes('primeicons')) {
+              return 'primevue'
+            }
+            if (
+              id.includes('/vue/') ||
+              id.includes('/@vue/') ||
+              id.includes('vue-router') ||
+              id.includes('/pinia/')
+            ) {
+              return 'vue-vendor'
+            }
+            return undefined
+          }
+        }
       },
       chunkSizeWarningLimit: 8000
     }

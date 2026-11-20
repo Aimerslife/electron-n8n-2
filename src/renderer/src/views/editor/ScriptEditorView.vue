@@ -12,6 +12,7 @@ import MonacoEditor from '@/components/common/MonacoEditor.vue'
 import { SCRIPT_EXPR_MIME } from '@/lib/expr-drop'
 import SplitHandle from '@/components/shell/SplitHandle.vue'
 import RenameWorkflowDialog from '@/components/workflow/RenameWorkflowDialog.vue'
+import AiAssistantPanel from '@/components/workflow/AiAssistantPanel.vue'
 import UiButton from '@/ui/UiButton.vue'
 import UiInput from '@/ui/UiInput.vue'
 import UiSelect from '@/ui/UiSelect.vue'
@@ -32,7 +33,7 @@ import { api } from '@/lib/api'
 import { deepClone } from '@/lib/clone'
 import { formatDuration, formatRelative } from '@/lib/format'
 import { findWorkflowContext, loadInputPort } from '@/lib/upstream-refs'
-import { compactJsonForDisplay } from '@/lib/preview'
+import { compactJsonForDisplay, unwrapJsonForDisplay } from '@/lib/preview'
 
 /** 流程节点条的状态描边：静态类名表，避免 `st-${status}` 拼接（UnoCSS 扫不到） */
 const NODE_STATUS_BORDER: Partial<Record<NodeStatus, string>> = {
@@ -45,12 +46,16 @@ function statusBorder(status: NodeStatus | undefined): string {
   return status ? NODE_STATUS_BORDER[status] ?? '' : ''
 }
 
-/** 输出 JSON 展示文本：长 base64 截断成占位符（图片本体由 UiResultPreview 渲染预览） */
+/** 输出 JSON 展示文本：字符串形式的 JSON 解包成对象再展示（去掉 \"{…}\" 转义层），
+ *  长 base64 截断成占位符（图片本体由 UiResultPreview 渲染预览） */
 function prettyOutput(value: unknown): string {
-  return compactJsonForDisplay(JSON.stringify(value, null, 2))
+  return compactJsonForDisplay(JSON.stringify(unwrapJsonForDisplay(value), null, 2))
 }
 
 const props = defineProps<{ workflow: Workflow }>()
+
+/** 选中节点上报给外层容器：右侧「本节点收取」面板按点中的卡片切换数据 */
+const emit = defineEmits<{ 'select-node': [{ id: string; name: string } | null] }>()
 const router = useRouter()
 const route = useRoute()
 const store = useWorkflowStore()
@@ -63,9 +68,10 @@ const graph = ref<WorkflowGraph>(deepClone(props.workflow.draft))
 const activeNodeId = ref<string>(graph.value.nodes[0]?.id ?? '')
 const name = ref(props.workflow.name)
 const renameOpen = ref(false)
+/** AI 助手侧栏：问答 / 修改画布 / 失败诊断 */
+const aiOpen = ref(false)
 const dirty = ref(false)
 const lastSavedAt = ref<string | null>(props.workflow.updatedAt)
-const publishing = ref(false)
 const sourceOpen = ref(false)
 const sourceCode = ref('')
 const panelWidth = ref(360)
@@ -75,6 +81,12 @@ const inputError = ref('')
 
 const activeNode = computed(() =>
   graph.value.nodes.find((node) => node.id === activeNodeId.value) ?? null
+)
+
+watch(
+  activeNode,
+  (node) => emit('select-node', node ? { id: node.id, name: node.name } : null),
+  { immediate: true }
 )
 
 const code = computed({
@@ -198,6 +210,19 @@ async function save(): Promise<void> {
 
 onBeforeUnmount(() => window.clearTimeout(saveTimer))
 
+/**
+ * AI 助手「应用到画布」：替换草稿后立即落库（script 编辑器无撤销栈）；
+ * 选中节点随新图做存在性回落，保证 save() 的 activeNode 前置检查通过。
+ */
+function applyAiGraph(next: WorkflowGraph): void {
+  graph.value = next
+  if (!graph.value.nodes.some((node) => node.id === activeNodeId.value)) {
+    activeNodeId.value = graph.value.nodes[0]?.id ?? ''
+  }
+  dirty.value = true
+  void save()
+}
+
 /* ---------------- 节点增删 ---------------- */
 /** 上一个节点的输出端口：数据源输出 data，转图节点输出 image，加工节点输出 result */
 function sourceHandleOf(node: WorkflowNode): string {
@@ -225,9 +250,22 @@ function nextPosition(): { x: number; y: number } {
   return position
 }
 
+/**
+ * 新节点默认名：同类型计数起步，与流程条现有名字冲突时递增。
+ * createNodeFromSpec 回填的 spec.label 所有同类节点同名（全是「JS 脚本」），
+ * 流程条上多个脚本无法区分 —— 编号默认名 + 双击重命名配合解决。
+ */
+function defaultNodeName(type: string, prefix: string): string {
+  const names = new Set(graph.value.nodes.map((node) => node.name))
+  let n = graph.value.nodes.filter((node) => node.type === type).length + 1
+  while (names.has(`${prefix} ${n}`)) n += 1
+  return `${prefix} ${n}`
+}
+
 function addNode(): void {
   const last = graph.value.nodes[graph.value.nodes.length - 1]
   const created = createNodeFromSpec('script.js', nextPosition())
+  created.name = defaultNodeName('script.js', '脚本')
   graph.value.nodes.push(created as WorkflowNode)
   if (last) {
     graph.value.edges.push({
@@ -246,6 +284,7 @@ function addNode(): void {
 /** HTML 转图片节点：接在链尾，把上游（通常是 JS 加工节点）产出的 HTML 渲染成 PNG 报告图 */
 function addHtml2pngNode(): void {
   const created = createNodeFromSpec('render.html2png', nextPosition())
+  created.name = defaultNodeName('render.html2png', '报告图')
   graph.value.nodes.push(created as WorkflowNode)
   const last = graph.value.nodes[graph.value.nodes.length - 2]
   if (last) {
@@ -265,6 +304,7 @@ function addHtml2pngNode(): void {
 /** 数据源读取节点：作为流程起点，把外部数据喂给下游加工节点 */
 function addDataSourceNode(): void {
   const created = createNodeFromSpec('datasource.read', { x: 60, y: 60 })
+  created.name = defaultNodeName('datasource.read', '数据读取')
   const first = graph.value.nodes[0]
   graph.value.nodes.unshift(created as WorkflowNode)
   if (first) {
@@ -287,6 +327,52 @@ function removeNode(id: string): void {
   activeNodeId.value = graph.value.nodes[0]?.id ?? ''
   dirty.value = true
   void save()
+}
+
+/* ---------------- 节点重命名 ---------------- */
+// 名字只改 WorkflowNode.name（显示层）：日志来源标注、错误定位 nodeName、
+// 「本节点收取」面板标题都消费它；节点 id 与连线引用不动，改名字段对运行零影响。
+const renamingNodeId = ref<string | null>(null)
+const renameDraft = ref('')
+/** 进入编辑态时置位：只让函数 ref 首次挂载执行聚焦全选，后续 patch 跳过 */
+const renamingFocusPending = ref(false)
+
+/**
+ * 函数 ref：内联输入框首次挂载即聚焦并全选，可直接打字覆盖原名。
+ * 注意 Vue 3 的函数 ref 在每次组件更新（输入触发 v-model → patch）时都会重新调用，
+ * 若无条件 select 会把刚输入的词全选、下一字符覆盖全部 —— 用 pending 标记只放行一次。
+ */
+function captureRenameInput(el: unknown): void {
+  if (!(el instanceof HTMLInputElement) || !renamingFocusPending.value) return
+  renamingFocusPending.value = false
+  el.focus()
+  el.select()
+}
+
+function startRename(node: WorkflowNode): void {
+  renamingNodeId.value = node.id
+  renameDraft.value = node.name
+  renamingFocusPending.value = true
+}
+
+function commitRename(): void {
+  const node = graph.value.nodes.find((item) => item.id === renamingNodeId.value)
+  renamingNodeId.value = null
+  if (!node) return
+  const next = renameDraft.value.trim()
+  if (!next || next === node.name) return
+  node.name = next
+  dirty.value = true
+  scheduleSave()
+  // activeNode computed 在 name 变化时引用不变，watch 不触发 —— 手动补发，
+  // 让右侧「本节点收取」面板的标题立即跟随新名字
+  if (activeNode.value?.id === node.id) {
+    emit('select-node', { id: node.id, name: node.name })
+  }
+}
+
+function cancelRename(): void {
+  renamingNodeId.value = null
 }
 
 /* ---------------- 测试运行 ---------------- */
@@ -471,11 +557,44 @@ async function testRun(): Promise<void> {
   }
 }
 
+/** 用运行记录把本地的「运行中 / 已暂停」归位（事件丢失或运行早已结束时兜底） */
+async function settleFromRecord(runId: string): Promise<void> {
+  if (activeRunId.value !== runId || !running.value) return
+  const detail = await api.log.detail(runId).catch(() => null)
+  const record = detail?.record
+  if (!record || record.status === 'running' || record.status === 'queued') return
+  running.value = false
+  runDuration.value = record.durationMs ?? null
+  runStatus.value =
+    record.status === 'success' || record.status === 'failed' || record.status === 'stopped'
+      ? record.status
+      : 'stopped'
+  if (record.error?.message) runError.value = record.error.message
+}
+
+/**
+ * 兜底：本地还认为在跑、但运行投影里已经没有这条 run（事件丢失 / 收尾太快），
+ * 回查记录归位——否则界面永远停在「运行中」，暂停点了也没反应。
+ */
+watch(
+  () => run.instances.some((item) => item.runId === activeRunId.value),
+  (alive) => {
+    const runId = activeRunId.value
+    if (alive || !runId || !running.value) return
+    void settleFromRecord(runId)
+  }
+)
+
 /** 暂停 / 恢复当前测试运行：引擎在当前节点执行完毕后的边界挂起，恢复后从下一节点继续 */
 async function pauseRun(): Promise<void> {
   if (!activeRunId.value || runStatus.value !== 'running') return
   try {
-    await run.pause(activeRunId.value)
+    const ok = await run.pause(activeRunId.value)
+    // 主进程里已无这条运行：归位为真实终态，不要假装暂停成功（否则永远停不下来）
+    if (!ok) {
+      await settleFromRecord(activeRunId.value)
+      return
+    }
     runStatus.value = 'paused'
   } catch (error) {
     ui.toast('暂停失败', 'danger', error instanceof Error ? error.message : String(error))
@@ -485,27 +604,18 @@ async function pauseRun(): Promise<void> {
 async function resumeRun(): Promise<void> {
   if (!activeRunId.value || runStatus.value !== 'paused') return
   try {
-    await run.resume(activeRunId.value)
+    const ok = await run.resume(activeRunId.value)
+    if (!ok) {
+      await settleFromRecord(activeRunId.value)
+      return
+    }
     runStatus.value = 'running'
   } catch (error) {
     ui.toast('恢复失败', 'danger', error instanceof Error ? error.message : String(error))
   }
 }
 
-/* ---------------- 发布 / 源码 ---------------- */
-async function publish(): Promise<void> {
-  publishing.value = true
-  try {
-    await save()
-    const version = await api.workflow.publish(props.workflow.id)
-    ui.toast(`已发布 v${version.version}`, 'success', '项目引用的是发布快照，草稿修改不影响运行中的项目')
-  } catch (error) {
-    ui.toast('发布失败', 'danger', error instanceof Error ? error.message : String(error))
-  } finally {
-    publishing.value = false
-  }
-}
-
+/* ---------------- 源码 ---------------- */
 async function openSource(): Promise<void> {
   const result = await api.run.previewScript(props.workflow.id)
   sourceCode.value = result.code
@@ -546,7 +656,7 @@ function onCodeDragOver(event: DragEvent): void {
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
 }
 
-/** capture 拦截：插 `input.a.b` 引用，并阻止 Monaco 默认把 {{…}} 当纯文本插入 */
+/** capture 拦截：插 `run.a.b` 引用，并阻止 Monaco 默认把 {{…}} 当纯文本插入 */
 function onCodeDrop(event: DragEvent): void {
   if (!isExprDrag(event)) return
   const dt = event.dataTransfer!
@@ -565,7 +675,7 @@ const backProjectId = computed(() => {
   const projectId = route.query.project
   return typeof projectId === 'string' && projectId ? projectId : null
 })
-/** 编排上下文里本工作流对应的项目节点 key（input 端口 = 脚本里的 input 变量） */
+/** 编排上下文里本工作流对应的项目节点 key（上游输出 = 脚本里的 run 变量） */
 const nodeCtxKey = computed(() => {
   const nodeKey = route.query.node
   return typeof nodeKey === 'string' && nodeKey ? nodeKey : null
@@ -598,9 +708,8 @@ const breadcrumb = computed<Crumb[]>(() => {
       </div>
       <template #actions>
         <UiIconButton icon="file-edit" title="生成 Playwright 源码" @click="openSource" />
-        <UiButton variant="secondary" size="sm" icon="box" :loading="publishing" @click="publish">
-          发布
-        </UiButton>
+        <!-- AI 助手：问答 / 修改画布 / 失败诊断，右侧滑出面板 -->
+        <UiIconButton icon="sparkles" title="AI 助手" @click="aiOpen = true" />
         <UiIconButton v-if="running && !runPaused" icon="pause" title="暂停" @click="pauseRun" />
         <UiIconButton v-if="runPaused" icon="play" title="继续" @click="resumeRun" />
         <UiButton
@@ -632,7 +741,24 @@ const breadcrumb = computed<Crumb[]>(() => {
           @click="activeNodeId = node.id"
         >
           <span class="font-[var(--font-mono)] text-[10px] opacity-60">{{ index + 1 }}</span>
-          <span class="max-w-[160px] overflow-hidden text-ellipsis whitespace-nowrap">{{ node.name }}</span>
+          <!-- 双击重命名：内联编辑，回车/失焦确认，ESC 取消 -->
+          <input
+            v-if="renamingNodeId === node.id"
+            :ref="captureRenameInput"
+            v-model="renameDraft"
+            class="w-[110px] rounded-[4px] border border-[var(--ring-border)] bg-surface px-[4px] py-[1px] font-[var(--font-mono)] text-[11px] text-1 outline-none"
+            @click.stop
+            @dblclick.stop
+            @keydown.enter.prevent="commitRename"
+            @keydown.esc.prevent="cancelRename"
+            @blur="commitRename"
+          />
+          <span
+            v-else
+            class="max-w-[160px] overflow-hidden text-ellipsis whitespace-nowrap"
+            title="双击重命名"
+            @dblclick.stop="startRename(node)"
+          >{{ node.name }}</span>
           <UiStatusDot v-if="activeRunId" :status="nodeStatuses[node.id] ?? 'pending'" :size="6" />
         </UiButton>
         <UiIconButton icon="database" size="sm" title="添加数据源读取" @click="addDataSourceNode" />
@@ -653,6 +779,13 @@ const breadcrumb = computed<Crumb[]>(() => {
         <div class="flex flex-1 min-w-0 min-h-0 flex-col">
           <div class="flex h-[32px] flex-none items-center gap-[10px] border-b bg-surface px-[12px] [border-bottom-color:var(--border-subtle)]">
             <span class="text-[11px] font-500 text-1">{{ activeNode?.name ?? '未选择节点' }}</span>
+            <UiIconButton
+              v-if="activeNode"
+              icon="pencil"
+              size="xs"
+              title="重命名节点"
+              @click="startRename(activeNode)"
+            />
             <span v-if="activeNode?.type === 'datasource.read'" class="section-label">从数据源读取数据，输出到 data 端口喂给下游</span>
             <span v-else-if="activeNode?.type === 'render.html2png'" class="section-label">把上游 HTML 离屏渲染为 PNG，输出 image / path 两个端口</span>
             <span v-else class="section-label">input 为上游数据，return 的值传给下一步；await html2png(html) 可在脚本内生成报告图（返回 image / path）</span>
@@ -726,7 +859,7 @@ const breadcrumb = computed<Crumb[]>(() => {
             />
             <UiEmpty v-else compact icon="code" title="没有可编辑的节点" />
           </div>
-          <!-- 脚本里的 input.x 引用：下方小字显示该变量的类型与实际数据，可复制 -->
+          <!-- 脚本里的 run.x / input.x 引用：下方小字显示该变量的类型与实际数据，可复制 -->
           <ExprRefPreview
             v-if="activeNode?.type !== 'datasource.read' && activeNode?.type !== 'render.html2png'"
             bare
@@ -899,5 +1032,10 @@ const breadcrumb = computed<Crumb[]>(() => {
       @update:open="renameOpen = $event"
       @renamed="name = $event"
     />
+
+    <!-- AI 助手侧栏：修改画布立即落库（script 编辑器无撤销栈） -->
+    <AiAssistantPanel :open="aiOpen" mode="editor" :workflow-id="workflow.id" :workflow-type="workflow.type"
+      :workflow-name="workflow.name" :get-graph="() => graph" :get-selected-node="() => activeNode"
+      @close="aiOpen = false" @apply="applyAiGraph" />
   </div>
 </template>

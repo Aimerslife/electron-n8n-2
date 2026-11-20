@@ -37,7 +37,9 @@ function defaultSettings(): AppSettings {
     /** 下载单文件上限默认 512MB（R7）：0 = 不限制 */
     maxDownloadSizeMb: 512,
     /** AI 辅助（P2）默认未配置：三项全空 → 选择器修复只走规则式 */
-    ai: { baseUrl: '', model: '', apiKeyEnc: '' }
+    ai: { baseUrl: '', model: '', apiKeyEnc: '' },
+    /** MCP 服务器默认关闭；令牌留空 = 首次启用时自动生成 */
+    mcp: { enabled: false, port: 39315, token: '' }
   }
 }
 
@@ -93,7 +95,8 @@ function dropUnknownKeys(target: Store<AppSettings>): void {
 }
 
 export function getSettings(): AppSettings {
-  return instance().store
+  // 顶层浅合并默认值：手改/精简/旧版 config.json 缺键时免疫（locale 缺失曾致渲染层 i18n 崩页）
+  return { ...defaultSettings(), ...instance().store }
 }
 
 export function updateSettings(patch: Partial<AppSettings>): AppSettings {

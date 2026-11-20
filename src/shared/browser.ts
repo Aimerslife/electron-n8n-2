@@ -75,8 +75,12 @@ export interface DomElementInfo {
   id: string | null
   classes: string[]
   text: string
+  /** 元素所在文档内的结构定位键（iframe 内即该 frame 文档的局部路径） */
   treePath: string
+  /** 主文档坐标下的包围盒 */
   boundingBox: { x: number; y: number; width: number; height: number }
+  /** 元素所在 iframe 的选择器链：空数组 = 主文档，与 PickedElement.framePath 同构 */
+  framePath: string[]
 }
 
 export interface ElementAtResult {

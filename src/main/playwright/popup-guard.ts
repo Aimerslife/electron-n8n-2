@@ -55,6 +55,14 @@ export const POPUP_GUARD_SCRIPT = String.raw`
     '[class*="Popup"]',
     '[class*="overlay"]',
     '[class*="Overlay"]',
+    '[class*="layer"]',
+    '[class*="Layer"]',
+    '[class*="mask"]',
+    '[class*="Mask"]',
+    '[class*="confirm"]',
+    '[class*="Confirm"]',
+    '[class*="message"]',
+    '[class*="Message"]',
     '[class*="notification"]',
     '[class*="Notification"]',
     '[class*="toast"]',
@@ -289,11 +297,13 @@ export const POPUP_GUARD_SCRIPT = String.raw`
     return 0
   }
 
-  function tryClose(box) {
+  function tryClose(box, requireNotice) {
     if (!box || !box.isConnected || !visible(box)) return null
     if (!floating(box)) return null
 
     var text = textOf(box)
+    // 结构兜底扫描（class 不认识）必须带通知语义：否则任何大号 fixed 容器都会被误判成浮层
+    if (requireNotice && !NOTICE_TEXT.test(text.slice(0, 200))) return null
     // 带输入控件的浮层是业务流程的一部分（登录、下单、筛选），除非它是明显的通知
     if (hasForm(box) && !NOTICE_TEXT.test(text.slice(0, 200))) return null
 
@@ -315,6 +325,46 @@ export const POPUP_GUARD_SCRIPT = String.raw`
     return signature
   }
 
+  /**
+   * 结构兜底：class 完全不认识的「通知类」全屏弹层。
+   *
+   * 判定同时满足四条才会点，防止误杀业务容器：
+   *  1. 尺寸占视口大半（宽≥50%、高≥40%），position fixed / absolute，z-index ≥ 50；
+   *  2. 文本含通知语义（NOTICE_TEXT：通知 / 公告 / 提示 / 更新 / 升级 / 错误 …）；
+   *  3. 内部有「明确关闭语义」的控件（关闭 / 知道了 / × …，业务按钮「确定/同意」不算）；
+   *  4. 同一签名 10 秒内最多关两次（限速复用 allowed）。
+   * 每 3 秒最多跑一次：遍历上百个节点的几何计算不能跟着 1.2s 的节拍走。
+   */
+  var lastStructuralAt = 0
+  function sweepStructural() {
+    var now = Date.now()
+    if (now - lastStructuralAt < 3000) return 0
+    lastStructuralAt = now
+    var vw = window.innerWidth || 0
+    var vh = window.innerHeight || 0
+    if (!vw || !vh) return 0
+    var all
+    try {
+      all = document.querySelectorAll('div,section,aside')
+    } catch (e) {
+      return 0
+    }
+    var count = 0
+    var limit = Math.min(all.length, 300)
+    for (var i = 0; i < limit; i++) {
+      var el = all[i]
+      var rect = el.getBoundingClientRect()
+      if (rect.width < vw * 0.5 || rect.height < vh * 0.4) continue
+      var style = window.getComputedStyle(el)
+      if (!style) continue
+      if (style.position !== 'fixed' && style.position !== 'absolute') continue
+      var z = parseInt(style.zIndex, 10)
+      if (isNaN(z) || z < 50) continue
+      if (tryClose(el, true)) count++
+    }
+    return count
+  }
+
   /** 全量扫描：容器数量上限 40，避免在超长列表页上产生可观开销 */
   function sweep() {
     if (window.__flowpilotPopupPause) return 0
@@ -330,6 +380,8 @@ export const POPUP_GUARD_SCRIPT = String.raw`
     for (var i = 0; i < limit; i++) {
       if (tryClose(found[i])) count++
     }
+    // 常规容器没命中时再走结构兜底：class 全是随机 hash 的弹层靠它
+    if (count === 0) count += sweepStructural()
     return count
   }
   window.__flowpilotPopupSweep = sweep
@@ -411,17 +463,320 @@ function normalizeRecords(raw: unknown): PopupDismissalRecord[] {
  *
  * 常驻脚本自己按节拍扫，编辑器里还需要「实时看到关了什么」，
  * 所以把「读日志」和「主动扫一次」拆成两个入口：定时推送走这里，避免每秒多扫一遍。
+ *
+ * **必须遍历所有 frame**：典型的业务系统把内容装在 iframe 里（如 `#amzv-web`），
+ * 弹窗由 iframe 内的 document 渲染，记录也只存在那个 frame 的 `__flowpilotPopupLog`。
+ * 只读主 frame 会让「iframe 里明明关了浮层」表现为「什么都没发生」。
  */
 export async function drainPopupLog(page: Page): Promise<PopupDismissalRecord[]> {
-  const drained = await page
-    .evaluate(() => {
-      const guard = globalThis as unknown as { __flowpilotPopupLog?: unknown[] }
-      const log = Array.isArray(guard.__flowpilotPopupLog) ? guard.__flowpilotPopupLog.splice(0) : []
-      return log
-    })
-    .catch(() => [] as unknown[])
-  return normalizeRecords(drained)
+  const records: PopupDismissalRecord[] = []
+  for (const frame of page.frames()) {
+    const drained = await frame
+      .evaluate(() => {
+        const guard = globalThis as unknown as { __flowpilotPopupLog?: unknown[] }
+        const log = Array.isArray(guard.__flowpilotPopupLog) ? guard.__flowpilotPopupLog.splice(0) : []
+        return log
+      })
+      .catch(() => [] as unknown[])
+    records.push(...normalizeRecords(drained))
+  }
+  return records
 }
+
+/**
+ * 进程侧主动清扫脚本：**不依赖常驻守卫**，由主进程在节点边界对每个 frame 执行。
+ *
+ * 为什么需要它：`context.addInitScript` 对普通页面可靠，但业务系统的内容 iframe
+ * （about:blank + document.write、动态插入的 srcdoc 等）经常错过注入时机 ——
+ * 常驻守卫根本没在跑，页面就永远等不到「自动关闭」。
+ * 这里用与常驻守卫相同的判定（大面积浮层 + 通知语义 + 明确关闭控件），
+ * 但由主进程主动调用，不依赖页面侧的定时器与 MutationObserver。
+ */
+export const POPUP_SWEEP_ONCE_SCRIPT = String.raw`(() => {
+  var out = []
+  var NOTICE = /通知|提示|公告|更新|升级|版本|错误|失败|异常|警告|notice|notify|update|upgrade|error|alert|warning|toast|banner/i
+  var CLOSE = /close|dismiss|关闭|关掉|稍后|以后|知道了|明白|忽略|跳过|不再提示|cancel|skip|later|not now|got it|ok\b|[×✕✖]/i
+  var RISKY = /登录|登入|注册|密码|验证码|支付|付款|转账|删除|注销|解绑|授权|绑定|sign\sin|log\sin|password|payment|delete|remove|authorize/i
+  var vw = window.innerWidth || 0
+  var vh = window.innerHeight || 0
+  if (!vw || !vh) return out
+  var nodes
+  try { nodes = document.querySelectorAll('div,section,aside') } catch (e) { return out }
+  var limit = Math.min(nodes.length, 300)
+  for (var i = 0; i < limit; i++) {
+    var el = nodes[i]
+    var rect = el.getBoundingClientRect()
+    if (rect.width < vw * 0.5 || rect.height < vh * 0.4) continue
+    var style = window.getComputedStyle(el)
+    if (!style) continue
+    if (style.position !== 'fixed' && style.position !== 'absolute') continue
+    var z = parseInt(style.zIndex, 10)
+    if (isNaN(z) || z < 50) continue
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue
+    var text = (el.textContent || '').replace(/\s+/g, ' ')
+    if (!NOTICE.test(text.slice(0, 200))) continue
+    var controls
+    try {
+      controls = el.querySelectorAll('button,a,[role="button"],[aria-label],[class*="close"],[class*="Close"]')
+    } catch (e) { continue }
+    var hit = null
+    for (var j = 0; j < controls.length && j < 80; j++) {
+      var b = controls[j]
+      var bRect = b.getBoundingClientRect()
+      if (bRect.width < 1 || bRect.height < 1) continue
+      var bStyle = window.getComputedStyle(b)
+      if (!bStyle || bStyle.visibility === 'hidden' || bStyle.display === 'none') continue
+      var label = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('class') || '') + ' ' + (b.textContent || '').slice(0, 24)
+      if (!CLOSE.test(label)) continue
+      if (RISKY.test((b.textContent || '').slice(0, 24))) continue
+      hit = b
+      break
+    }
+    if (!hit) continue
+    try {
+      var r = hit.getBoundingClientRect()
+      var opts = { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }
+      try { hit.dispatchEvent(new PointerEvent('pointerdown', opts)) } catch (e) {}
+      try { hit.dispatchEvent(new MouseEvent('mousedown', opts)) } catch (e) {}
+      try { hit.dispatchEvent(new MouseEvent('mouseup', opts)) } catch (e) {}
+      hit.click()
+    } catch (e) {}
+    out.push({
+      containerSelector: '',
+      container: String(el.getAttribute('class') || '').slice(0, 80),
+      controlSelector: '',
+      control: String(hit.getAttribute('class') || hit.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+      rule: 'heuristic'
+    })
+  }
+  return out
+})()`
+
+/**
+ * 主进程侧「识别」脚本：只找「通知类浮层 + 它里面的关闭控件」，返回两者的 CSS 路径，
+ * **不点击**。点击交给 Playwright 的真实鼠标事件 —— 页面内的 `el.click()` 是合成事件，
+ * 对依赖 pointer/mousedown 或自定义组件的弹窗经常「点了没反应」，
+ * 表现为日志说关了、画面里弹窗还在。
+ */
+export const POPUP_FIND_TARGETS_SCRIPT = String.raw`(() => {
+  function safeClass(name) { return /^[A-Za-z_-][A-Za-z0-9_-]*$/.test(name) }
+  function cssPath(el) {
+    if (!el || el.nodeType !== 1) return ''
+    if (el.id) {
+      return safeClass(el.id) ? '#' + el.id : '[id="' + String(el.id).replace(/"/g, '') + '"]'
+    }
+    var parts = []
+    var node = el
+    var depth = 0
+    while (node && node.nodeType === 1 && depth < 5) {
+      if (node.id) {
+        parts.unshift(safeClass(node.id) ? '#' + node.id : '[id="' + String(node.id).replace(/"/g, '') + '"]')
+        break
+      }
+      var piece = node.tagName.toLowerCase()
+      var classes = String(node.getAttribute('class') || '').split(/\s+/)
+      var used = 0
+      for (var i = 0; i < classes.length && used < 2; i++) {
+        var name = classes[i]
+        if (!name || !safeClass(name) || /\d{3,}/.test(name)) continue
+        piece += '.' + name
+        used++
+      }
+      var parent = node.parentElement
+      if (parent) {
+        var sameTag = 0
+        var index = 0
+        for (var j = 0; j < parent.children.length; j++) {
+          var sibling = parent.children[j]
+          if (sibling.tagName !== node.tagName) continue
+          sameTag++
+          if (sibling === node) index = sameTag
+        }
+        if (sameTag > 1) piece += ':nth-of-type(' + index + ')'
+      }
+      parts.unshift(piece)
+      node = parent
+      depth++
+    }
+    return parts.join(' > ')
+  }
+  var NOTICE = /通知|提示|公告|更新|升级|版本|错误|失败|异常|警告|notice|notify|update|upgrade|error|alert|warning|toast|banner/i
+  var CLOSE = /close|dismiss|关闭|关掉|稍后|以后|知道了|明白|忽略|跳过|不再提示|cancel|skip|later|not now|got it|ok\b|[×✕✖]/i
+  var RISKY = /登录|登入|注册|密码|验证码|支付|付款|转账|删除|注销|解绑|授权|绑定|sign\sin|log\sin|password|payment|delete|remove|authorize/i
+  var out = []
+  var vw = window.innerWidth || 0
+  var vh = window.innerHeight || 0
+  if (!vw || !vh) return out
+  var nodes
+  try { nodes = document.querySelectorAll('div,section,aside') } catch (e) { return out }
+  for (var i = 0; i < nodes.length && out.length < 4; i++) {
+    var el = nodes[i]
+    var rect = el.getBoundingClientRect()
+    if (rect.width < vw * 0.3 || rect.height < vh * 0.25) continue
+    var style = window.getComputedStyle(el)
+    if (!style) continue
+    if (style.position !== 'fixed' && style.position !== 'absolute') continue
+    var z = parseInt(style.zIndex, 10)
+    if (isNaN(z) || z < 20) continue
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue
+    var text = (el.textContent || '').replace(/\s+/g, ' ')
+    if (!NOTICE.test(text.slice(0, 200))) continue
+    var controls
+    try {
+      controls = el.querySelectorAll('button,a,[role="button"],[aria-label],[class*="close"],[class*="Close"]')
+    } catch (e) { continue }
+    var best = null
+    var bestScore = 0
+    for (var j = 0; j < controls.length && j < 80; j++) {
+      var b = controls[j]
+      var bRect = b.getBoundingClientRect()
+      if (bRect.width < 1 || bRect.height < 1) continue
+      var bStyle = window.getComputedStyle(b)
+      if (!bStyle || bStyle.visibility === 'hidden' || bStyle.display === 'none') continue
+      var bText = (b.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24)
+      var label = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('class') || '') + ' ' + bText
+      if (!CLOSE.test(label)) continue
+      if (RISKY.test(bText)) continue
+      // 文案类（关闭 / 知道了）最可信，图标类（× / close class）次之，其余兜底
+      var score = 1
+      if (/关闭|知道了|稍后|忽略|取消|不再提示/.test(bText)) score = 3
+      else if (/close|dismiss/i.test(label)) score = 2
+      if (score > bestScore) { bestScore = score; best = b }
+    }
+    if (!best) continue
+    out.push({ container: cssPath(el), control: cssPath(best), text: text.slice(0, 80) })
+  }
+
+  /**
+   * 文本反查兜底：结构扫描没命中时，从「明确关闭语义的按钮」向上找通知类容器。
+   * 覆盖「弹窗容器既不是 fixed/absolute、class 也不含关键词」的站点（如居中卡片 + 普通 div）。
+   * 门槛仍保留：最近的、面积 ≥ 25% 视口且文本含通知语义的祖先才算数。
+   */
+  if (!out.length) {
+    var buttons
+    try { buttons = document.querySelectorAll('button,[role="button"]') } catch (e) { return out }
+    for (var k = 0; k < buttons.length && out.length < 2 && k < 40; k++) {
+      var btn = buttons[k]
+      var bRect2 = btn.getBoundingClientRect()
+      if (bRect2.width < 1 || bRect2.height < 1) continue
+      var bStyle2 = window.getComputedStyle(btn)
+      if (!bStyle2 || bStyle2.display === 'none' || bStyle2.visibility === 'hidden') continue
+      var bText2 = (btn.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24)
+      var label2 = (btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '') + ' ' + (btn.getAttribute('class') || '') + ' ' + bText2
+      if (!CLOSE.test(label2)) continue
+      if (RISKY.test(bText2)) continue
+      var box = btn.parentElement
+      var depth = 0
+      while (box && depth < 8) {
+        var boxRect = box.getBoundingClientRect()
+        if (boxRect.width >= vw * 0.25 && boxRect.height >= vh * 0.2) {
+          var boxText = (box.textContent || '').replace(/\s+/g, ' ')
+          if (NOTICE.test(boxText.slice(0, 200))) {
+            out.push({ container: cssPath(box), control: cssPath(btn), text: boxText.slice(0, 80) })
+            break
+          }
+        }
+        box = box.parentElement
+        depth++
+      }
+    }
+  }
+  return out
+})()`
+
+/**
+ * 用 Playwright 真实鼠标点击关闭通知类浮层，返回关闭记录。
+ *
+ * 与页面脚本清扫的区别：这里点击走 CDP 的真实鼠标事件（与人工操作等价），
+ * 不依赖页面组件是否监听 `el.click()` 合成事件 —— 「日志显示关了、画面里还在」
+ * 基本都出在这一步。
+ */
+export async function dismissPopupsByMouse(page: Page): Promise<PopupDismissalRecord[]> {
+  const records: PopupDismissalRecord[] = []
+  for (const frame of page.frames()) {
+    const targets = (await frame
+      .evaluate(POPUP_FIND_TARGETS_SCRIPT)
+      .catch(() => [] as unknown[])) as Array<{ container: string; control: string; text: string }>
+    for (const target of Array.isArray(targets) ? targets.slice(0, 3) : []) {
+      if (!target.control) continue
+      const ok = await frame
+        .locator(target.control)
+        .first()
+        .click({ timeout: 1500 })
+        .then(() => true)
+        .catch(() => false)
+      if (!ok) continue
+      records.push({
+        containerSelector: target.container,
+        container: String(target.text || '').slice(0, 80),
+        controlSelector: target.control,
+        control: '真实鼠标点击',
+        rule: 'heuristic',
+        frameUrl: frame.url(),
+        ts: Date.now()
+      })
+      // 给页面一点时间处理关闭（动画/状态更新），再继续下一个目标
+      await new Promise((resolve) => setTimeout(resolve, 180))
+    }
+  }
+  return records
+}
+
+/**
+ * 主进程侧主动清扫：对每个 frame 执行一次 POPUP_SWEEP_ONCE_SCRIPT，返回关闭记录。
+ * 与 dismissPopups（页面守卫）互补：守卫没注入/没跑时它仍然有效。
+ */
+export async function sweepPopupsNow(page: Page): Promise<PopupDismissalRecord[]> {
+  const records: PopupDismissalRecord[] = []
+  for (const frame of page.frames()) {
+    const raw = await frame.evaluate(POPUP_SWEEP_ONCE_SCRIPT).catch(() => [] as unknown[])
+    records.push(...normalizeRecords(raw))
+  }
+  return records
+}
+
+/** 诊断：各 frame 里仍可见的 dialog / modal / popup（class + 文案） */
+export async function diagnosePopups(
+  page: Page
+): Promise<Array<{ frameUrl: string; cls: string; text: string }>> {
+  const out: Array<{ frameUrl: string; cls: string; text: string }> = []
+  for (const frame of page.frames()) {
+    const list = (await frame.evaluate(POPUP_DIAGNOSE_SCRIPT).catch(() => [])) as Array<{
+      cls: string
+      text: string
+    }>
+    for (const item of Array.isArray(list) ? list : []) {
+      out.push({ frameUrl: frame.url(), cls: item.cls, text: item.text })
+    }
+  }
+  return out
+}
+
+/**
+ * 节点失败时的浮层诊断：把「页面上仍然可见的 dialog / modal / popup」列出来
+ * （class + 文案，最多 3 条）。
+ *
+ * 为什么需要它：守卫只关「有明确关闭语义」的浮层，业务弹窗（确定 / 同意 / 带输入框）
+ * 会被刻意跳过 —— 但失败报错里只有「元素不可见 / 超时」，看不出是被弹窗挡住的。
+ * 把当时挡路的浮层写进错误消息，用户才知道是把哪个弹窗加进自定义选择器。
+ */
+export const POPUP_DIAGNOSE_SCRIPT = String.raw`(() => {
+  var out = []
+  var CONTAINER_SEL = '[role="dialog"],[role="alertdialog"],[aria-modal="true"],[class*="modal"],[class*="Modal"],[class*="dialog"],[class*="Dialog"],[class*="popup"],[class*="Popup"]'
+  var nodes = []
+  try { nodes = document.querySelectorAll(CONTAINER_SEL) } catch (e) { return out }
+  for (var i = 0; i < nodes.length && out.length < 3; i++) {
+    var el = nodes[i]
+    var rect = el.getBoundingClientRect()
+    if (rect.width < 1 || rect.height < 1) continue
+    var style = window.getComputedStyle(el)
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue
+    var text = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100)
+    if (!text) continue
+    out.push({ cls: String(el.getAttribute('class') || '').slice(0, 60), text: text })
+  }
+  return out
+})()`
 
 /**
  * 主动清扫一次并取走累计的关闭记录。
@@ -429,15 +784,18 @@ export async function drainPopupLog(page: Page): Promise<PopupDismissalRecord[]>
  * 点击被浮层拦住时用：不必等 MutationObserver / 定时器节拍，立刻扫一遍再取记录。
  */
 export async function dismissPopups(page: Page): Promise<PopupDismissalRecord[]> {
-  await page
-    .evaluate(() => {
-      const guard = globalThis as unknown as { __flowpilotPopupSweep?: () => number }
-      try {
-        guard.__flowpilotPopupSweep?.()
-      } catch {
-        // 页面自己的报错不该中断运行流程
-      }
-    })
-    .catch(() => undefined)
+  // 同样遍历所有 frame：主文档被遮住时，真正需要清扫的浮层往往在业务 iframe 里
+  for (const frame of page.frames()) {
+    await frame
+      .evaluate(() => {
+        const guard = globalThis as unknown as { __flowpilotPopupSweep?: () => number }
+        try {
+          guard.__flowpilotPopupSweep?.()
+        } catch {
+          // 页面自己的报错不该中断运行流程
+        }
+      })
+      .catch(() => undefined)
+  }
   return drainPopupLog(page)
 }

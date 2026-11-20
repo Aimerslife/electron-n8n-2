@@ -5,6 +5,8 @@ import type { UpdateCheckResult } from '@shared/types'
 import { compareVersions } from '@shared/version'
 import {
   zClipboardWrite,
+  zEnvRename,
+  zEnvSet,
   zPathPayload,
   zSettingPatch,
   zUrlPayload
@@ -13,27 +15,63 @@ import { handle } from './handle'
 import { getAppInfo, getWorkspaceStats } from '../services/info.service'
 import { getSettings, resetSettings, updateSettings } from '../services/config.service'
 import { encryptApiKey } from '../services/ai.service'
+import { clearGlobalEnvVars, listGlobalEnvVars, renameGlobalEnvVar, setGlobalEnvVar } from '../services/env-vars.service'
+import { mcpService } from '../services/mcp.service'
+import {
+  chatWindowOpen,
+  closeChatWindow,
+  focusMainWindow,
+  navigateMainWindow,
+  openChatWindow
+} from '../window'
 import { nowIso } from '../utils/id'
 import type { AppSettings } from '@shared/types'
 
 /**
  * setting:update / setting:import 共用的补丁归一化：ai 段折叠成完整 AiSettings——
  * 明文 apiKey 在这里加密成 apiKeyEnc（绝不明文落盘），baseUrl/model 缺省回填现值
- * （ai 是整段覆盖式存储，缺省回填防丢键）。其余键原样透传。
- * 导入路径上，外部配置文件里的 apiKeyEnc 密文会被丢弃（换机器 safeStorage 解不开），
- * 密钥保持本机现有值——这是安全上正确的行为。
+ * （ai 是整段覆盖式存储，缺省回填防丢键）。mcp 段同理整段折叠回填现值。
+ * 其余键原样透传。
+ * 导入路径上，外部配置文件里的 apiKeyEnc 密文与 mcp 令牌都会被丢弃
+ * （换机器 safeStorage 解不开密文；令牌属于本机凭证）——这是安全上正确的行为。
  */
-function normalizeSettingsPatch(patch: ApiMap['setting:update']['req']): Partial<AppSettings> {
-  const current = getSettings().ai
+function normalizeSettingsPatch(
+  patch: ApiMap['setting:update']['req'],
+  opts: { dropSecrets?: boolean } = {}
+): Partial<AppSettings> {
+  const current = getSettings()
   const ai = patch.ai
+    ? (() => {
+        // 明文密钥归属：绑定 patch.model（保存时输入框当前模型）——按模型各存各的，
+        // 替换某模型的密钥不再顶掉其它模型的密钥；全局 apiKeyEnc 保留为兜底
+        //（未配置专属密钥的模型回落用它）。空串 = 清除（全局与该模型的专属槽一起清）。
+        const owner = patch.ai.model ?? current.ai.model
+        const byModel: Record<string, string> = { ...(current.ai.apiKeyEncByModel ?? {}) }
+        let apiKeyEnc = current.ai.apiKeyEnc
+        if (patch.ai.apiKey !== undefined) {
+          apiKeyEnc = encryptApiKey(patch.ai.apiKey)
+          if (patch.ai.apiKey.trim() === '') delete byModel[owner]
+          else byModel[owner] = apiKeyEnc
+        }
+        return {
+          baseUrl: patch.ai.baseUrl ?? current.ai.baseUrl,
+          model: patch.ai.model ?? current.ai.model,
+          models: patch.ai.models ?? current.ai.models,
+          apiKeyEnc,
+          apiKeyEncByModel: byModel
+        }
+      })()
+    : current.ai
+  const mcp = patch.mcp
     ? {
-        baseUrl: patch.ai.baseUrl ?? current.baseUrl,
-        model: patch.ai.model ?? current.model,
-        apiKeyEnc:
-          patch.ai.apiKey !== undefined ? encryptApiKey(patch.ai.apiKey) : current.apiKeyEnc
+        enabled: patch.mcp.enabled ?? current.mcp.enabled,
+        port: patch.mcp.port ?? current.mcp.port,
+        token: opts.dropSecrets ? '' : (patch.mcp.token ?? current.mcp.token)
       }
-    : current
-  return { ...patch, ai }
+    : opts.dropSecrets
+      ? { ...current.mcp, token: '' }
+      : current.mcp
+  return { ...patch, ai, mcp }
 }
 
 function currentWindow(): BrowserWindow | null {
@@ -95,6 +133,21 @@ export function registerAppIpc(): void {
     app.quit()
   })
 
+  // 独立 AI 聊天窗口：打开/关闭/查询 + 独立窗口请求主窗口导航。
+  // 打开与否会通过 EVENT_CH.chatWindowChanged 广播（窗口 ready-to-show 与 closed 两个时机），
+  // 这里返回值只是当次动作的直接结果，渲染层状态以广播为准。
+  handle(CH.app.openChatWindow, () => {
+    openChatWindow()
+    return { open: true }
+  })
+  handle(CH.app.closeChatWindow, () => {
+    closeChatWindow()
+  })
+  handle(CH.app.chatWindowState, () => ({ open: chatWindowOpen() }))
+  handle(CH.app.revealMainWindow, ({ route }) => {
+    navigateMainWindow(route)
+  })
+
   handle(CH.window.minimize, () => {
     currentWindow()?.minimize()
   })
@@ -117,8 +170,23 @@ export function registerAppIpc(): void {
   handle(CH.clipboard.readText, async () => Promise.resolve(clipboard.readText()))
 
   handle(CH.setting.get, () => getSettings())
-  handle(CH.setting.update, (patch) => updateSettings(normalizeSettingsPatch(patch)), zSettingPatch)
-  handle(CH.setting.reset, () => resetSettings())
+  // 保存后立即应用 MCP 启停；返回值取「生效设置」而非补丁结果——
+  // 启用时令牌留空会在 applySettings 里自动生成并落盘，UI 要拿到生成后的值
+  handle(CH.setting.update, (patch) => {
+    const next = updateSettings(normalizeSettingsPatch(patch))
+    mcpService.applySettings(next)
+    return getSettings()
+  }, zSettingPatch)
+  // 重置偏好设置时连全局变量一起清空（与 AI 密钥随 clear() 归零的语义一致）
+  handle(CH.setting.reset, () => {
+    clearGlobalEnvVars()
+    const next = resetSettings()
+    mcpService.applySettings(next)
+    return next
+  })
+  handle(CH.env.list, () => ({ keys: listGlobalEnvVars() }))
+  handle(CH.env.set, ({ key, value }) => ({ keys: setGlobalEnvVar(key, value) }), zEnvSet)
+  handle(CH.env.rename, ({ key, newKey }) => ({ keys: renameGlobalEnvVar(key, newKey) }), zEnvRename)
   handle(CH.setting.export, async () => {
     const win = currentWindow()
     const result = win
@@ -132,6 +200,37 @@ export function registerAppIpc(): void {
     const { writeFile } = await import('node:fs/promises')
     await writeFile(result.filePath, JSON.stringify(getSettings(), null, 2), 'utf8')
     return result.filePath
+  })
+  // 导出 MCP 连接配置：标准 mcpServers JSON（stdio 桥 + 端口/令牌 env），
+  // 保存后的文件可直接导入 Claude Desktop / Cursor 等客户端
+  handle(CH.mcp.exportConfig, async () => {
+    const win = currentWindow()
+    const s = getSettings()
+    const status = mcpService.status()
+    const config = {
+      mcpServers: {
+        flowpilot: {
+          command: 'node',
+          args: [status.bridgePath],
+          env: {
+            FLOWPILOT_MCP_PORT: String(s.mcp.port),
+            FLOWPILOT_MCP_TOKEN: s.mcp.token
+          }
+        }
+      }
+    }
+    const options = {
+      title: '导出 MCP 连接配置',
+      defaultPath: 'flowpilot-mcp.json',
+      filters: [{ name: 'JSON', extensions: ['json'] }]
+    }
+    const result = win
+      ? await dialog.showSaveDialog(win, options)
+      : await dialog.showSaveDialog(options)
+    if (result.canceled || !result.filePath) return { saved: false, path: null }
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(result.filePath, JSON.stringify(config, null, 2), 'utf8')
+    return { saved: true, path: result.filePath }
   })
   handle(CH.setting.import, async () => {
     const win = currentWindow()
@@ -147,7 +246,11 @@ export function registerAppIpc(): void {
     const { readFile } = await import('node:fs/promises')
     const raw = await readFile(result.filePaths[0], 'utf8')
     const patch = zSettingPatch.parse(JSON.parse(raw))
-    return updateSettings(normalizeSettingsPatch(patch))
+    // 导入丢弃外部令牌（归一化 dropSecrets），随后应用启停——若导入配置启用 MCP，
+    // 令牌为空会自动重新生成本机令牌
+    const next = updateSettings(normalizeSettingsPatch(patch, { dropSecrets: true }))
+    mcpService.applySettings(next)
+    return getSettings()
   })
 
   /**

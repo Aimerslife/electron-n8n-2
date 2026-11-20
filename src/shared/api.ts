@@ -11,6 +11,7 @@ import type {
   Credential,
   DataSource,
   DataSourceType,
+  McpSettings,
   PopupPolicy,
   Project,
   ProjectCanvas,
@@ -27,6 +28,8 @@ import type {
   SchedulePreview,
   TriggerType,
   Workflow,
+  WorkflowCardSpec,
+  WorkflowCardStep,
   WorkflowGraph,
   WorkflowSummary,
   WorkflowType,
@@ -84,11 +87,15 @@ export interface CreateWorkflowPayload {
   targetUrl?: string | null
   credentialId?: string | null
   loginMode?: 'guest' | 'authed'
+  /** 工作流卡片（业务说明书）：随工作流一起创建（AI 卡片场景） */
+  card?: WorkflowCardSpec | null
 }
 
 export interface UpdateWorkflowPayload {
   id: string
   name?: string
+  /** 类型：AI 卡片按生成结果重定类型时随草稿图一起替换（type 与图必须自洽） */
+  type?: WorkflowType
   description?: string | null
   tags?: string[]
   /** M3 所属目录：null = 未分类 */
@@ -101,7 +108,188 @@ export interface UpdateWorkflowPayload {
   environment?: WorkflowEnvironment
   /** 弹窗处理策略：整块覆盖式保存 */
   popupPolicy?: PopupPolicy
+  /** 工作流卡片（业务说明书）：整块覆盖式保存（AI 生成后回填修正步骤） */
+  card?: WorkflowCardSpec | null
   archived?: boolean
+}
+
+/* ------------------------------------------------------------------ */
+/* AI 工作流助手（自然语言 → 工作流图）                                  */
+/* ------------------------------------------------------------------ */
+
+/** 随用户轮次发送的附件：图片走 dataUrl（vision 多模态），文本文件直接带内容 */
+export interface AiChatAttachment {
+  name: string
+  kind: 'image' | 'text'
+  /** 图片：data URL（data:image/…;base64,…）。持久化时会被剥掉（localStorage 扛不住 base64） */
+  dataUrl?: string
+  /** 文本文件内容（≤200KB，持久化时截断） */
+  text?: string
+}
+
+/** 一轮对话：渲染层持有全文（assistant 侧存原始 JSON，模型才能在多轮间延续上下文） */
+export interface AiWorkflowTurn {
+  role: 'user' | 'assistant'
+  content: string
+  /** 用户轮可带附件；历史上只有最近一条 user 带真实附件（更早轮次图片降级为占位文本） */
+  attachments?: AiChatAttachment[]
+}
+
+export interface AiGenerateWorkflowPayload {
+  /**
+   * 渲染层生成的调用标识：主进程按它广播流式思考增量（EVENT_CH.aiChatDelta），
+   * 停止按钮也按它中止（CH.ai.stop）。缺省 = 完全静默（旧调用方兼容）。
+   */
+  requestId?: string
+  /** 聊天页临时选择的模型；缺省 = 跟随设置页默认（候选序列仍以设置清单兜底） */
+  model?: string
+  /** 完整对话历史；最后一条必须是 user（本轮指令） */
+  history: AiWorkflowTurn[]
+  /**
+   * 当前图（编辑器内打开时带上）：P1「修改现有画布」模式。
+   * nodes 带 config —— 模型必须看到现有配置才能保留它们做增量修改；
+   * 服务端在渲染上下文时对超长字段值（如整段代码）做截断。
+   */
+  currentGraph?: {
+    nodes: Array<{ id: string; type: string; name: string; config?: Record<string, unknown> }>
+    edges: Array<{ source: string; target: string }>
+  }
+}
+
+/** 聊天输入框「增强提示词」：把简短想法扩写成完整的工作流描述 */
+export interface AiEnhancePayload {
+  /** 用户当前的输入文本 */
+  text: string
+  /** 指定模型（跟随聊天页的模型选择）；缺省用设置默认 */
+  model?: string
+}
+
+/** 编辑器内问答：围绕当前画布与（可选）选中节点的自由提问，返回纯文本回答 */
+export interface AiAskContextPayload {
+  /** 用户问题；与画布无关的通用问题也允许 */
+  question: string
+  workflowName: string
+  graph: {
+    nodes: Array<{ id: string; type: string; name: string; config: Record<string, unknown> }>
+    edges: Array<{ source: string; target: string }>
+  }
+  /** 当前选中的节点（问答焦点；可为空） */
+  selectedNode?: { id: string; type: string; name: string; config: Record<string, unknown> } | null
+  /** 指定模型；缺省用设置默认 */
+  model?: string
+}
+
+/** 失败诊断：主进程找该工作流最近一次失败/停止的运行，结合当前图给出原因分析与修复建议 */
+export interface AiDiagnosePayload {
+  workflowId: string
+  /** 指定模型（跟随聊天页的模型选择）；缺省用设置默认 */
+  model?: string
+}
+
+/**
+ * 失败自愈：主进程读该工作流最近一次失败运行 + 当前草稿，让 AI 产出修复后的完整
+ * 工作流 JSON（normalize 校验通过后返回）。渲染层负责 diff 预览与一键应用。
+ */
+export interface AiRepairPayload {
+  workflowId: string
+  /** 指定模型（跟随聊天页的模型选择）；缺省用设置默认 */
+  model?: string
+}
+
+/**
+ * AI 编排项目画布：关联项目模式下，AI 以「修改后的完整画布」应答用户指令。
+ * 主进程负责校验与归一化（引用存在性 / 端口匹配 / 无环），渲染层 diff 预览 + 一键应用。
+ */
+export interface AiModifyCanvasPayload {
+  /** 目标项目 id（画布与引用清单都由主进程自查，渲染层只传指令） */
+  projectId: string
+  /** 用户本轮指令 */
+  instruction: string
+  /** 指定模型（跟随聊天页的模型选择）；缺省用设置默认 */
+  model?: string
+}
+
+/** AI 编排结果：summary 直接展示；canvas 已归一化，可原样 project.saveCanvas */
+export interface AiCanvasModifyResult {
+  /** 给用户看的人话说明（模型生成，聊天流直接渲染） */
+  summary: string
+  canvas: ProjectCanvas
+}
+
+/** 设置页「测试连接」：三项都可选——传输入框当前值（未保存也能测），缺省回落已存设置 */
+export interface AiTestConnectionPayload {
+  baseUrl?: string
+  model?: string
+  /** 明文仅存在于这一次传输（与 setting:update 的 apiKey 同语义），主进程即用即弃不落盘 */
+  apiKey?: string
+}
+
+/** 测试连接结果：ok=false 时 error 是可直接展示的可读原因 */
+export interface AiTestResult {
+  ok: boolean
+  /** 服务端回显的真实模型名（OpenAI 兼容响应顶层 model 字段） */
+  model?: string
+  latencyMs?: number
+  error?: string
+}
+
+/** AI 聊天会话元数据（历史任务列表项；不含正文 turns） */
+export interface ChatSessionMeta {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+}
+
+/** 单个会话完整内容：turns 由渲染层 JSON 序列化，主进程不感知结构 */
+export interface ChatSessionFull extends ChatSessionMeta {
+  turnsJson: string
+}
+
+/** 整会话 upsert 载荷 */
+export interface ChatSessionSavePayload {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  /** JSON.stringify(AiWorkflowTurn[])，渲染层已完成附件剥离与轮数截断 */
+  turnsJson: string
+}
+
+/**
+ * 生成结果：主进程已把模型输出规范化成合法图 ——
+ * 节点经 createNodeFromSpec 补全端口与默认配置、连线经端口兼容与环校验，
+ * 渲染层拿到即可直接 workflow.saveGraph，无需再校验。
+ */
+export interface AiWorkflowResult {
+  name: string
+  type: WorkflowType
+  /** 给用户看的人话说明（模型生成，面板直接渲染） */
+  summary: string
+  graph: WorkflowGraph
+  /**
+   * AI 修正后的抽象步骤（用户视角业务语言，不含技术细节）：
+   * 生成工作流的同时回填工作流卡片 —— 一次调用完成「生成 + 修正卡片流程」。
+   * 模型缺省时由主进程从节点名兜底生成，因此渲染层可当必有字段用（运行时判空更稳）。
+   */
+  steps?: WorkflowCardStep[]
+}
+
+/** 单次对话生成的用量统计：本次回复所有模型调用（含校验重试轮）的累计 */
+export interface AiChatUsage {
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  /** 前缀缓存命中 tokens（服务端 prompt_tokens_details.cached_tokens，不支持时缺省） */
+  cachedTokens?: number
+  /** 从收到请求到产出最终结果的墙钟耗时（毫秒） */
+  elapsedMs: number
+}
+
+/** 对话生成通道的返回：工作流结果 + 本轮用量统计 */
+export interface AiChatReply {
+  result: AiWorkflowResult
+  usage?: AiChatUsage
 }
 
 export interface StartRunPayload {
@@ -161,6 +349,10 @@ export interface BrowserOpenResult {
 export interface HtmlTreeResult {
   html: string
   truncated: boolean
+  /** 本次快照来自哪个文档：空 = 主文档 */
+  framePath: string[]
+  /** 该文档的地址（iframe 内快照时是 iframe 的 url） */
+  url: string
 }
 
 export interface SelectorForResult {
@@ -208,6 +400,10 @@ export interface ApiMap {
   }
   'app:revealPath': { req: { path: string }; res: void }
   'app:quit': { req: void; res: void }
+  'app:openChatWindow': { req: void; res: { open: boolean } }
+  'app:closeChatWindow': { req: void; res: void }
+  'app:chatWindowState': { req: void; res: { open: boolean } }
+  'app:revealMainWindow': { req: { route: string }; res: void }
 
   // --- window ---
   'window:minimize': { req: void; res: void }
@@ -223,14 +419,24 @@ export interface ApiMap {
   'setting:get': { req: void; res: AppSettings }
   /** ai 段放宽：apiKey 明文仅存在于传输，主进程加密后写 apiKeyEnc，不进入渲染层类型 */
   'setting:update': {
-    req: Partial<Omit<AppSettings, 'ai'>> & {
+    req: Partial<Omit<AppSettings, 'ai' | 'mcp'>> & {
       ai?: Partial<AiSettings> & { apiKey?: string }
+      /** mcp 段放宽：字段可选，主进程折叠回填现值；token 传空串 = 重新生成 */
+      mcp?: Partial<McpSettings>
     }
     res: AppSettings
   }
   'setting:reset': { req: void; res: AppSettings }
   'setting:export': { req: void; res: string | null }
   'setting:import': { req: void; res: AppSettings | null }
+
+  // --- env（全局变量：safeStorage 加密落盘，明文只出现在保存的那一次请求里）---
+  'env:list': { req: void; res: { keys: string[] } }
+
+  // --- mcp（MCP 服务器：把工作流暴露为外部 AI 客户端可调用的工具）---
+  'mcp:exportConfig': { req: void; res: { saved: boolean; path: string | null } }
+  'env:set': { req: { key: string; value: string }; res: { keys: string[] } }
+  'env:rename': { req: { key: string; newKey: string }; res: { keys: string[] } }
 
   // --- workflow ---
   'workflow:list': {
@@ -249,6 +455,28 @@ export interface ApiMap {
   /** 把生成的 Playwright 脚本另存为 .ts；用户取消返回 null */
   'workflow:exportScript': { req: { id: string }; res: string | null }
 
+  // --- ai（工作流 AI 助手）---
+  'ai:generateWorkflow': { req: AiGenerateWorkflowPayload; res: AiChatReply }
+  /** 中止进行中的聊天生成；stopped=false 表示该调用已结束（正常完成或从未存在） */
+  'ai:stop': { req: { requestId: string }; res: { stopped: boolean } }
+  /** 聊天输入框「增强提示词」：扩写简短想法为完整工作流描述，返回纯文本 */
+  'ai:enhancePrompt': { req: AiEnhancePayload; res: string }
+  'ai:askContext': { req: AiAskContextPayload; res: string }
+  'ai:diagnoseRun': { req: AiDiagnosePayload; res: string }
+  /** 失败自愈：AI 产出修复后的完整草稿（normalize 已过），渲染层 diff 预览 + 一键应用 */
+  'ai:repairWorkflow': { req: AiRepairPayload; res: AiWorkflowResult }
+  /** AI 编排项目画布：AI 产出修改后的完整画布（校验已过），渲染层 diff 预览 + 一键应用 */
+  'ai:modifyCanvas': { req: AiModifyCanvasPayload; res: AiCanvasModifyResult }
+  /** 设置页「测试连接」：最小请求验证 baseUrl+key+model，成功回显服务端真实模型名 */
+  'ai:testConnection': { req: AiTestConnectionPayload; res: AiTestResult }
+  /** 会话列表（最近更新倒序，瘦列不含正文） */
+  'ai:chatSessionList': { req: void; res: ChatSessionMeta[] }
+  /** 单个会话完整内容；不存在返回 null */
+  'ai:chatSessionGet': { req: { id: string }; res: ChatSessionFull | null }
+  /** 整会话 upsert（渲染层是唯一事实源，落库即全量覆盖） */
+  'ai:chatSessionSave': { req: ChatSessionSavePayload; res: { saved: boolean } }
+  'ai:chatSessionRemove': { req: { id: string }; res: { removed: boolean } }
+
   // --- credential（M4.4 / 7.2）---
   'credential:list': { req: void; res: Credential[] }
   'credential:create': { req: CredentialCreatePayload; res: Credential }
@@ -266,6 +494,8 @@ export interface ApiMap {
   'project:validate': { req: { id: string }; res: ProjectValidation }
   'project:publish': { req: { id: string }; res: Project }
   'project:duplicate': { req: { id: string }; res: Project }
+  /** 启用/停用自动调度（点亮/熄灭 cron 开关） */
+  'project:armSchedule': { req: { id: string; armed: boolean }; res: Project }
   'project:export': {
     /** targetPath 直传时跳过保存对话框（自动化 / CLI 场景） */
     req: { id: string; format: 'json' | 'md'; targetPath?: string }
@@ -287,9 +517,10 @@ export interface ApiMap {
 
   // --- run ---
   'run:start': { req: StartRunPayload; res: { runId: string } }
-  'run:stop': { req: { runId: string }; res: void }
-  'run:pause': { req: { runId: string }; res: void }
-  'run:resume': { req: { runId: string }; res: void }
+  /** ok=false 表示主进程里没有这条运行（已结束的残留卡片），reason 供 UI 提示 */
+  'run:stop': { req: { runId: string }; res: { ok: boolean; reason?: string } }
+  'run:pause': { req: { runId: string }; res: { ok: boolean; reason?: string } }
+  'run:resume': { req: { runId: string }; res: { ok: boolean; reason?: string } }
   'run:instances': { req: void; res: RunInstance[] }
   /** 人工介入响应（manual.confirm）：确认 / 拒绝，note 为可选备注（requireNote 时必填） */
   'run:manualRespond': {
@@ -391,9 +622,21 @@ export interface ApiMap {
   'browser:inputMouse': { req: BrowserInputMouse; res: void }
   'browser:inputKeyboard': { req: BrowserInputKeyboard; res: void }
   'browser:setViewport': { req: { sessionId: string; viewport: Viewport }; res: Viewport }
-  'browser:htmlTree': { req: { sessionId: string; maxBytes?: number }; res: HtmlTreeResult }
+  'browser:htmlTree': {
+    req: { sessionId: string; maxBytes?: number; framePath?: string[] }
+    res: HtmlTreeResult
+  }
   'browser:highlight': {
-    req: { sessionId: string; selector: string | null; mode?: 'hover' | 'pick'; scroll?: boolean }
+    req: {
+      sessionId: string
+      selector: string | null
+      mode?: 'hover' | 'pick'
+      scroll?: boolean
+      /** 结构图节点的局部 treePath，优先于 selector */
+      treePath?: string | null
+      /** 元素所在文档的 iframe 链，空 = 主文档 */
+      framePath?: string[]
+    }
     res: void
   }
   'browser:selectorFor': {
@@ -446,4 +689,41 @@ export interface EventMap {
   'schedule:notice': ScheduleNotice
   /** 浏览器内核下载进度（设置页） */
   'browser:download:event': BrowserDownloadState
+  /** AI 聊天流式增量：思考过程与正文的追加片段，渲染层按 requestId 累积 */
+  'ai:chat:delta': AiChatDelta
+  /** AI 模型故障转移：主进程自动切换备选模型时广播，渲染层全局 toast */
+  'ai:notice': AiNotice
+  /** 独立 AI 聊天窗口开关状态：open=true 窗口已打开，主窗口隐藏聊天入口 */
+  'chat-window:changed': { open: boolean }
+  /** 主窗口导航请求（来自独立窗口的跨页动作）：主窗口 router.push 并前置 */
+  'app:navigate': { route: string }
 }
+
+/** AI 聊天的流式增量：reasoning 是深度思考过程（GLM/DeepSeek 风格 reasoning_content），content 是正文 */
+export interface AiChatDelta {
+  requestId: string
+  reasoning?: string
+  content?: string
+  /** 校验重试轮开始：渲染层据此清空正文预览，重新累积 */
+  contentReset?: boolean
+}
+
+/** 模型故障转移通知：默认模型请求失败后按清单自动切换了备选模型 */
+export interface AiFailoverNotice {
+  kind: 'failover'
+  /** 失败的模型 */
+  from: string
+  /** 自动接手的模型 */
+  to: string
+  ts: string
+}
+
+/** 校验重试通知：上一轮输出未通过校验，已把问题清单喂回模型自动重试 */
+export interface AiRetryNotice {
+  kind: 'retry'
+  /** 重试轮次（从 2 起：2 = 第一次重试） */
+  attempt: number
+  ts: string
+}
+
+export type AiNotice = AiFailoverNotice | AiRetryNotice

@@ -266,7 +266,7 @@ function composeCanvasGraph(canvas: ProjectCanvas, mode: ProjectRunMode): Workfl
   // 画布是单锚点形态：连线只「挂」在首端口锚点上，但语义是**传递上游完整输出**
   // （status/body/raw… 全部端口），而不是把 input 收窄成锚点标签对应的单端口值——
   // 收窄会让下游脚本拿到的 input 是 status=200 这类标量，「拿上游数据来加工」直接落空
-  // （上游数据面板推荐的 {{input.body.x}} 引用与脚本里的 input.body 全都对不上）。
+  // （上游数据面板推荐的 {{run.body.x}} 引用与脚本里的 run.body 全都对不上）。
   // 引擎对无 handle 的边本就传递完整输出（见 runner 装配规则），这里剥掉存储边的
   // 锚点标签即可对齐；画布校验与连线展示仍读存储边，不受影响。
   // 唯一例外：条件节点的出边 —— sourceHandle（true/false）是引擎分支路由，必须保留。
@@ -425,15 +425,7 @@ export function validateProject(id: string): ProjectValidation {
         })
         continue
       }
-      const nested = projectDao.get(node.projectId)
-      if (nested && nested.status !== 'published') {
-        issues.push({
-          level: 'warning',
-          code: 'missing-snapshot',
-          nodeKey: node.nodeKey,
-          message: `子项目「${nested.name}」尚未发布：正式运行需要子项目已发布`
-        })
-      }
+      // 子项目同样按当前草稿运行，不需要先发布
       continue
     }
     if (!node.workflow) {
@@ -445,28 +437,8 @@ export function validateProject(id: string): ProjectValidation {
       })
       continue
     }
-    if (!node.versionId) {
-      issues.push({
-        level: 'warning',
-        code: 'missing-snapshot',
-        nodeKey: node.nodeKey,
-        message: `「${node.name}」还没有锁定发布快照：发布项目前请先发布该工作流`
-      })
-    } else if (node.pinnedVersion === null) {
-      issues.push({
-        level: 'error',
-        code: 'missing-snapshot',
-        nodeKey: node.nodeKey,
-        message: `「${node.name}」锁定的快照已失效：重新发布项目以锁定最新版本`
-      })
-    } else if (node.draftBehind) {
-      issues.push({
-        level: 'warning',
-        code: 'draft-behind',
-        nodeKey: node.nodeKey,
-        message: `「${node.name}」锁在 v${node.pinnedVersion}，但它的草稿已更新`
-      })
-    }
+    // 工作流不再需要单独发布：项目运行直接读被引用工作流的当前草稿，
+    // versionId / 快照相关字段仅作历史数据保留，不参与校验。
   }
 
   // 连线级：端点存在 + 端口类型匹配（与画布连线用同一套规则）
@@ -513,14 +485,6 @@ export function validateProject(id: string): ProjectValidation {
     })
   }
 
-  if (project.status === 'draft') {
-    issues.push({
-      level: 'warning',
-      code: 'node-untested',
-      message: '该项目还没有通过测试运行，发布前请先跑一次成功的测试'
-    })
-  }
-
   return { ok: !issues.some((issue) => issue.level === 'error'), issues }
 }
 
@@ -554,44 +518,8 @@ function collectWorkflowRefs(
 }
 
 /**
- * 发布时锁定循环体内引用的快照：与顶层节点同一规则（锁最新发布版本，
- * 缺版本的记入 missing 阻断发布）。嵌套控制节点已被校验拦下，不用再处理。
- */
-function pinBodyVersions(
-  body: ProjectCanvas,
-  ownerName: string,
-  missing: string[]
-): ProjectCanvas {
-  return {
-    nodes: body.nodes.map((inner) => {
-      if (inner.kind === 'workflow') {
-        const workflow = inner.workflowId ? workflowDao.get(inner.workflowId) : null
-        if (!workflow) {
-          missing.push(`${ownerName} 循环体里的失效工作流引用`)
-          return inner
-        }
-        const latest = workflowDao.versions(workflow.id)[0]
-        if (!latest) {
-          missing.push(workflow.name)
-          return inner
-        }
-        return { ...inner, versionId: latest.id }
-      }
-      if (inner.kind === 'project') {
-        const nested = inner.projectId ? projectDao.get(inner.projectId) : null
-        if (!nested || nested.status !== 'published') {
-          missing.push(nested?.name ?? `${ownerName} 循环体里的失效项目引用`)
-        }
-      }
-      return inner
-    }),
-    edges: body.edges
-  }
-}
-
-/**
- * 复制项目：画布里的每个工作流节点都各复制一份新工作流（含环境变量、凭证绑定、
- * 锁定的版本快照），节点引用重映射到新 id —— 副本与原项目完全独立，
+ * 复制项目：画布里的每个工作流节点都各复制一份新工作流（含环境变量、凭证绑定），
+ * 节点引用重映射到新 id —— 副本与原项目完全独立，
  * 改副本的画布或工作流不会影响原项目，反之亦然。
  *
  * 「沿用已有的部分」的边界：
@@ -735,7 +663,12 @@ export function saveProjectCanvas(id: string, canvas: ProjectCanvas): Project {
 
   const changed = JSON.stringify(project.canvas) !== JSON.stringify(nextCanvas)
   const patch: Partial<Project> = { canvas: nextCanvas }
-  if (changed && project.status === 'published') patch.status = 'draft'
+  if (changed && project.status === 'published') {
+    patch.status = 'draft'
+    // 画布改动 = 停用：退回草稿的同时熄灭调度开关 —— 重新发布后保持待命，
+    // 不会恢复 cron 自动调度；需要再次正式运行（或排期图显式启用）才重新点亮
+    projectDao.setSchedule(id, { scheduleArmed: false })
+  }
 
   const updated = projectDao.update(id, patch)
   if (!updated) throw new Error('项目不存在')
@@ -745,90 +678,33 @@ export function saveProjectCanvas(id: string, canvas: ProjectCanvas): Project {
 }
 
 /**
- * 发布项目：三重闸门 —— 画布校验无错误 + 已通过测试运行 + 每个节点都能锁到发布快照。
- * 锁快照是「正式运行可复现」的前提：之后改工作流草稿不会悄悄改变线上项目的行为。
+ * 发布项目：只做画布校验（无 error 即通过），随后标记为已发布。
+ *
+ * 工作流不再需要单独「发布」——项目运行时直接读被引用工作流的当前草稿，
+ * 所以这里既不需要先跑测试，也不再锁定版本快照。
  */
 export function publishProject(id: string): Project {
   const project = requireProject(id)
-  const { nodes } = resolveProject(id)
   const validation = validateProject(id)
   const errors = validation.issues.filter((issue) => issue.level === 'error')
   if (errors.length) {
     throw new Error(`画布校验未通过：${errors.map((issue) => issue.message).join('；')}`)
   }
-  /**
-   * 只有「草稿」需要先跑通测试；已发布项目允许重新发布。
-   *
-   * 为什么必须允许：被引用的工作流发布了新版本时（例如给 HTTP 节点加了响应缓存），
-   * 项目需要重新锁定到最新快照。若这里要求回到 tested，而已发布项目又没有入口退回
-   * tested，正式运行就会永远停在旧快照上 —— 表现为「草稿里改了，正式运行不生效」。
-   */
-  if (project.status === 'draft') {
-    throw new Error('项目还没有通过测试运行，不能发布：请先跑一次成功的测试运行')
-  }
 
-  const missing: string[] = []
-  const nextNodes = project.canvas.nodes.map((canvasNode) => {
-    const node = nodes.find((item) => item.nodeKey === canvasNode.nodeKey)
-    // 子项目节点不锁快照：子项目按自己的发布状态运行，这里只要求它已发布
-    if (node?.kind === 'project') {
-      const nested = node.projectId ? projectDao.get(node.projectId) : null
-      if (!nested) {
-        missing.push(node.projectId ?? '未绑定项目')
-        return canvasNode
-      }
-      if (nested.status !== 'published') {
-        missing.push(nested.name)
-        return canvasNode
-      }
-      return canvasNode
-    }
-    // 循环节点：锁循环体内引用的快照
-    if (node?.kind === 'control') {
-      const control = canvasNode.control
-      if (control?.type === 'for' && control.body?.nodes.length) {
-        return {
-          ...canvasNode,
-          control: { ...control, body: pinBodyVersions(control.body, node.name, missing) }
-        }
-      }
-      return canvasNode
-    }
-    if (!node?.workflow) {
-      missing.push(node?.name ?? canvasNode.workflowId ?? '未绑定工作流')
-      return canvasNode
-    }
-    const latest = workflowDao.versions(node.workflow.id)[0]
-    if (!latest) {
-      missing.push(node.workflow.name)
-      return canvasNode
-    }
-    return { ...canvasNode, versionId: latest.id }
-  })
-
-  if (missing.length) {
-    throw new Error(
-      `以下工作流 / 子项目还没有发布版本，请先发布：${[...new Set(missing)].join('、')}`
-    )
-  }
-
-  const updated = projectDao.update(id, {
-    canvas: { ...project.canvas, nodes: nextNodes },
-    status: 'published'
-  })
+  const updated = projectDao.update(id, { status: 'published' })
   if (!updated) throw new Error('项目不存在')
-  projectDao.syncRefs(id, collectWorkflowRefs(nextNodes))
   return updated
 }
 
-/** 测试运行结束后回填：通过则升级为 tested，并记住这次运行供输出面板回填 */
+/**
+ * 测试运行结束后回填：只记 lastTestRunId 供输出面板回填。
+ * 测试运行不改变项目状态（不算「运行中」，也不算「已发布」）。
+ */
 export function markProjectTested(id: string, runId: string, passed: boolean): void {
   const project = projectDao.get(id)
   if (!project) return
-  const patch: Partial<Project> = { lastTestRunId: runId }
-  // 只有草稿态需要升级：tested 保持不动；published 也不回退（画布未变，快照依然有效）
-  if (passed && project.status === 'draft') patch.status = 'tested'
-  projectDao.update(id, patch)
+  void passed
+  projectDao.update(id, { lastTestRunId: runId })
 }
 
 export const projectService = {

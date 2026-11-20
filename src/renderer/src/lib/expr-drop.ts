@@ -1,19 +1,20 @@
 /**
  * 上游数据引用（n8n 式）的拖拽协议与落点处理。
  *
- * 数据流：编排画布上游节点的输出 → 引擎以 `initialInput` 喂给下游首节点的
- * `input` 端口 → 下游文本配置写 `{{input.a.b}}` 引用（脚本里直接 `input.a.b`）。
+ * 数据流：上游节点的输出 → 引擎喂给下游节点的 `input` 端口 →
+ * 下游文本配置写 `{{run.a.b}}` 引用（脚本里直接 `run.a.b`），
+ * 这是「本节点最近的数据」；工作流入参写 `{{input.a.b}}`（全局，循环体内也可用）。
  * 这里提供「把字段拖进输入框自动插入表达式」的通用落点逻辑。
  */
 import { PORT_TYPE_LABEL } from '@shared/port'
 
-/** 文本框（URL / 填充值 / Header 值…）插入的表达式形式：{{input.a.b}} */
+/** 文本框（URL / 填充值 / Header 值…）插入的表达式形式：{{run.a.b}} */
 export const EXPR_MIME = 'application/x-expr'
-/** 脚本编辑器插入的引用形式：input.a.b */
+/** 脚本编辑器插入的引用形式：run.a.b */
 export const SCRIPT_EXPR_MIME = 'application/x-script-expr'
 
 export interface UpstreamField {
-  /** 引用路径（不含双花括号），如 input.a.b */
+  /** 引用路径（不含双花括号），如 run.a.b / input.a.b / out.node.a.b */
   path: string
   typeLabel: string
   preview: string
@@ -47,7 +48,7 @@ function previewOf(value: unknown): string {
  */
 export function flattenFields(
   value: unknown,
-  prefix = 'input',
+  prefix = 'run',
   depth = 3,
   max = 60
 ): UpstreamField[] {

@@ -1,5 +1,37 @@
-import type { NodeExecutor } from '../registry'
+import type { NodeExecutor, RunContext } from '../registry'
 import { runInSandbox } from '../sandbox'
+import { runView } from '../data-roots'
+
+/**
+ * 沙盒里可见的变量快照：剥掉 `__` 开头的引擎内部键（浏览器会话 id 之类）。
+ *
+ * 「设置变量」（flow.vars）写进 ctx.vars 的值要能被条件分支 / 循环表达式判断，
+ * 就得按快照传进沙盒 —— 沙盒是独立子进程，不共享 ctx。
+ */
+function sandboxVars(ctx: RunContext): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(ctx.vars)) {
+    if (!key.startsWith('__')) out[key] = value
+  }
+  return out
+}
+
+/**
+ * 控制节点（条件 / 循环）的全局数据根，与引用语义规格对齐：
+ *  - 项目画布顶层：`input` = 连线喂入的数据 —— 画布上游工作流传入的就是全局数据
+ *    （与工作流节点的子图 `input` = 连线数据同规则）。取完整上游输出（inputFallbacks）
+ *    优先：画布连线会按 sourceHandle 收窄端口，而用户写 `input.result.order_list`
+ *    期望按上游工作流的完整输出取路径；
+ *  - 工作流内部：`input` = 图级工作流入参（workflowInput）。
+ * `run` 恒为连线喂入的端口值（旧写法兼容别名）。
+ */
+function controlRoots(ctx: RunContext, payload: unknown): { input: unknown; run: unknown } {
+  const input = ctx.topLevelCanvas ? (ctx.inputFallbacks?.input ?? payload) : (ctx.runInput ?? null)
+  // `run` 与脚本节点同一套作用域视图：控制节点的表达式也要能读到
+  // 「本图内已执行节点的累积输出」（同名后写覆盖），而不是只有直接上游 ——
+  // 循环体内的条件分支判断前序节点算出的字段，就是靠这一条。
+  return { input: input ?? null, run: runView(ctx, payload) ?? null }
+}
 
 /**
  * 条件分支执行器。
@@ -21,12 +53,17 @@ export const branchExecutor: NodeExecutor = {
     const configured = Number(node.config.timeoutMs ?? 0)
     const timeoutMs = configured > 0 ? configured : Math.min(ctx.defaultTimeoutMs, 5000)
 
-    // 上游完整输出优先：分支经常要看 {{input.xxx}} 里的任意字段
+    // 分支出口要原样往下传「本节点最近的数据」（含连线收窄的上游完整输出兜底）
     const payload = ctx.inputs.input ?? ctx.inputFallbacks?.input ?? null
+    // input=全局数据（画布=连线喂入 / 工作流=入参）、run=连线数据
+    const roots = controlRoots(ctx, payload)
 
     const result = await runInSandbox({
       code: `return Boolean(${expression})`,
-      input: payload,
+      input: roots.input,
+      run: roots.run,
+      // 表达式里可以直接判断 {{vars.x}} 写进去的值（如 vars.status === '待审批'）
+      vars: sandboxVars(ctx),
       timeoutMs,
       onLog: (level, message) => ctx.logger(message, { level })
     })
@@ -43,7 +80,11 @@ export const branchExecutor: NodeExecutor = {
       expression
     })
 
-    return { [route]: payload, __active: [route] }
+    // 分支只负责判断，数据要「直接流过」：把本节点收到的完整上游旁挂在 __upstream，
+    // 引擎取走后作为下游端口的完整输出兜底（inputFallbacks）——下游的 input.* 引用
+    // 与「不经过分支直连」完全一致，不会被出口键（true/false）包一层。
+    const fullUpstream = ctx.inputFallbacks?.input ?? payload
+    return { [route]: payload, __active: [route], __upstream: fullUpstream }
   }
 }
 
@@ -63,62 +104,53 @@ export const loopExecutor: NodeExecutor = {
 
   async run(ctx, node) {
     const expression = String(node.config.items ?? '').trim()
-    // 常见误填：把工作流节点的 {{input.x}} 模板语法带进沙盒表达式 ——
-    // 这里是纯 JS 求值（input 即上游完整输出），花括号会直接语法错误，提前给出可读提示
+    // 常见误填：把工作流节点的 {{run.x}} 模板语法带进沙盒表达式 ——
+    // 这里是纯 JS 求值（input=全局数据、run=连线喂入的数据），花括号会直接语法错误，提前给出可读提示
     if (expression.includes('{{')) {
       throw new Error(
         `数组表达式是 JS 表达式，不要用 {{ }} 模板语法：请写「${expression.replace(/\{\{|\}\}/g, '').trim()}」`
       )
     }
     const payload = ctx.inputs.input ?? ctx.inputFallbacks?.input ?? null
+    const roots = controlRoots(ctx, payload)
+    // 表达式引用的那个名字确认为空时，提前把排查方向说清楚：
+    // 否则必然抛 TypeError（reading 'x' of null），报错完全看不出是数据没接上
     if (
-      (payload === null || payload === undefined) &&
-      /\binput\b/.test(expression)
+      (roots.run === null || roots.run === undefined) &&
+      /\brun\b/.test(expression)
     ) {
-      // 表达式引用了 input 而它确认为空：必然抛 TypeError（reading 'x' of null），
-      // 把排查方向提前说清楚。常量表达式（如测试用的字面量数组）不引用 input，不拦。
       throw new Error(
-        '循环没有可迭代的数据（input 为空）：请在项目画布中把上游数据源连到本节点，或从编排上下文进入测试运行；表达式里的 input 即上游节点的完整输出'
+        '循环没有可迭代的数据（run 为空）：请把上游数据源连到本节点；表达式里的 run 是连线喂入的数据，全局数据请用 input'
       )
+    }
+    if ((roots.input === null || roots.input === undefined) && /\binput\b/.test(expression)) {
+      throw new Error('循环没有可迭代的数据（input 为空）：请把上游数据源连到本节点，或检查本次运行的输入数据')
     }
     const configured = Number(node.config.timeoutMs ?? 0)
     const timeoutMs = configured > 0 ? configured : Math.min(ctx.defaultTimeoutMs, 5000)
 
     const result = await runInSandbox({
       code: `return (${expression})`,
-      input: payload,
+      input: roots.input,
+      run: roots.run,
+      vars: sandboxVars(ctx),
       timeoutMs,
       onLog: (level, message) => ctx.logger(message, { level })
     })
 
-    // 求值失败时回退运行级输入重试：根层「打开页面」这类上游节点接入后，
-    // input 变成上游输出（如 goto 的 {url}），items 表达式引用的运行输入
-    // 字段（如 input.result.imgList）会取空 —— 与 template.ts 的 runInput
-    // 兜底语义对齐：数据来自运行输入，导航等动作节点不该「遮住」它。
-    let finalResult = result
-    if (!result.ok && ctx.runInput !== undefined && ctx.runInput !== payload) {
-      finalResult = await runInSandbox({
-        code: `return (${expression})`,
-        input: ctx.runInput,
-        timeoutMs,
-        onLog: (level, message) => ctx.logger(message, { level })
-      })
-    }
-
-    if (!finalResult.ok) {
-      const error = new Error(`循环数据求值失败：${finalResult.error ?? '未知错误'}`)
-      if (finalResult.stack) error.stack = finalResult.stack
+    if (!result.ok) {
+      const error = new Error(`循环数据求值失败：${result.error ?? '未知错误'}`)
+      if (result.stack) error.stack = result.stack
       throw error
     }
-
-    if (!Array.isArray(finalResult.value)) throw new Error('数组表达式的结果不是数组')
+    if (!Array.isArray(result.value)) throw new Error('数组表达式的结果不是数组')
 
     const maxIterations = Number(node.config.maxIterations ?? 0) || 100
-    if (finalResult.value.length > maxIterations) {
-      throw new Error(`待循环数据有 ${finalResult.value.length} 项，超过最大迭代次数 ${maxIterations}`)
+    if (result.value.length > maxIterations) {
+      throw new Error(`待循环数据有 ${result.value.length} 项，超过最大迭代次数 ${maxIterations}`)
     }
 
-    ctx.logger(`循环共 ${finalResult.value.length} 项`)
-    return { items: finalResult.value, count: finalResult.value.length }
+    ctx.logger(`循环共 ${result.value.length} 项`)
+    return { items: result.value, count: result.value.length }
   }
 }

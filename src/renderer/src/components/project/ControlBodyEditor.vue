@@ -12,17 +12,21 @@
  *
  * 循环体内每个节点对每一项数据执行一遍；某项失败时按「继续执行」开关决定跳过或中断。
  */
-import { computed, inject, markRaw, provide, ref, watch, type Ref } from 'vue'
+import { computed, inject, markRaw, onMounted, provide, ref, watch, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { MarkerType, VueFlow, useVueFlow, type Connection, type Edge, type Node } from '@vue-flow/core'
 import { useI18n } from 'vue-i18n'
-import type { NodeStatus, ProjectCanvasNode, WorkflowType } from '@shared/types'
+import type { NodeStatus, ProjectCanvasNode, RunNodeEvent, WorkflowType } from '@shared/types'
 import { checkConnection } from '@shared/port'
 import { useProjectStore, type ProjectNodeState } from '@/stores/project'
+import { useRunStore } from '@/stores/run'
 import { api } from '@/lib/api'
 import { useWorkflowStore } from '@/stores/workflow'
 import { nodeRunKey, type StepRunState } from '@/lib/project-run'
-import { compactJsonForDisplay } from '@/lib/preview'
+import { compactJsonForDisplay, unwrapJsonForDisplay } from '@/lib/preview'
+import { evalItemsExpr, firstIterationItem } from '@/lib/items-expr'
+import { stripSidecar } from '@/lib/upstream-refs'
+import JsonTree from '@/components/common/JsonTree.vue'
 import UiBadge from '@/ui/UiBadge.vue'
 import UiButton from '@/ui/UiButton.vue'
 import UiDialog from '@/ui/UiDialog.vue'
@@ -32,6 +36,7 @@ import UiIconButton from '@/ui/UiIconButton.vue'
 import UiInput from '@/ui/UiInput.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiMono from '@/ui/UiMono.vue'
+import MonacoEditor from '@/components/common/MonacoEditor.vue'
 import ProjectPalette from './ProjectPalette.vue'
 import ProjectNodeCard from './ProjectNodeCard.vue'
 import ProjectEdge from './ProjectEdge.vue'
@@ -46,6 +51,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [] }>()
 
 const store = useProjectStore()
+const runStore = useRunStore()
 const workflowStore = useWorkflowStore()
 const router = useRouter()
 const { t } = useI18n()
@@ -88,13 +94,10 @@ function fallbackState(node: ProjectCanvasNode): ProjectNodeState {
     kind: node.kind,
     workflowId: node.workflowId,
     projectId: node.projectId,
-    versionId: null,
     workflow: null,
     name: '加载中…',
     type: null,
     ports: { inputs: [{ key: 'input', label: '输入', dataType: 'any' }], outputs: [] },
-    pinnedVersion: null,
-    draftBehind: false,
     control: null
   }
 }
@@ -258,35 +261,109 @@ const upstreamOutput = computed(() => props.steps.find((step) => step.nodeKey ==
 /** 循环节点求值结果：跑过时是 { items, count }（或失败原因） */
 const loopOutput = computed(() => props.steps.find((step) => step.nodeKey === props.forKey)?.output ?? null)
 
-const upstreamJson = computed(() =>
-  upstreamOutput.value === null ? null : compactJsonForDisplay(JSON.stringify(upstreamOutput.value, null, 2))
+/* ---------------- 运行记录：内部节点输出 ---------------- */
+
+/**
+ * 最近一次运行的节点输出（context.nodeOutputs）。
+ * 键是画布 nodeKey：循环体内部节点是 `循环节点//内部节点` 复合键，循环节点本身是普通键。
+ */
+const runOutputs = ref<Record<string, unknown>>({})
+/** 同一份运行记录的节点事件：复合键缺失时（旧运行记录 / 主进程未重启）用事件里的输出兜底 */
+const runEvents = ref<RunNodeEvent[]>([])
+
+async function loadRunOutputs(): Promise<void> {
+  const projectId = store.project?.id
+  if (!projectId) return
+  const project = await api.project.get(projectId).catch(() => null)
+  // 正式运行不写 lastTestRunId：退到本次会话里该项目最近一次跑完的运行记录
+  const fallback = runStore.finished.find((item) => item.projectId === projectId)
+  const runId = project?.lastTestRunId ?? fallback?.runId ?? null
+  if (!runId) {
+    runOutputs.value = {}
+    runEvents.value = []
+    return
+  }
+  const detail = await api.log.detail(runId).catch(() => null)
+  runOutputs.value =
+    (detail?.record.context as { nodeOutputs?: Record<string, unknown> } | null)?.nodeOutputs ?? {}
+  runEvents.value = detail?.events ?? []
+}
+
+onMounted(() => void loadRunOutputs())
+watch(() => props.forKey, () => void loadRunOutputs())
+/** 运行结束 / 换了最近一次测试运行后，内部节点输出才有新值 */
+watch(
+  () => store.project?.lastTestRunId,
+  () => void loadRunOutputs()
 )
+watch(
+  () => props.steps.find((step) => step.nodeKey === props.forKey)?.status,
+  (status, prev) => {
+    if (status !== prev && (status === 'success' || status === 'failed' || status === 'running')) {
+      void loadRunOutputs()
+    }
+  }
+)
+
+/** 事件兜底：内部节点的事件是引擎子图原样上报的（nodeKey 不带循环前缀） */
+function outputOfEvent(nodeKey: string): { value: unknown; hasRun: boolean } {
+  for (let index = runEvents.value.length - 1; index >= 0; index -= 1) {
+    const event = runEvents.value[index]
+    if (event.nodeKey !== nodeKey || event.event !== 'success') continue
+    return { value: event.payload ?? null, hasRun: true }
+  }
+  return { value: undefined, hasRun: false }
+}
+
+/** 取画布 key 的最近一次输出：复合键优先（完整数据），否则退回事件快照（可能被截断） */
+function outputOf(runKey: string, eventKey: string): { value: unknown; hasRun: boolean } {
+  if (runKey in runOutputs.value) {
+    return { value: stripSidecar(runOutputs.value[runKey]), hasRun: true }
+  }
+  const fromEvents = outputOfEvent(eventKey)
+  return { value: stripSidecar(fromEvents.value), hasRun: fromEvents.hasRun }
+}
+
+/**
+ * 循环节点收到的上游数据 = 循环体外的「全局数据」。
+ * 优先用本次环节快照（step.inputs 是 `{ input: 上游输出 }` 外壳），
+ * 快照没有（重开页面后运行状态是回填的）时按运行记录里的上游节点输出还原。
+ */
+const loopEntry = computed<{ value: unknown; hasRun: boolean }>(() => {
+  const shell = props.steps.find((step) => step.nodeKey === props.forKey)?.inputs
+  if (shell !== null && shell !== undefined && typeof shell === 'object') {
+    const record = shell as { input?: unknown }
+    const value = 'input' in record ? record.input : shell
+    if (value !== undefined) return { value, hasRun: true }
+  } else if (shell !== undefined) {
+    return { value: shell, hasRun: true }
+  }
+  for (const edge of store.canvas.edges) {
+    if (edge.target !== props.forKey) continue
+    const resolved = outputOf(edge.source, edge.source)
+    if (resolved.hasRun) return resolved
+  }
+  return { value: undefined, hasRun: false }
+})
+
+/** 上游输出预览：环节快照优先，没有就退回运行记录里的循环入口数据（字符串 JSON 先解包，展示无转义） */
+const upstreamJson = computed(() => {
+  const value = upstreamOutput.value ?? (loopEntry.value.hasRun ? loopEntry.value.value : null)
+  return value === null ? null : compactJsonForDisplay(JSON.stringify(unwrapJsonForDisplay(value), null, 2))
+})
 const loopJson = computed(() =>
-  loopOutput.value === null ? null : compactJsonForDisplay(JSON.stringify(loopOutput.value, null, 2))
+  loopOutput.value === null
+    ? null
+    : compactJsonForDisplay(JSON.stringify(unwrapJsonForDisplay(loopOutput.value), null, 2))
 )
 /** 迭代数组求值预览：引擎对 items 表达式做的事就是「在 input 上取一段数据」。
- * 渲染端 CSP 禁 eval/new Function，这里做轻量路径求值（input.a.b、input.list[0]），
+ * 渲染端 CSP 禁 eval/new Function，走 lib/items-expr 的轻量路径求值（run.a.b、input.list[0]），
  * 覆盖数据选取类表达式；函数调用/运算等复杂形态回退显示上次运行的迭代结果。 */
-function evalItemsExpr(expr: string, input: unknown): unknown {
-  const segments = expr.trim().replace(/\[(\d+)\]/g, '.$1').split('.')
-  if (segments[0] !== 'input') throw new Error('unsupported expression')
-  let value: unknown = input
-  for (const seg of segments.slice(1)) {
-    if (value === null || typeof value !== 'object') throw new Error('unsupported expression')
-    value = (value as Record<string, unknown>)[seg]
-  }
-  return value
-}
 const evaluatedItems = computed<unknown[] | null>(() => {
   const expr = control.value?.items?.trim() || 'input'
-  const upstream = upstreamOutput.value as { input?: unknown } | null
-  if (!upstream) return null
-  try {
-    const value = evalItemsExpr(expr, upstream.input ?? upstream)
-    return Array.isArray(value) ? value : null
-  } catch {
-    return null
-  }
+  if (!loopEntry.value.hasRun) return null
+  const value = evalItemsExpr(expr, loopEntry.value.value)
+  return Array.isArray(value) ? value : null
 })
 const itemCount = computed(() => {
   if (evaluatedItems.value) return evaluatedItems.value.length
@@ -305,16 +382,106 @@ const selectedState = computed(() =>
   selectedKey.value ? (bodyStates.value[selectedKey.value] ?? null) : null
 )
 
+/* ---------------- 前面节点的数据：选中节点时看它拿到的上游输出 ---------------- */
+
+interface IncomingDatum {
+  key: string
+  name: string
+  /** 数据来历：循环体内上游 / 首节点迭代项 / 循环入口 */
+  note: string
+  output: unknown
+  hasRun: boolean
+}
+
+const incomingOpen = ref(true)
+
+/**
+ * 选中节点的「前面节点的数据」：
+ *  - 循环体内有入边 → 直接上游节点（子画布里的前序步骤）的最近一次输出；
+ *  - 首节点 → 引擎喂的 input 是当前迭代项；
+ *  - 每个节点都额外带上「循环入口」（循环节点自己的上游 = 循环体外的全局数据），
+ *    这样循环前面那个提取节点的数据在循环体内任意节点都查得到。
+ */
+const incomingData = computed<IncomingDatum[]>(() => {
+  const key = selectedKey.value
+  if (!key) return []
+  const sources = body.value.edges.filter((edge) => edge.target === key).map((edge) => edge.source)
+  const list: IncomingDatum[] = []
+
+  // 首节点：迭代项 = 引擎真正喂给它的 input，即 items 表达式求值结果的第一项
+  if (!sources.length) {
+    const first = firstIterationItem(control.value?.items, loopEntry.value.value)
+    if (first !== undefined) {
+      list.push({
+        key: `${props.forKey}//@item`,
+        name: '迭代项（第 1 项）',
+        note: '首节点 input',
+        output: stripSidecar(first),
+        hasRun: true
+      })
+    }
+  }
+
+  for (const source of sources) {
+    const resolved = outputOf(`${props.forKey}//${source}`, source)
+    list.push({
+      key: `${props.forKey}//${source}`,
+      name: bodyStates.value[source]?.name ?? source,
+      note: '循环体内上游',
+      output: resolved.value,
+      hasRun: resolved.hasRun
+    })
+  }
+
+  if (loopEntry.value.hasRun) {
+    list.push({
+      key: props.forKey,
+      name: '循环入口',
+      note: '循环节点收到的数据（体内用 input 或 out.<上游key> 引用）',
+      output: stripSidecar(loopEntry.value.value),
+      hasRun: true
+    })
+  }
+  return list
+})
+
 const detailLoading = ref(false)
 const detailName = ref('')
 const detailType = ref<WorkflowType | null>(null)
 /** script 工作流：draft 第一个 script.js 节点的代码（可直接编辑保存） */
 const scriptCode = ref('')
+/** 已保存基线：scriptCode 与它的差值 = 就地编辑器的「未保存」脏标记 */
+const savedScriptCode = ref('')
+/** 就地编辑器有未保存改动（加载/保存后两边同步，切节点自动归零） */
+const scriptDirty = computed(() => detailType.value === 'script' && scriptCode.value !== savedScriptCode.value)
 const savingScript = ref(false)
+
+/* 独立脚本编辑界面：右栏 textarea 适合小改，写整段脚本用 Monaco（与数据加工流同一套配置） */
+const studioOpen = ref(false)
+const studioCode = ref('')
+/** 编辑器里的内容与已保存内容不一致 */
+const studioDirty = computed(() => studioOpen.value && studioCode.value !== scriptCode.value)
+
+function openScriptStudio(): void {
+  studioCode.value = scriptCode.value
+  studioOpen.value = true
+}
+
+/** 关掉独立编辑器：未保存的改动直接丢弃（按钮上已写明「放弃修改」） */
+function closeScriptStudio(): void {
+  studioOpen.value = false
+}
+
+async function saveScriptStudio(): Promise<void> {
+  const ok = await persistScript(studioCode.value)
+  if (ok) studioCode.value = scriptCode.value
+}
 
 async function selectNode(key: string): Promise<void> {
   selectedKey.value = key
   panelTab.value = 'node'
+  // 独立编辑器占着整屏，选中别的节点时先让位
+  studioOpen.value = false
   const state = bodyStates.value[key]
   if (!state?.workflowId) {
     detailType.value = null
@@ -329,6 +496,7 @@ async function selectNode(key: string): Promise<void> {
     detailType.value = wf.type
     const scriptNode = (wf.draft?.nodes ?? []).find((node) => node.type === 'script.js')
     scriptCode.value = scriptNode ? String(scriptNode.config?.code ?? '') : ''
+    savedScriptCode.value = scriptCode.value
   } catch (error) {
     ui?.toast('读取节点详情失败', 'danger', error instanceof Error ? error.message : String(error))
   } finally {
@@ -338,8 +506,13 @@ async function selectNode(key: string): Promise<void> {
 
 /** 保存脚本：把编辑后的代码写回该工作流 draft 的第一个 script.js 节点 */
 async function saveScript(): Promise<void> {
+  await persistScript(scriptCode.value)
+}
+
+/** 写回脚本代码；成功时同步面板里的副本，返回是否成功 */
+async function persistScript(code: string): Promise<boolean> {
   const workflowId = selectedState.value?.workflowId
-  if (!workflowId || savingScript.value) return
+  if (!workflowId || savingScript.value) return false
   savingScript.value = true
   try {
     const wf = await api.workflow.get(workflowId)
@@ -347,11 +520,15 @@ async function saveScript(): Promise<void> {
     const draft = structuredClone(wf.draft)
     const scriptNode = (draft.nodes ?? []).find((node) => node.type === 'script.js')
     if (!scriptNode) throw new Error('工作流内没有脚本节点')
-    scriptNode.config = { ...scriptNode.config, code: scriptCode.value }
+    scriptNode.config = { ...scriptNode.config, code }
     await api.workflow.saveGraph(workflowId, draft)
+    scriptCode.value = code
+    savedScriptCode.value = code
     ui?.toast('脚本已保存', 'success')
+    return true
   } catch (error) {
     ui?.toast('脚本保存失败', 'danger', error instanceof Error ? error.message : String(error))
+    return false
   } finally {
     savingScript.value = false
   }
@@ -520,7 +697,7 @@ function openWorkflowEditor(): void {
               无法在编辑器内直接求值时，显示上次运行的迭代执行结果。
             </template>
           </p>
-          <pre v-if="evaluatedItems" class="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-[10px] font-[var(--font-mono)] text-[10.5px] leading-[1.6] text-2">{{ compactJsonForDisplay(JSON.stringify(evaluatedItems, null, 2)) }}</pre>
+          <pre v-if="evaluatedItems" class="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-[10px] font-[var(--font-mono)] text-[10.5px] leading-[1.6] text-2">{{ compactJsonForDisplay(JSON.stringify(unwrapJsonForDisplay(evaluatedItems), null, 2)) }}</pre>
           <pre v-else-if="loopJson" class="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-[10px] font-[var(--font-mono)] text-[10.5px] leading-[1.6] text-2">{{ loopJson }}</pre>
           <p v-else class="m-0 px-[10px] py-[16px] text-[11px] leading-[1.6] text-3">
             还没有上游数据：点上方「执行到循环节点」跑一次，迭代数组就会出现在这里。
@@ -551,24 +728,75 @@ function openWorkflowEditor(): void {
             <p class="m-0 flex-none px-[10px] pt-[4px] text-[11px] leading-[1.5] text-3">
               输入 {{ selectedState.ports.inputs.map((p) => p.key).join(' / ') || '—' }} ·
               输出 {{ selectedState.ports.outputs.map((p) => p.key).join(' / ') || '—' }}
-              <template v-if="selectedState.pinnedVersion"> · 锁定 v{{ selectedState.pinnedVersion }}</template>
-              <template v-else-if="selectedState.draftBehind"> · 有未发布改动</template>
             </p>
+
+            <!-- 前面节点的数据：循环体内 = 子画布前序节点的输出；首节点 = 迭代项 + 循环入口的完整上游 -->
+            <div v-if="!detailLoading" class="flex flex-none flex-col gap-[6px] px-[10px] pt-[10px]">
+              <div class="flex items-center gap-[6px]">
+                <span class="text-[11px] font-500 text-2">前面节点的数据</span>
+                <UiBadge v-if="incomingData.length" size="sm" tone="neutral">{{ incomingData.length }}</UiBadge>
+                <span class="flex-1" />
+                <UiButton variant="bare" size="x-sm" @click="incomingOpen = !incomingOpen">
+                  {{ incomingOpen ? '收起' : '展开' }}
+                </UiButton>
+              </div>
+              <div v-if="incomingOpen" class="flex max-h-[190px] min-h-0 flex-col gap-[6px] overflow-auto scroll-area">
+                <div
+                  v-for="item in incomingData"
+                  :key="item.key"
+                  class="overflow-hidden rounded-[var(--r-card)] border border-hairline"
+                >
+                  <div class="flex items-center gap-[6px] border-b border-hairline bg-[var(--surface-sunken)] px-[8px] py-[4px]">
+                    <span class="min-w-0 truncate text-[10.5px] font-600 text-1">{{ item.name }}</span>
+                    <span class="flex-none text-[9.5px] text-3">{{ item.note }}</span>
+                    <span class="flex-1" />
+                    <span class="flex-none text-[9px]" :class="item.hasRun ? 'text-[var(--state-success)]' : 'text-3'">
+                      {{ item.hasRun ? '最近运行' : '无运行数据' }}
+                    </span>
+                  </div>
+                  <div class="px-[8px] py-[5px]">
+                    <JsonTree v-if="item.hasRun" :data="item.output" :expand-depth="2" />
+                    <span v-else class="text-[10.5px] text-3">
+                      这次运行的记录里没有该节点的输出：重新跑一次（或点上方「执行到循环节点」）后再看。
+                    </span>
+                  </div>
+                </div>
+                <p v-if="!incomingData.length" class="m-0 text-[10.5px] leading-[1.5] text-3">
+                  还没有运行数据：测试运行一次后，这里会显示该节点拿到的上游输出。
+                </p>
+              </div>
+            </div>
 
             <div v-if="detailLoading" class="flex-1 px-[10px] pt-[14px] text-[11px] text-3">加载中…</div>
 
-            <!-- 脚本工作流：直接编辑脚本体（撑满面板宽度与剩余高度） -->
-            <div v-else-if="detailType === 'script'" class="flex min-h-0 flex-1 flex-col gap-[8px] px-[10px] pt-[10px]">
-              <UiField
-                class="min-h-0 flex-1 [&_.ui-field-body]:flex-1 [&_.ui-field-body]:min-h-0"
-                label="脚本体"
-                hint="可用 input（上游数据）、params（节点参数）、$item（循环体当前迭代项）；return 的值即输出"
-              >
-                <UiInput v-model="scriptCode" multiline mono block fill :rows="14" />
-              </UiField>
-              <UiButton size="sm" :disabled="savingScript" @click="saveScript">
-                {{ savingScript ? '保存中…' : '保存脚本' }}
-              </UiButton>
+            <!-- 脚本工作流：Monaco 就地编辑脚本体（撑满面板宽度与剩余高度），Ctrl+S 保存 -->
+            <div
+              v-else-if="detailType === 'script'"
+              class="flex min-h-0 flex-1 flex-col gap-[8px] px-[10px] pt-[10px]"
+              @keydown.ctrl.s.prevent="saveScript"
+              @keydown.meta.s.prevent="saveScript"
+            >
+              <div class="flex flex-none items-center gap-[6px]">
+                <span class="text-[11px] font-500 text-2">脚本体</span>
+                <UiBadge v-if="scriptDirty" size="sm" tone="warning">未保存</UiBadge>
+                <span class="flex-1" />
+                <span class="text-[10.5px] text-3">Ctrl+S 保存</span>
+              </div>
+              <div class="min-h-0 flex-1 overflow-hidden rounded-[8px] border border-hairline">
+                <MonacoEditor v-model="scriptCode" language="javascript" syntax="color" :minimap="false" />
+              </div>
+              <p class="m-0 flex-none text-[10.5px] leading-[1.5] text-3">
+                可用 input（上游数据）、run（本次运行入参）、params（节点参数）、$item（循环体当前迭代项）；return 的值即输出
+              </p>
+              <div class="flex flex-none items-center gap-[6px]">
+                <UiButton size="sm" :disabled="savingScript || !scriptDirty" @click="saveScript">
+                  {{ savingScript ? '保存中…' : '保存脚本' }}
+                </UiButton>
+                <!-- 整段脚本写起来还是整屏 Monaco 舒服：独立界面，配置与数据加工流一致 -->
+                <UiButton variant="secondary" size="sm" icon="code" @click="openScriptStudio">
+                  代码编辑器
+                </UiButton>
+              </div>
             </div>
 
             <!-- page / http：只读详情 + 编辑入口 -->
@@ -578,6 +806,40 @@ function openWorkflowEditor(): void {
           </template>
         </div>
       </aside>
+    </div>
+
+    <!-- 独立脚本编辑界面：整屏 Monaco，配置与数据加工流的 script.js 节点一致 -->
+    <div
+      v-if="studioOpen"
+      class="absolute inset-0 z-40 flex min-h-0 flex-col bg-[var(--surface-app)]"
+      @keydown.ctrl.s.prevent="saveScriptStudio"
+      @keydown.meta.s.prevent="saveScriptStudio"
+    >
+      <header class="flex h-[34px] flex-none items-center gap-[8px] border-b border-hairline bg-surface px-[10px]">
+        <UiIconButton icon="chevron-left" size="sm" title="返回循环体" @click="closeScriptStudio" />
+        <UiIcon name="code" class="text-[12px] text-3" />
+        <span class="max-w-[280px] truncate text-[11px] font-600 text-1">{{ detailName }}</span>
+        <span class="text-[11px] text-3">script.js</span>
+        <UiBadge v-if="studioDirty" size="sm" tone="warning">未保存</UiBadge>
+        <span class="flex-1" />
+        <span class="text-[10.5px] text-3">Ctrl+S 保存</span>
+        <UiButton variant="secondary" size="sm" :disabled="savingScript" @click="closeScriptStudio">
+          放弃修改
+        </UiButton>
+        <UiButton size="sm" :disabled="savingScript || !studioDirty" @click="saveScriptStudio">
+          {{ savingScript ? '保存中…' : '保存脚本' }}
+        </UiButton>
+      </header>
+
+      <div class="min-h-0 flex-1">
+        <MonacoEditor v-model="studioCode" language="javascript" syntax="color" :minimap="false" />
+      </div>
+
+      <div class="flex h-[26px] flex-none items-center gap-[10px] border-t border-hairline bg-surface px-[12px] text-[10.5px] text-3">
+        <span>input = 上游数据 · params = 节点参数 · $item = 当前迭代项 · return 的值即输出</span>
+        <span class="flex-1" />
+        <span>{{ studioCode.split('\n').length }} 行</span>
+      </div>
     </div>
   </div>
 </template>

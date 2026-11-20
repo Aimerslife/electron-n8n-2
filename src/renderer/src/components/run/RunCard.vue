@@ -7,7 +7,7 @@
  * 卡片本身是 group 之外的独立块；状态差异（失败红边 / 暂停降透明 / 超限橙边）
  * 用条件类表达，避免 `st-${status}` 这类 UnoCSS 扫不到的拼接。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ManualPendingRequest, RunInstance } from '@shared/types'
 import UiBadge from '@/ui/UiBadge.vue'
@@ -19,6 +19,7 @@ import UiStatusDot from '@/ui/UiStatusDot.vue'
 import UiIcon from '@/ui/UiIcon.vue'
 import { formatDuration, formatMemory } from '@/lib/format'
 import { cnCron } from '@/lib/cron'
+import { useSharedNow } from '@/lib/shared-now'
 
 const props = defineProps<{ instance: RunInstance }>()
 const emit = defineEmits<{
@@ -30,12 +31,9 @@ const emit = defineEmits<{
   respond: [payload: { nodeKey: string; action: 'confirm' | 'reject'; note?: string }]
 }>()
 
-const now = ref(Date.now())
-let timer: number | undefined
-onMounted(() => {
-  timer = window.setInterval(() => (now.value = Date.now()), 1000)
-})
-onBeforeUnmount(() => window.clearInterval(timer))
+// 共享秒级时钟：仪表盘多张卡各起 1s 定时器会叠成 N 个定时器 + 每秒 N 次全量 patch
+const { now, release } = useSharedNow()
+onBeforeUnmount(release)
 
 const STATUS_LABEL: Record<string, string> = {
   running: '运行中',

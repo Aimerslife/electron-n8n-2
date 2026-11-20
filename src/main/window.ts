@@ -8,6 +8,14 @@ import { bootMark } from './utils/boot'
 
 const isDev = Boolean(process.env.ELECTRON_RENDERER_URL)
 
+/** 主窗口 / 独立聊天窗口的常驻引用：跨窗口联动（聚焦、导航、状态广播）都依赖它 */
+let mainWindow: BrowserWindow | null = null
+let chatWindow: BrowserWindow | null = null
+
+function chatWindowAlive(win: BrowserWindow | null): win is BrowserWindow {
+  return win !== null && !win.isDestroyed()
+}
+
 /**
  * 视觉冒烟钩子（CI / 本地验收用）：
  * 设置 FLOWPILOT_SCREENSHOT=<绝对路径> 后，应用启动完成即截图并退出。
@@ -72,6 +80,11 @@ export function createMainWindow(): BrowserWindow {
       spellcheck: false,
       devTools: isDev
     }
+  })
+
+  mainWindow = win
+  win.once('closed', () => {
+    if (mainWindow === win) mainWindow = null
   })
 
   win.once('ready-to-show', () => {
@@ -143,11 +156,119 @@ export function createMainWindow(): BrowserWindow {
 }
 
 export function focusExistingWindow(): void {
-  const [win] = BrowserWindow.getAllWindows()
+  // 双击图标/second-instance 永远回到主窗口（独立聊天窗口不接管激活语义）
+  const win = chatWindowAlive(mainWindow) ? mainWindow : BrowserWindow.getAllWindows()[0]
   if (!win) return
   // 必须补 show()：窗口若被最小化到托盘/以隐藏参数启动，仅 focus() 不会让它出现，
   // 用户看到的现象就是「双击没反应、启动不了」，而进程一直占着单实例锁。
   if (!win.isVisible()) win.show()
   if (win.isMinimized()) win.restore()
   win.focus()
+}
+
+/* ---- 独立 AI 聊天窗口 ----
+ * 聊天从主窗口「独立出去」：独立窗口加载同入口 + hash 直落 /chat?detached=1，
+ * 渲染层据 query 切精简布局；开关状态广播给所有窗口，主窗口据此隐藏 AppRail 聊天入口。
+ * 业务零复制：两个窗口 invoke 同一批 IPC handler、连同一个 DB，
+ * 实时事件（运行/AI 增量/设置变更）广播本来就遍历所有窗口。
+ */
+
+function broadcastChatWindowState(): void {
+  const open = chatWindowAlive(chatWindow)
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(EVENT_CH.chatWindowChanged, { open })
+  }
+}
+
+export function chatWindowOpen(): boolean {
+  return chatWindowAlive(chatWindow)
+}
+
+export function focusMainWindow(): void {
+  const win = chatWindowAlive(mainWindow) ? mainWindow : BrowserWindow.getAllWindows()[0]
+  if (!win) return
+  if (!win.isVisible()) win.show()
+  if (win.isMinimized()) win.restore()
+  win.focus()
+}
+
+/** 主窗口导航（独立窗口的跨页动作用）：推送路由并聚焦主窗口 */
+export function navigateMainWindow(route: string): void {
+  const win = chatWindowAlive(mainWindow) ? mainWindow : BrowserWindow.getAllWindows()[0]
+  if (!win) return
+  win.webContents.send(EVENT_CH.appNavigate, { route })
+  focusMainWindow()
+}
+
+/** 打开独立聊天窗口（单例：已存在则聚焦）。 */
+export function openChatWindow(): void {
+  if (chatWindowAlive(chatWindow)) {
+    if (!chatWindow.isVisible()) chatWindow.show()
+    if (chatWindow.isMinimized()) chatWindow.restore()
+    chatWindow.focus()
+    return
+  }
+
+  const win = new BrowserWindow({
+    // 初始即「正常宽度」：全宽聊天页（侧栏默认收起）在 ~1080 下空态/卡片栏/输入框才舒展，
+    // 720 曾被嫌太窄。用户仍可自由拖窄（下限 640）或拖大。
+    width: 1080,
+    height: 840,
+    minWidth: 640,
+    minHeight: 560,
+    show: false,
+    frame: false,
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+    trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 12 } : undefined,
+    backgroundColor: '#000000',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(import.meta.dirname, '../preload/index.cjs'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      spellcheck: false,
+      devTools: isDev
+    }
+  })
+  chatWindow = win
+
+  win.once('ready-to-show', () => {
+    win.show()
+    mainLog.info('独立聊天窗口已显示')
+  })
+
+  // 关闭即广播：主窗口恢复 AppRail 聊天入口，并把焦点交还主窗口（「回到主窗口」）
+  win.once('closed', () => {
+    if (chatWindow === win) chatWindow = null
+    broadcastChatWindowState()
+    focusMainWindow()
+  })
+
+  // 与主窗口一致：外链交系统浏览器，绝不在应用内开新窗口
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    mainLog.error('独立聊天窗口加载失败', { errorCode, errorDescription, validatedURL })
+  })
+
+  if (isDev) {
+    void win.loadURL(`${process.env.ELECTRON_RENDERER_URL as string}/#/chat?detached=1`)
+  } else {
+    // loadFile 的 hash 参数落在 file:// 的 #：vue-router hash 模式解析出 /chat + query.detached
+    void win.loadFile(join(import.meta.dirname, '../renderer/index.html'), {
+      hash: '/chat?detached=1'
+    })
+  }
+
+  broadcastChatWindowState()
+}
+
+/** 关闭独立聊天窗口（独立窗口内「回到主窗口」）。没有窗口时是幂等 no-op */
+export function closeChatWindow(): void {
+  if (chatWindowAlive(chatWindow)) chatWindow.close()
 }

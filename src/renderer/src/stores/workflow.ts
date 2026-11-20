@@ -24,6 +24,13 @@ export const useWorkflowStore = defineStore('workflow', () => {
     summaries.value.filter((s) => includeArchived.value || !s.archived)
   )
 
+  /** 有卡片（业务说明书）的工作流：AI 聊天页顶部的卡片栏数据源（按最近活动正序，新卡片追加在尾部） */
+  const cards = computed(() =>
+    summaries.value
+      .filter((s) => !s.archived && s.card)
+      .sort((a, b) => (a.card?.syncedAt ?? a.updatedAt).localeCompare(b.card?.syncedAt ?? b.updatedAt))
+  )
+
   const counts = computed(() => ({
     all: summaries.value.filter((s) => !s.archived).length,
     page: summaries.value.filter((s) => s.type === 'page' && !s.archived).length,
@@ -119,6 +126,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
     filter,
     includeArchived,
     visible,
+    cards,
     counts,
     refresh,
     loadOne,

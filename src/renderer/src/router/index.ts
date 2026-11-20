@@ -30,6 +30,12 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/WorkspaceView.vue')
   },
   {
+    // AI 聊天：自然语言构建整个流程（KeepAlive 缓存实例，切走再回会话还在）
+    path: '/chat',
+    name: 'chat',
+    component: () => import('@/views/ChatView.vue')
+  },
+  {
     path: '/workflow/:id',
     name: 'workflow-editor',
     component: () => import('@/views/WorkflowEditorView.vue'),

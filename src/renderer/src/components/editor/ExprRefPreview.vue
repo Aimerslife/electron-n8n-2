@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
  * 输入框/脚本编辑器下方的引用数据预览：
- * - 文本框模式（默认）：值里写了 `{{input.x.y}}` 时，小字号显示该引用在最近一次
- *   测试运行里的实际数据，并可一键复制完整值；
- * - 脚本模式（bare）：数据加工流里直接写 `input.x.y`（无双花括号），同样预览。
+ * - 文本框模式（默认）：值里写了 `{{run.x.y}}` / `{{input.x.y}}` 时，小字号显示该引用在
+ *   最近一次测试运行里的实际数据，并可一键复制完整值；
+ * - 脚本模式（bare）：数据加工流里直接写 `run.x.y` / `input.x.y`（无双花括号），同样预览。
  *
  * 仅编排上下文（?project=&node= 进入）且有引用时渲染；取值语义与引擎 runner 对齐。
  * 多个引用逐行显示；找不到的字段标黄提示，避免带着错误引用去发请求。
@@ -26,9 +26,13 @@ const props = defineProps<{
   bare?: boolean
 }>()
 
-/** 文本框：{{input.x.y}}；脚本：input.x.y（至少一级属性，避免把单词 input 误判） */
-const EXPR_RE = /\{\{\s*(input(?:\.[A-Za-z0-9_$]+)*)\s*\}\}/g
-const BARE_RE = /\binput(?:\.[A-Za-z0-9_$]+)+\b/g
+/**
+ * 文本框：{{run.x.y}} / {{input.x.y}}；脚本：run.x.y / input.x.y
+ * （至少一级属性，避免把单词 input 误判）。两个根都用同一份预览数据取值：
+ * 编排上下文里目标节点的上游数据，恰好既是它的 run，也是它所在工作流的 input。
+ */
+const EXPR_RE = /\{\{\s*((?:run|input)(?:\.[A-Za-z0-9_$]+)*)\s*\}\}/g
+const BARE_RE = /\b(?:run|input)(?:\.[A-Za-z0-9_$]+)+\b/g
 
 /** 值里出现的全部引用路径（去重，保持出现顺序） */
 const refPaths = computed(() => {

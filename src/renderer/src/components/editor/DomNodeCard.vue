@@ -7,6 +7,7 @@
  */
 import { Handle, Position, type NodeProps } from '@vue-flow/core'
 import { DOM_IN_HANDLE, DOM_OUT_HANDLE, type DomNodeData } from '@/lib/dom-node-data'
+import { DOM_ROLE_COLOR, domElementRole } from '@/lib/dom-tree'
 import UiIcon from '@/ui/UiIcon.vue'
 
 const props = defineProps<NodeProps<DomNodeData>>()
@@ -14,38 +15,13 @@ const props = defineProps<NodeProps<DomNodeData>>()
 const classes = computed(() => props.data.el.classes.slice(0, 2).join('.'))
 
 /**
- * 元素类型 → 颜色标注。
- * 结构图动辄上百个块，只靠读标签分不清骨架与叶子；按「容器 / 文本 / 交互 / 表单 / 媒体」
- * 给每类一个稳定识别色（左侧色条 + 标签同色 tint），扫一眼就能分层。
+ * 元素类型 → 识别色。
+ * 结构图动辄上百个块，只靠读标签分不清骨架与叶子；按标签语义（布局 / 列表 / 表格 / 标题 /
+ * 文本 / 链接 / 按钮 / 表单 / 代码 / 媒体…）给每类一个稳定颜色：左侧色条 + 标签同色 tint，
+ * 扫一眼就能分层。颜色令牌见 tokens.css 的 --dom-el-*（明暗主题各一套）。
  */
-type ElementKind = 'container' | 'text' | 'control' | 'form' | 'media' | 'other'
-
-const KIND_TAGS: Record<Exclude<ElementKind, 'other'>, string[]> = {
-  container: [
-    'html', 'body', 'div', 'section', 'article', 'main', 'header', 'footer', 'nav', 'aside',
-    'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'figure', 'figcaption',
-    'dl', 'dt', 'dd', 'details', 'summary', 'template', 'slot'
-  ],
-  text: [
-    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'strong', 'em', 'b', 'i', 'small', 'code',
-    'pre', 'blockquote', 'time', 'br', 'hr', 'mark', 'abbr', 'cite', 'sup', 'sub'
-  ],
-  control: ['button', 'a'],
-  form: [
-    'form', 'input', 'select', 'textarea', 'option', 'optgroup', 'label', 'datalist',
-    'fieldset', 'legend', 'output', 'progress', 'meter'
-  ],
-  media: ['img', 'svg', 'video', 'audio', 'canvas', 'iframe', 'picture', 'source', 'path', 'g']
-}
-
-const KIND_ORDER: Array<Exclude<ElementKind, 'other'>> = ['media', 'form', 'control', 'text', 'container']
-
-function kindOf(tag: string): ElementKind {
-  const name = tag.toLowerCase()
-  return KIND_ORDER.find((kind) => KIND_TAGS[kind].includes(name)) ?? 'other'
-}
-
-const kind = computed(() => kindOf(props.data.el.tag))
+const role = computed(() => domElementRole(props.data.el.tag))
+const roleColor = computed(() => DOM_ROLE_COLOR[role.value])
 </script>
 
 <template>
@@ -56,6 +32,8 @@ const kind = computed(() => kindOf(props.data.el.tag))
       'is-dim': data.dimmed,
       'is-flash': data.flashing
     }"
+    :data-role="role"
+    :style="{ '--el-color': roleColor }"
   >
     <Handle :id="DOM_IN_HANDLE" type="target" :position="Position.Top" class="dot" />
     <Handle :id="DOM_OUT_HANDLE" type="source" :position="Position.Bottom" class="dot" />
@@ -96,7 +74,7 @@ const kind = computed(() => kindOf(props.data.el.tag))
   box-sizing: border-box;
   width: 184px;
   height: 56px;
-  padding: 5px 8px;
+  padding: 5px 8px 5px 10px;
   border: 1px solid var(--border-default);
   border-radius: var(--r-card);
   background: var(--surface-panel);
@@ -104,6 +82,18 @@ const kind = computed(() => kindOf(props.data.el.tag))
   font-family: var(--font-mono);
   font-size: 11px;
   cursor: pointer;
+}
+
+/* 左缘元素识别色条：颜色由内联的 --el-color 决定，边框圆角跟随卡片 */
+.dom-node::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  border-radius: var(--r-card) 0 0 var(--r-card);
+  background: var(--el-color);
 }
 
 .dom-node:hover {
@@ -183,9 +173,13 @@ const kind = computed(() => kindOf(props.data.el.tag))
   visibility: hidden;
 }
 
+/* 标签名：元素的识别色（同色极淡底，保证在浅色/深色底上都够读） */
 .tag {
   flex: none;
-  color: var(--text-primary);
+  padding: 0 3px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--el-color) 12%, transparent);
+  color: var(--el-color);
   font-weight: 600;
 }
 

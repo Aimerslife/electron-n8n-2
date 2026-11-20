@@ -59,18 +59,20 @@ const publishedIds = computed(
 )
 
 /**
- * 运行面板只显示项目实例：单工作流的运行（编辑器里点的测试运行）不在这里占卡，
- * 它的状态走 Lab 运行矩阵与日志页。墙、常驻卡、状态灯统一按 projectId 过滤。
+ * 运行面板显示所有**正式运行**实例：项目运行 + 单工作流运行都上墙——
+ * 单工作流正式运行同样是用户主动发起的一次运行，主页矩阵必须如实反映
+ * （此前只显示项目运行，工作流直接运行的实例在墙上凭空消失）。
+ * 只有测试运行（编辑器沙盒执行）不占卡，状态走编辑器画布与 Lab 运行矩阵。
  */
-const projectInstances = computed(() => run.instances.filter((instance) => instance.projectId))
-const projectFinished = computed(() => run.finished.filter((instance) => instance.projectId))
+const formalInstances = computed(() => run.instances.filter((instance) => !instance.isTest))
+const formalFinished = computed(() => run.finished.filter((instance) => !instance.isTest))
 
 /** 真正在推进的实例：running / queued */
 const runningNow = computed(() =>
-  projectInstances.value.filter((instance) => instance.status === 'running' || instance.status === 'queued')
+  formalInstances.value.filter((instance) => instance.status === 'running' || instance.status === 'queued')
 )
 
-const pausedInstances = computed(() => projectInstances.value.filter((instance) => instance.status === 'paused'))
+const pausedInstances = computed(() => formalInstances.value.filter((instance) => instance.status === 'paused'))
 
 /**
  * 运行实例墙 = 正在跑 + 成功后常驻的卡片 + 草稿项目被暂停的实例。
@@ -82,12 +84,13 @@ const activeInstances = computed(() => {
   const live = runningNow.value
   const liveProjects = new Set(live.map((instance) => instance.projectId).filter(Boolean))
   const pausedProjects = new Set(pausedInstances.value.map((instance) => instance.projectId).filter(Boolean))
-  const cards = projectFinished.value.filter(
+  const cards = formalFinished.value.filter(
     (instance) =>
       !(instance.projectId && (liveProjects.has(instance.projectId) || pausedProjects.has(instance.projectId)))
   )
   const orphanPaused = pausedInstances.value.filter(
-    (instance) => instance.projectId && !publishedIds.value.has(instance.projectId)
+    // 单工作流运行没有「发布的实例」列表可落，暂停时必须留在墙上才能点「继续」
+    (instance) => !instance.projectId || !publishedIds.value.has(instance.projectId)
   )
   return [...live, ...orphanPaused, ...cards]
 })
@@ -177,7 +180,9 @@ function setAllDesired(value: 'run' | 'stop'): void {
 
 /**
  * 应用选择：只对「与当前状态不同」的行执行动作——正在跑又选了「运行」的不重启，
- * 本来就没跑又选了「停止」的不做无意义调用。单行失败不阻断其它行，最后统一汇报。
+ * 已熄灭排期又选了「停止」的不做无意义调用。单行失败不阻断其它行，最后统一汇报。
+ * 「停止」覆盖两种状态：有实例在跑 → 停止实例（主进程会顺带熄灭排期）；
+ * 空闲待命 → 熄灭自动调度，否则 cron 到点项目又会自己跑起来，表现为「停止不生效」。
  */
 async function applyControl(): Promise<void> {
   applying.value = true
@@ -191,6 +196,8 @@ async function applyControl(): Promise<void> {
           await run.start({ projectId: row.project.id, isTest: false, trigger: 'manual' })
         } else if (want === 'stop' && live) {
           await run.stop(live.runId)
+        } else if (want === 'stop' && !live && row.project.scheduleArmed === true) {
+          await api.project.armSchedule(row.project.id, false)
         }
       } catch {
         failed += 1
@@ -226,10 +233,10 @@ const health = computed<{
   dot: 'idle' | 'success' | 'paused' | 'failed'
 }>(() => {
   // 既没有实例、没有常驻卡片、也没有正在启动的运行 → 未运行
-  if (!projectInstances.value.length && !projectFinished.value.length && !run.pendingCount) {
+  if (!formalInstances.value.length && !formalFinished.value.length && !run.pendingCount) {
     return { state: 'idle', tone: 'neutral', dot: 'idle' }
   }
-  const abnormal = projectInstances.value.some(
+  const abnormal = formalInstances.value.some(
     (item) => item.status === 'failed' || item.overQuota || item.memoryWarned
   )
   if (abnormal) return { state: 'error', tone: 'danger', dot: 'failed' }
@@ -249,13 +256,18 @@ async function loadStats(): Promise<void> {
   stats.value = await api.app.stats()
 }
 
-onMounted(async () => {
+async function bootstrap(): Promise<void> {
   await Promise.all([run.refresh(), log.refresh(), loadStats(), refreshProjects()])
-})
+}
+
+onMounted(() => void bootstrap())
+// KeepAlive 缓存页面再进入时不触发 onMounted：重拉项目与实例，避免看到过期的发布/运行台账
+onActivated(() => void bootstrap())
 
 async function stop(runId: string): Promise<void> {
-  await run.stop(runId)
-  ui.toast(t('dashboard.stopRequested'), 'neutral')
+  const ok = await run.stop(runId)
+  // 主进程里没有这条运行（残留卡片）：明确告知「已结束」，而不是假报停止成功
+  ui.toast(t(ok ? 'dashboard.stopRequested' : 'dashboard.alreadyFinished'), 'neutral')
   await loadStats()
 }
 
@@ -335,8 +347,8 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
         <header class="mb-[10px] flex items-center gap-[8px]">
           <h2 class="text-[16px] font-600 text-1">{{ t('dashboard.runningInstances') }}</h2>
           <span class="font-[var(--font-mono)] text-[11px] text-3">{{ activeInstances.length }}</span>
-          <span v-if="projectFinished.length" class="text-[11px] text-3">
-            {{ t('dashboard.finishedNote', { count: projectFinished.length }) }}
+          <span v-if="formalFinished.length" class="text-[11px] text-3">
+            {{ t('dashboard.finishedNote', { count: formalFinished.length }) }}
           </span>
         </header>
 

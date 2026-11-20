@@ -7,7 +7,8 @@
  *
  * 视觉约定（对齐参考稿：⌂ > Components > Form >）：
  *   · 首级常用「空间面板」这种结构性节点，给 icon + iconOnly，只留一个 ⌂ 图标省宽度；
- *   · 文字统一主色（text-1）、常规字重 —— 深色是可点性暗示，浅灰只留给分隔符；
+ *   · 可跳转项统一橙黄（--state-warning）明示可点，hover 提亮作反馈；当前位置（末级/无 to）
+ *     保持二级灰、不可点；分隔符浅灰；
  *   · 分隔符是浅灰的 angle-right，两侧各 6px，末尾再拖一个同样的箭头示意「还有下文」；
  *   · 层级超过 max 时中间折成 ⋯，点一下就地展开（不再有第二个 popover 要管）。
  *
@@ -135,20 +136,22 @@ const SIZE_STYLE: Record<'sm' | 'md', CSSProperties> = {
         <a
           v-bind="itemProps.action"
           :href="item.url"
-          :style="SIZE_STYLE[size]"
+          :style="item.current ? SIZE_STYLE[size] : { ...SIZE_STYLE[size], color: 'var(--state-warning)' }"
           @click.prevent
           :aria-current="item.current ? 'page' : undefined"
           :aria-label="item.iconOnly || item.collapsed ? item.text : undefined"
           :title="item.iconOnly || item.collapsed ? item.text : undefined"
           :class="[
-            'inline-flex min-w-0 items-center !gap-[4px] whitespace-nowrap !font-400 transition-colors duration-[var(--t-fast)]',
+            'inline-flex min-w-0 items-center !gap-[4px] whitespace-nowrap !font-400 transition-all duration-[var(--t-fast)]',
             /* 只放图标的节点视觉上只有 12px，靠 padding + 负 margin 把热区撑到 18px 而不动布局 */
             item.iconOnly || item.collapsed ? '-m-[3px] p-[3px]' : '',
             /*
-             * 颜色必须带 ! —— PrimeVue 的 .p-breadcrumb-item-link 是运行时注入的样式，优先级压过普通工具类。
-             * 文字统一二级灰（比标题浅），hover 回主色作反馈；层级靠位置与末尾拖尾箭头表达。
+             * 颜色必须带 ! 或走 inline style —— PrimeVue 的 .p-breadcrumb-item-link 是运行时注入的样式，
+             * 优先级压过普通工具类。可跳转项用橙黄（--state-warning，暗色自动换 #fbbf24）明示「这里能点」；
+             * 颜色走 inline style 是因为 UnoCSS 任意值类 dev 下偶尔进不了样式表（字号注释同理）。
+             * hover 提亮（brightness）作反馈；当前位置保持二级灰、不可点。
              */
-            item.current ? 'cursor-default !text-2' : 'cursor-pointer !text-2 hover:!text-1'
+            item.current ? 'cursor-default !text-2' : 'cursor-pointer hover:brightness-110'
           ]"
         >
           <!-- 图标固定 px，不跟字号走：base.css 的 .p-icon 有 12px 下限，用 em 反而调不准 -->
@@ -183,3 +186,22 @@ const SIZE_STYLE: Record<'sm' | 'md', CSSProperties> = {
     />
   </div>
 </template>
+
+<style scoped>
+/*
+ * Aura 给链接内图标钉死了尺寸与颜色（.p-breadcrumb-item-link svg →
+ * width/height: var(--p-breadcrumb-item-icon-size) 实测 14px、color: 主题图标灰），
+ * specificity（0-1-1）同时压过 base.css 的 .p-icon（0-1-0）和 <a> 的继承色：
+ *   · ⌂ 被放大到 14px，比 11px 文字大一圈，行内观感「顶到上沿、没居中」；
+ *   · 可跳转项的图标不变橙（inline color 只作用到 <a> 文字层）。
+ * 用 :deep 提高优先级（0-2-1）一次性压回：尺寸恢复 12px 与文字协调，
+ * 颜色继承链接 —— 橙黄=可点、灰=当前位置，hover 提亮也一并作用于图标。
+ * 走 scoped 样式而非 UnoCSS 任意变体，绕开 dev 下任意值类偶发不生成的问题。
+ */
+:deep(.p-breadcrumb-item-link svg) {
+  margin-bottom: 3px;
+  width: 12px;
+  height: 12px;
+  color: inherit;
+}
+</style>

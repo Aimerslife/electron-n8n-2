@@ -9,7 +9,10 @@
  * 沙盒测试串行执行（每个都要 spawn 子进程，并发会互相拖慢）。
  */
 import assert from 'node:assert/strict'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { runInSandbox } from '../src/main/engine/sandbox'
+import { formatScriptError, locateScriptError, SCRIPT_PREAMBLE_LINES } from '../src/main/engine/script-error'
 import { parseCsv } from '../src/main/services/csv'
 
 const results: Array<{ name: string; error?: string }> = []
@@ -93,6 +96,137 @@ await test('沙盒：异步挂起被父进程总闸中止', async () => {
   assert.match(result.error ?? '', /超过 600ms 被中止/)
 })
 
+/* ---------------- 沙盒：内建 fetch（RPC 桥，主进程 undici 执行） ---------------- */
+
+/** 本地 HTTP 靶子：127.0.0.1 随机端口，handler 完全接管回包（挂起用例不 end） */
+function startFetchServer(
+  handler: (req: http.IncomingMessage, body: string, res: http.ServerResponse) => void
+): Promise<{ base: string; close: () => Promise<void> }> {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => handler(req, Buffer.concat(chunks).toString('utf8'), res))
+    })
+    server.listen(0, '127.0.0.1', () => {
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+      resolve({
+        base,
+        close: () =>
+          new Promise((done) => {
+            server.closeAllConnections?.()
+            server.close(() => done())
+          })
+      })
+    })
+  })
+}
+
+await test('fetch：GET 返回 status/ok/headers，json() 解析响应体', async () => {
+  const { base, close } = await startFetchServer((_req, _body, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ name: 'a', n: 2 }))
+  })
+  try {
+    const result = await runInSandbox({
+      code: 'const res = await fetch(input.url)\nreturn { status: res.status, ok: res.ok, type: res.headers["content-type"], data: await res.json() }',
+      input: { url: `${base}/data` },
+      timeoutMs: 5000,
+      onLog: () => {}
+    })
+    assert.equal(result.ok, true)
+    assert.deepEqual(result.value, { status: 200, ok: true, type: 'application/json', data: { name: 'a', n: 2 } })
+  } finally {
+    await close()
+  }
+})
+
+await test('fetch：POST 请求体与自定义头到达服务端', async () => {
+  const { base, close } = await startFetchServer((req, body, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ method: req.method, got: body, tag: req.headers['x-tag'] ?? '' }))
+  })
+  try {
+    const result = await runInSandbox({
+      code: 'const res = await fetch(input.url, { method: "POST", headers: { "content-type": "application/json", "x-tag": "t1" }, body: JSON.stringify({ q: 7 }) })\nreturn await res.json()',
+      input: { url: `${base}/echo` },
+      timeoutMs: 5000,
+      onLog: () => {}
+    })
+    assert.equal(result.ok, true)
+    assert.deepEqual(result.value, { method: 'POST', got: '{"q":7}', tag: 't1' })
+  } finally {
+    await close()
+  }
+})
+
+await test('fetch：text() 读取纯文本响应', async () => {
+  const { base, close } = await startFetchServer((_req, _body, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
+    res.end('hello 沙箱')
+  })
+  try {
+    const result = await runInSandbox({
+      code: 'const res = await fetch(input.url)\nreturn { text: await res.text(), ok: res.ok }',
+      input: { url: `${base}/txt` },
+      timeoutMs: 5000,
+      onLog: () => {}
+    })
+    assert.equal(result.ok, true)
+    assert.deepEqual(result.value, { text: 'hello 沙箱', ok: true })
+  } finally {
+    await close()
+  }
+})
+
+await test('fetch：非文本类型响应被拒绝并提示改用 http.request', async () => {
+  const { base, close } = await startFetchServer((_req, _body, res) => {
+    res.writeHead(200, { 'content-type': 'application/octet-stream' })
+    res.end('binary')
+  })
+  try {
+    const result = await runInSandbox({
+      code: 'const res = await fetch(input.url)\nreturn await res.text()',
+      input: { url: `${base}/bin` },
+      timeoutMs: 5000,
+      onLog: () => {}
+    })
+    assert.equal(result.ok, false)
+    assert.match(result.error ?? '', /不是文本类型/)
+  } finally {
+    await close()
+  }
+})
+
+await test('fetch：单请求超时被中止（受节点 timeoutMs 约束）', async () => {
+  const { base, close } = await startFetchServer((_req, _body, res) => {
+    setTimeout(() => res.end('late'), 2000)
+  })
+  try {
+    const result = await runInSandbox({
+      code: 'const res = await fetch(input.url)\nreturn await res.text()',
+      input: { url: `${base}/slow` },
+      timeoutMs: 500,
+      onLog: () => {}
+    })
+    assert.equal(result.ok, false)
+    assert.match(result.error ?? '', /请求超过 500ms 被中止/)
+  } finally {
+    await close()
+  }
+})
+
+await test('fetch：非 http(s) URL 直接拒绝（不发网络）', async () => {
+  const result = await runInSandbox({
+    code: 'return await fetch("ftp://example.com/x")',
+    input: null,
+    timeoutMs: 5000,
+    onLog: () => {}
+  })
+  assert.equal(result.ok, false)
+  assert.match(result.error ?? '', /http\(s\)/)
+})
+
 await test('沙盒：堆内存超限返回内存错误（memoryMb 硬限）', async () => {
   const result = await runInSandbox({
     code: 'const chunks = []; while (true) { chunks.push(new Array(4096).fill("xxxxxxxx")) }',
@@ -114,6 +248,63 @@ await test('沙盒：await 后抛错返回错误信息', async () => {
   })
   assert.equal(result.ok, false)
   assert.match(result.error ?? '', /业务失败:42/)
+})
+
+await test('沙盒：运行期错误带行号定位与代码片段', async () => {
+  const result = await runInSandbox({
+    code: 'const a = 1\nthrow new Error("boom")',
+    input: null,
+    timeoutMs: 5000,
+    onLog: () => {}
+  })
+  assert.equal(result.ok, false)
+  assert.match(result.error ?? '', /脚本第 2 行出错：boom/)
+  assert.match(result.error ?? '', /> 2 \| throw new Error\("boom"\)/)
+  // 定位指示符 ^ 对准出错列（大致在 Error 关键字处）
+  assert.match(result.error ?? '', /\^/)
+})
+
+await test('沙盒：await 之后的异步错误同样定位行号', async () => {
+  const result = await runInSandbox({
+    code: 'await Promise.resolve()\nthrow new Error("async boom")',
+    input: null,
+    timeoutMs: 5000,
+    onLog: () => {}
+  })
+  assert.equal(result.ok, false)
+  assert.match(result.error ?? '', /脚本第 2 行出错：async boom/)
+})
+
+await test('沙盒：语法错误定位到出错行', async () => {
+  const result = await runInSandbox({
+    code: 'const a = 1\nconst b = ;',
+    input: null,
+    timeoutMs: 5000,
+    onLog: () => {}
+  })
+  assert.equal(result.ok, false)
+  assert.match(result.error ?? '', /脚本第 2 行出错/)
+})
+
+await test('脚本定位：栈帧行号映射（preamble 扣除）', () => {
+  const code = 'const a = 1\nconst b = 2\nconst c = 3'
+  // V8 行号 = preamble(9) + 用户行：第 11 行即用户第 2 行
+  const stack = 'ReferenceError: nope\n    at workflow-script.js:11:7\n    at process.processTicksAndRejections'
+  const msg = formatScriptError('ReferenceError: nope', stack, code)
+  assert.match(msg, /脚本第 2 行出错：ReferenceError: nope/)
+  assert.match(msg, /> 2 \| const b = 2/)
+  // 落在 preamble（<9）或 wrapped 收尾（越界）的帧不误报
+  assert.equal(locateScriptError('at workflow-script.js:8:1', 3), null)
+  assert.equal(locateScriptError('at workflow-script.js:13:1', 3), null)
+  assert.equal(locateScriptError(undefined, 3), null)
+  // 无栈帧的错误原样返回（超时/内存超限等合成错误）
+  assert.equal(formatScriptError('脚本执行超过 600ms 被中止', undefined, code), '脚本执行超过 600ms 被中止')
+  // 编译期格式（displayErrors 头部）：行号 + ^ 指示行反推列
+  const syntaxStack = 'workflow-script.js:10\nconst b = ;\n          ^\n\nSyntaxError: Unexpected token \';\''
+  const syntaxMsg = formatScriptError("Unexpected token ';'", syntaxStack, 'const a = 1\nconst b = ;')
+  assert.match(syntaxMsg, /脚本第 1 行出错：Unexpected token ';'/)
+  assert.match(syntaxMsg, /\^/)
+  assert.equal(SCRIPT_PREAMBLE_LINES, 9)
 })
 
 /* ---------------- CSV 解析 ---------------- */

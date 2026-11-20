@@ -132,6 +132,24 @@ export const zProjectCreate = z.object({
   description: z.string().optional()
 })
 
+/** 工作流卡片的抽象步骤：用户视角业务语言，不含节点类型等技术细节 */
+export const zWorkflowCardStep = z.object({
+  id: z.string().min(1).max(64),
+  title: z.string().min(1, '步骤标题不能为空').max(120),
+  detail: z.string().max(2_000).optional()
+})
+
+/** 工作流卡片（业务说明书）：目标 + 抽象步骤 + 参考文档，随工作流 1:1 落库 */
+export const zWorkflowCardSpec = z.object({
+  version: z.literal(1),
+  goal: z.string().max(500),
+  steps: z.array(zWorkflowCardStep).max(30),
+  docs: z
+    .array(z.object({ name: z.string().max(120), content: z.string().max(20_000) }))
+    .max(10),
+  syncedAt: z.string().optional()
+})
+
 export const zCreateWorkflow = z.object({
   name: z.string().min(1, '名称不能为空').max(120),
   type: zWorkflowType,
@@ -142,7 +160,9 @@ export const zCreateWorkflow = z.object({
   folder: z.string().max(60).nullish(),
   targetUrl: z.string().nullish(),
   credentialId: z.string().nullish(),
-  loginMode: zLoginMode.optional()
+  loginMode: zLoginMode.optional(),
+  /** 工作流卡片（AI 卡片场景随工作流一起创建） */
+  card: zWorkflowCardSpec.nullish()
 })
 
 /** 环境变量行：结构必须与 shared/env.ts 的 EnvVariable 一一对应 */
@@ -169,6 +189,8 @@ export const zWorkflowEnvironment = z.object({
 export const zUpdateWorkflow = z.object({
   id: z.string().min(1),
   name: z.string().min(1).max(120).optional(),
+  /** 类型：AI 卡片按生成结果重定类型时随草稿图一起替换（type 与图必须自洽） */
+  type: zWorkflowType.optional(),
   description: z.string().nullish(),
   tags: z.array(z.string()).optional(),
   /** 所属目录：null = 未分类 */
@@ -181,6 +203,8 @@ export const zUpdateWorkflow = z.object({
   environment: zWorkflowEnvironment.optional(),
   /** 弹窗处理：自动关闭浮层 + 自定义关闭选择器（页面工作流编辑器里配置） */
   popupPolicy: zPopupPolicy.optional(),
+  /** 工作流卡片：整块覆盖式保存（AI 生成后回填修正步骤） */
+  card: zWorkflowCardSpec.nullish(),
   archived: z.boolean().optional()
 })
 
@@ -197,6 +221,128 @@ export const zStartRun = z.object({
   inputFallback: z.unknown().optional(),
   stopAtNodeKey: z.string().min(1).optional(),
   headless: z.boolean().optional()
+})
+
+/* AI 工作流助手：对话轮次上限 30（约 15 轮往返），单条限长防 token 失控 */
+export const zAiChatAttachment = z.object({
+  name: z.string().min(1).max(200),
+  kind: z.enum(['image', 'text']),
+  /** 图片 data URL：base64 后约 1.37 倍体积，8M 字符 ≈ 原图 5.5MB */
+  dataUrl: z.string().max(8_000_000).optional(),
+  text: z.string().max(200_000).optional()
+})
+
+export const zAiWorkflowTurn = z.object({
+  role: z.enum(['user', 'assistant']),
+  content: z.string().min(1).max(16_000),
+  attachments: z.array(zAiChatAttachment).max(6).optional()
+})
+
+export const zAiGenerateWorkflow = z.object({
+  /** 渲染层生成的调用标识：流式增量广播与停止按钮都按它归属；缺省 = 不广播不响应停止 */
+  requestId: z.string().min(8).max(80).optional(),
+  /** 聊天页临时选择的模型（不传 = 跟随设置页默认） */
+  model: z.string().min(1).max(120).optional(),
+  history: z.array(zAiWorkflowTurn).min(1).max(30),
+  currentGraph: z
+    .object({
+      nodes: z
+        .array(
+          z.object({
+            id: z.string().min(1),
+            type: z.string().min(1),
+            name: z.string(),
+            /** 「修改现有画布」模式必须带上现有配置（模型要保留它们做增量修改） */
+            config: z.record(z.string(), z.unknown()).optional()
+          })
+        )
+        .max(100),
+      edges: z
+        .array(z.object({ source: z.string().min(1), target: z.string().min(1) }))
+        .max(300)
+    })
+    .optional()
+})
+
+/** 中止聊天生成：requestId 必须与 generateWorkflow 调用时一致 */
+export const zAiStopChat = z.object({
+  requestId: z.string().min(1).max(80)
+})
+
+/** 聊天「增强提示词」：当前输入文本 + 可选模型（跟随聊天页模型选择） */
+export const zAiEnhancePrompt = z.object({
+  text: z.string().min(1).max(4_000),
+  model: z.string().min(1).max(120).optional()
+})
+
+/** 编辑器内问答：图上下文 + 可选选中节点（config 必带，回答要落到具体字段） */
+export const zAiAskContext = z.object({
+  question: z.string().min(1).max(4_000),
+  workflowName: z.string().max(120),
+  graph: z.object({
+    nodes: z
+      .array(
+        z.object({
+          id: z.string().min(1),
+          type: z.string().min(1),
+          name: z.string(),
+          config: z.record(z.string(), z.unknown())
+        })
+      )
+      .max(100),
+    edges: z
+      .array(z.object({ source: z.string().min(1), target: z.string().min(1) }))
+      .max(300)
+  }),
+  selectedNode: z
+    .object({
+      id: z.string().min(1),
+      type: z.string().min(1),
+      name: z.string(),
+      config: z.record(z.string(), z.unknown())
+    })
+    .nullish(),
+  model: z.string().min(1).max(120).optional()
+})
+
+/** 失败诊断：只需工作流 id —— 最近失败运行与当前图都由主进程自查 */
+export const zAiDiagnose = z.object({
+  workflowId: z.string().min(1),
+  model: z.string().min(1).max(120).optional()
+})
+
+/** 失败自愈：AI 产出修复后的完整草稿（normalize 校验通过后返回，渲染层 diff 预览 + 一键应用） */
+export const zAiRepair = z.object({
+  workflowId: z.string().min(1),
+  model: z.string().min(1).max(120).optional()
+})
+
+/** AI 编排项目画布：项目与指令都由渲染层显式传入（画布内容由主进程自查） */
+export const zAiModifyCanvas = z.object({
+  projectId: z.string().min(1),
+  instruction: z.string().min(1).max(8_000),
+  model: z.string().min(1).max(120).optional()
+})
+
+/** 设置页「测试连接」：三项都可选——传输入框当前值（未保存也能测），缺省回落已存设置 */
+export const zAiTestConnection = z.object({
+  baseUrl: z.string().max(500).optional(),
+  model: z.string().max(120).optional(),
+  /** 明文仅存在于这一次传输（与 setting:update 的 apiKey 同语义），主进程即用即弃 */
+  apiKey: z.string().max(500).optional()
+})
+
+/**
+ * AI 聊天会话保存（SQLite 持久化）：渲染层序列化好的 turns JSON 原样落库，
+ * 主进程不感知轮次结构（附件剥离与轮数截断都在渲染层完成）。
+ */
+export const zChatSessionSave = z.object({
+  id: z.string().min(1).max(80),
+  title: z.string().max(200),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+  /** JSON.stringify(AiWorkflowTurn[])，≤16MB（60 轮含图 JSON 的兜底上限） */
+  turnsJson: z.string().max(16_000_000)
 })
 
 export const zLogQuery = z.object({
@@ -296,14 +442,20 @@ export const zBrowserSetPopupPolicy = z.object({
 /** HTML 树抓取：maxBytes 封顶，避免整页 DOM 一次性撑爆 IPC 载荷 */
 export const zBrowserHtmlTree = z.object({
   sessionId: z.string().min(1),
-  maxBytes: z.number().int().positive().max(8_000_000).optional()
+  maxBytes: z.number().int().positive().max(8_000_000).optional(),
+  /** 抓哪个文档：空 = 主文档；非空 = 从主文档逐层下探的 iframe 选择器链 */
+  framePath: z.array(z.string().min(1).max(300)).max(8).optional()
 })
 
 export const zBrowserHighlight = z.object({
   sessionId: z.string().min(1),
   selector: z.string().nullable(),
   mode: z.enum(['hover', 'pick']).optional(),
-  scroll: z.boolean().optional()
+  scroll: z.boolean().optional(),
+  /** 结构图节点的局部 treePath（元素所在文档内），比 selector 精确：重复 class 的行不会串行 */
+  treePath: z.string().max(4000).nullable().optional(),
+  /** 元素所在文档：空 = 主文档；非空 = 从主文档下探的 iframe 选择器链 */
+  framePath: z.array(z.string().min(1).max(300)).max(8).optional()
 })
 
 export const zBrowserSelectorFor = z.object({
@@ -365,6 +517,18 @@ export const zCustomNodeDef = z.object({
 
 export const zCustomNodeSave = z.object({ def: zCustomNodeDef })
 
+/** 全局变量：键名与模板 {{env.KEY}} 解析正则对齐（字母/数字/下划线），值为空 = 删除该键 */
+export const zEnvSet = z.object({
+  key: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, '变量名只能包含字母、数字与下划线，以字母或下划线开头'),
+  value: z.string().max(4096)
+})
+
+/** 全局变量改名：新旧键名同规则；值不经过渲染层，改名由主进程原子完成 */
+export const zEnvRename = z.object({
+  key: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, '变量名只能包含字母、数字与下划线，以字母或下划线开头'),
+  newKey: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, '新变量名只能包含字母、数字与下划线，以字母或下划线开头')
+})
+
 export const zBrowserElementAt = z.object({
   sessionId: z.string().min(1),
   x: z.number().finite(),
@@ -395,8 +559,18 @@ export const zSettingPatch = z
     ai: z.object({
       baseUrl: z.string().max(500),
       model: z.string().max(120),
+      /** 可选模型清单（设置页 chips 一键切换） */
+      models: z.array(z.string().max(120)).max(50).optional(),
       apiKey: z.string().max(400).optional()
-    })
+    }),
+    /** MCP 服务器：token 传空串 = 主进程重新生成（「重新生成令牌」按钮的通路） */
+    mcp: z
+      .object({
+        enabled: z.boolean().optional(),
+        port: z.number().int().min(1024).max(65535).optional(),
+        token: z.string().max(128).optional()
+      })
+      .optional()
   })
   .partial()
 
@@ -409,6 +583,8 @@ export const zSchedulePreview = z.object({
 export const zPathPayload = z.object({ path: z.string().min(1) })
 export const zUrlPayload = z.object({ url: z.string().min(1) })
 export const zIdPayload = z.object({ id: z.string().min(1) })
+/** 启用/停用项目的自动调度（点亮/熄灭 cron 开关） */
+export const zArmSchedulePayload = z.object({ id: z.string().min(1), armed: z.boolean() })
 export const zRunIdPayload = z.object({ runId: z.string().min(1) })
 export const zSessionPayload = z.object({ sessionId: z.string().min(1) })
 export const zClipboardWrite = z.object({ text: z.string() })

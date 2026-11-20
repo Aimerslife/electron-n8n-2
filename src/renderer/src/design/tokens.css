@@ -114,7 +114,7 @@
   --dom-el-link: #2563eb; /* a / area */
   --dom-el-control: #ea580c; /* button */
   --dom-el-form: #22c55e; /* input / select / textarea / label */
-  --dom-el-code: #a855f7; /* pre / code / script / style */
+  --dom-el-code: #65a30d; /* pre / code / script / style */
   --dom-el-media: #ec4899; /* img / svg / video / canvas / iframe */
   --dom-el-other: #94a3b8; /* 未归类 */
 
@@ -456,6 +456,20 @@
   --canvas-grid: rgba(248, 250, 252, 0.04);
   --scrollbar-thumb: rgba(248, 250, 252, 0.16);
   --scrollbar-thumb-hover: rgba(248, 250, 252, 0.3);
+
+  /* DOM 结构树识别色：暗底上统一提亮两档，12 个色仍要能互相分开 */
+  --dom-el-root: #818cf8;
+  --dom-el-layout: #94a3b8;
+  --dom-el-list: #a78bfa;
+  --dom-el-table: #38bdf8;
+  --dom-el-heading: #fbbf24;
+  --dom-el-text: #2dd4bf;
+  --dom-el-link: #60a5fa;
+  --dom-el-control: #fb923c;
+  --dom-el-form: #4ade80;
+  --dom-el-code: #a3e635;
+  --dom-el-media: #f472b6;
+  --dom-el-other: #64748b;
 
   /* 暗色下状态色改用「半透明底 + 提亮字」，保证在 ink 底上依然可读 */
   --state-running: #60a5fa;

@@ -11,6 +11,13 @@
  *  3. 提供超时与内存保护 —— 内存上限靠子进程 `--max-old-space-size` 硬限堆，
  *     超限由 V8 直接终止子进程（文档 M8 的 memoryMb 落地）。
  *
+ * 内建 API（与白名单库同等地位，脚本无需 require）：
+ *  - html2png(html, opts)：主进程离屏窗口渲染 HTML 为 PNG（RPC 桥）；
+ *  - fetch(url, init)：发起 http(s) 请求 —— 同样走 RPC 桥在主进程执行（undici），
+ *    只放行 http/https、文本类响应、单请求超时（min(脚本超时, 30s)）与响应体
+ *    大小闸门；点「停止运行」经中止链立即掐断进行中的请求。返回轻量 Response
+ *    形状（{ ok, status, statusText, headers, url, json(), text() }），无 CORS 概念。
+ *
  * 默认走子进程执行（ELECTRON_RUN_AS_NODE 手法，与浏览器下载服务同款）；
  * 子进程拉不起来时回退进程内 vm（只剩超时保护，不带内存上限）。
  */
@@ -18,6 +25,7 @@ import { spawn } from 'node:child_process'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { Agent, interceptors, request } from 'undici'
 import {
   HARD_TIMEOUT_MS,
   clampBackground,
@@ -25,6 +33,7 @@ import {
   clampViewportWidth,
   renderToPngFile
 } from './html2png-core'
+import { formatScriptError } from './script-error'
 
 /**
  * 沙箱内置库白名单：设置页「脚本环境」展示与实际注入共用这一份。
@@ -38,17 +47,44 @@ export const SANDBOX_LIBS: Array<{ name: string; globalName: string }> = [
 
 export interface SandboxOptions {
   code: string
+  /**
+   * 工作流入参：页面工作流之前的工作流流入的数据（整条工作流全局可见，循环体内也一样）。
+   * 脚本里通过 `input` 访问 —— 与模板引用 `{{input.xxx}}` 同一份数据。
+   */
   input: unknown
+  /**
+   * 本节点「最近」的数据（上游输出）：脚本里通过 `run` 访问 —— 与模板引用
+   * `{{run.xxx}}` 同一份。不是全局：循环体首节点拿到的就是当前迭代项。
+   */
+  run?: unknown
   /** 内置数据源读取结果：未配置数据源时为 null（脚本里通过 source 访问） */
   source?: unknown
   /** 节点配置参数（自定义节点）：config 平铺键值，脚本里通过 params 访问 */
   params?: unknown
   /**
    * 循环体上下文：当前迭代项（含引擎注入的 __index），脚本里通过 $item 访问。
-   * 存在的意义：循环体里非首节点的 input 是上游输出，拿不到迭代数据 ——
-   * 「提取页面行文本 → 脚本按 $item.orderNo 找行号」这类联动依赖它。
+   * 只在循环体内的节点上有值（非循环体为 null）——
+   * 「循环一次只能拿一项」的显式出口，与全局的 input、最近的 run 都区分开。
    */
   item?: unknown
+  /**
+   * 循环轮次（0 基）：脚本里通过 `$index` 访问。
+   *
+   * 为什么单独给：`$item.__index` 只对**对象型**迭代项生效（引擎给它加字段），
+   * 字符串/数字数组没法注入属性 —— 而「当前第几项」与迭代项形态无关，
+   * 所以用独立变量 `$index` 表达，标量数组也能用。
+   */
+  index?: number
+  /**
+   * 运行变量表（`flow.vars` 写入的那份）：脚本里通过 `vars` 访问。
+   * 只读快照 —— 沙盒跑在独立子进程里，改了也回写不到运行上下文。
+   */
+  vars?: unknown
+  /**
+   * 工作流环境变量表（M5 P1）：脚本里通过 `env` 访问 —— 与模板引用
+   * `{{env.KEY}}` 同一份（active 环境生效）。只读快照，改了不回写。
+   */
+  env?: unknown
   timeoutMs: number
   /** 堆内存上限（MB）；0 / 未填 = 不限制（node-spec 的提示语义） */
   memoryMb?: number
@@ -70,8 +106,8 @@ export interface SandboxResult {
   stack?: string
 }
 
-/** 子进程模式给启动与通信留的缓冲：总闸 = timeoutMs + BUFFER */
-const SPAWN_BUFFER_MS = 2000
+/** 子进程模式给启动与通信留的缓冲：总闸 = timeoutMs + BUFFER（runner 的外层兜底依赖这个值） */
+export const SPAWN_BUFFER_MS = 2000
 
 /** 子进程脚本上限：超过就强制截断到默认值，防止误填 0 把宿主机拖死 */
 const MEMORY_MB_MAX = 4096
@@ -175,7 +211,28 @@ const html2png = (html, opts) => new Promise((resolve, reject) => {
   if (typeof html !== 'string' || !html.trim()) { reject(new Error('html2png：html 必须是非空字符串')); return }
   const id = ++callSeq
   pendingCalls.set(id, { resolve, reject })
-  writeLine({ t: 'call', id, html, width: opts && opts.width, scale: opts && opts.scale, background: opts && opts.background })
+  writeLine({ t: 'call', kind: 'html2png', id, html, width: opts && opts.width, scale: opts && opts.scale, background: opts && opts.background })
+})
+// 主进程网络桥：fetch(url, init) → 轻量 Response（{ ok, status, statusText, headers, url, json, text }）。
+// 真实请求在主进程用 undici 执行（超时/大小闸门/中止都在那一侧）；回包是纯 JSON 数据，
+// 在这里包装出 json()/text() 方法 —— 方法闭包持有 body 文本，二次调用不发网络。
+// init 只取 method/headers/body（字符串）；init.signal 无法跨界，不支持。
+const toBeResponse = (v) => ({
+  ok: v.status >= 200 && v.status < 300,
+  status: v.status,
+  statusText: v.statusText || '',
+  headers: v.headers || {},
+  url: v.url,
+  text: async () => v.body,
+  json: async () => JSON.parse(v.body)
+})
+const fetchFn = (input, init) => new Promise((resolve, reject) => {
+  const url = typeof input === 'string' ? input : (input && input.url) || ''
+  if (typeof url !== 'string' || !/^https?:\\/\\//i.test(url)) { reject(new Error('fetch：URL 必须是 http(s) 地址')); return }
+  const o = init || {}
+  const id = ++callSeq
+  pendingCalls.set(id, { resolve: (value) => resolve(toBeResponse(value)), reject })
+  writeLine({ t: 'call', kind: 'http', id, url, method: o.method, headers: o.headers, body: o.body })
 })
 const done = (obj) => {
   clearInterval(keep)
@@ -195,16 +252,22 @@ const runTask = (raw) => {
     // 避免「跨 context 数组」让用户脚本里的 instanceof / 方法调用出现怪异行为
     const context = vm.createContext({
       __INPUT__: JSON.stringify(task.input ?? null),
+      __RUN__: JSON.stringify(task.run ?? null),
       __SOURCE__: JSON.stringify(task.source ?? null),
       __PARAMS__: JSON.stringify(task.params ?? null),
       __ITEM__: JSON.stringify(task.item ?? null),
+      __INDEX__: JSON.stringify(task.index ?? null),
+      __VARS__: JSON.stringify(task.vars ?? null),
+      __ENV__: JSON.stringify(task.env ?? null),
       _: LIBS._,
       dayjs: LIBS.dayjs,
       nanoid: LIBS.nanoid,
       html2png,
+      fetch: fetchFn,
       console: { log: onLog('log'), info: onLog('log'), warn: onLog('warn'), error: onLog('error') }
     })
-    const wrapped = '(async () => {\\n"use strict";\\nconst input = JSON.parse(__INPUT__);\\nconst source = JSON.parse(__SOURCE__);\\nconst params = JSON.parse(__PARAMS__);\\nconst $item = JSON.parse(__ITEM__);\\n' + task.code + '\\n})()'
+    // $index 与 $item 同一行：preamble 行数必须保持不变（script-error 的行号映射依赖它）
+    const wrapped = '(async () => {\\n"use strict";\\nconst input = JSON.parse(__INPUT__);\\nconst run = JSON.parse(__RUN__);\\nconst source = JSON.parse(__SOURCE__);\\nconst params = JSON.parse(__PARAMS__);\\nconst $item = JSON.parse(__ITEM__), $index = JSON.parse(__INDEX__);\\nconst vars = JSON.parse(__VARS__);\\nconst env = JSON.parse(__ENV__);\\n' + task.code + '\\n})()'
     vm.runInContext(wrapped, context, { timeout: task.timeoutMs, filename: 'workflow-script.js', displayErrors: true })
       .then(
         (value) => {
@@ -267,14 +330,113 @@ interface ChildResult {
   stack?: string
 }
 
-/** 子进程发起的 html2png 调用：渲染回主进程执行，结果经 stdin 回包 */
+/** 子进程发起的内建 API 调用（html2png 渲染 / fetch 请求）：回主进程执行，结果经 stdin 回包 */
 interface SandboxCall {
   t: 'call'
+  kind: 'html2png' | 'http'
   id: number
-  html: string
+  /** kind = html2png */
+  html?: string
   width?: unknown
   scale?: unknown
   background?: unknown
+  /** kind = http */
+  url?: string
+  method?: unknown
+  headers?: unknown
+  body?: unknown
+}
+
+/** 沙箱脚本单次 fetch 的响应体上限：够数据加工用，又不至于把响应灌进沙箱堆 */
+const FETCH_BODY_MAX_BYTES = 10 * 1024 * 1024
+/** 沙箱脚本单次 fetch 的请求超时上限（整个脚本的总预算仍是节点 timeoutMs + 总闸兜底） */
+const FETCH_TIMEOUT_MAX_MS = 30_000
+
+/** fetch 回包的纯数据形状（JSON 序列化跨 RPC；子进程侧包装出 json()/text() 方法） */
+interface FetchResponseData {
+  status: number
+  statusText: string
+  headers: Record<string, string>
+  url: string
+  body: string
+}
+
+/**
+ * 主进程侧执行沙箱脚本的 fetch：undici request + 单请求超时 + 文本类型/大小闸门。
+ * 与 http.request 执行器同栈：不走 Chromium 网络栈（无系统代理自动跟随、无 CORS 概念），
+ * 重定向默认跟随（对齐 fetch 浏览器语义）。中止链（点「停止运行」）经 signal 传导，
+ * 进行中的请求立即掐断；超时取 min(节点 timeoutMs, 30s)。
+ */
+async function executeSandboxFetch(
+  url: string,
+  init: { method?: unknown; headers?: unknown; body?: unknown },
+  timeoutMs: number,
+  signal: AbortSignal,
+  onLog: (message: string) => void
+): Promise<FetchResponseData> {
+  const method =
+    typeof init.method === 'string' && init.method.trim() ? init.method.trim().toUpperCase() : 'GET'
+  let headers: Record<string, string> | undefined
+  if (Array.isArray(init.headers)) {
+    headers = Object.fromEntries(
+      (init.headers as unknown[]).map((pair) => [String((pair as unknown[])?.[0] ?? ''), String((pair as unknown[])?.[1] ?? '')])
+    )
+  } else if (init.headers && typeof init.headers === 'object') {
+    headers = Object.fromEntries(
+      Object.entries(init.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)])
+    )
+  }
+  const body = method === 'GET' || method === 'HEAD' ? undefined : typeof init.body === 'string' ? init.body : undefined
+
+  const timeout = Math.min(Math.max(timeoutMs, 1), FETCH_TIMEOUT_MAX_MS)
+  const started = Date.now()
+  // undici 8：重定向不在 request 选项里，用 redirect 拦截器包 dispatcher（跟随，对齐 fetch 浏览器语义）
+  const dispatcher = new Agent({ connect: { timeout }, headersTimeout: timeout, bodyTimeout: timeout }).compose(
+    interceptors.redirect({ maxRedirections: 10 })
+  )
+  try {
+    // request 调用也在 try 内：超时大多发生在等响应头阶段，abort 翻译要覆盖它
+    const res = await request(url, {
+      method,
+      headers,
+      body,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
+      dispatcher
+    })
+    const contentType = String(res.headers['content-type'] ?? '')
+    if (!/text|json|xml|javascript|csv|urlencoded/i.test(contentType)) {
+      await res.body.dump().catch(() => {})
+      throw new Error(`fetch：响应不是文本类型（${contentType || '未知'}），二进制请用 http.request 节点`)
+    }
+    let bytes = 0
+    const chunks: Buffer[] = []
+    for await (const chunk of res.body) {
+      bytes += chunk.length
+      if (bytes > FETCH_BODY_MAX_BYTES) {
+        throw new Error(`fetch：响应体超过 ${Math.round(FETCH_BODY_MAX_BYTES / 1024 / 1024)}MB 上限被中止`)
+      }
+      chunks.push(chunk as Buffer)
+    }
+    onLog(`fetch ${method} ${url} → ${res.statusCode}（${Date.now() - started}ms，${bytes}B）`)
+    return {
+      status: res.statusCode,
+      statusText: '',
+      headers: Object.fromEntries(
+        Object.entries(res.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(', ') : String(v)])
+      ),
+      url,
+      body: Buffer.concat(chunks).toString('utf8')
+    }
+  } catch (error) {
+    // 超时/中止的底层错误（AbortError/TimeoutError）翻译成用户语言
+    const reasonName = (signal.reason as { name?: string } | undefined)?.name
+    const errorName = error instanceof Error ? error.name : ''
+    if (errorName === 'TimeoutError' || reasonName === 'TimeoutError') {
+      throw new Error(`fetch：请求超过 ${timeout}ms 被中止`)
+    }
+    if (signal.aborted) throw new Error('fetch：请求已随运行中止')
+    throw error
+  }
 }
 
 function runInSandboxChild(options: SandboxOptions, timeoutMs: number, libsInit: string): Promise<SandboxResult> {
@@ -304,7 +466,13 @@ function runInSandboxChild(options: SandboxOptions, timeoutMs: number, libsInit:
 
     // 渲染中止链：运行被中止 / 沙盒结束时销毁进行中的离屏窗口
     const localAbort = new AbortController()
-    const onOuterAbort = () => localAbort.abort()
+    const onOuterAbort = () => {
+      localAbort.abort()
+      // 停止运行必须立即终止脚本子进程：只联动内部信号的话，异步挂着的脚本
+      // 要等 timeoutMs 总闸才被杀，引擎收不了尾——「点了停止还在跑」
+      child.kill()
+      finish({ ok: false, value: null, error: '脚本已随运行中止' })
+    }
     options.signal?.addEventListener('abort', onOuterAbort, { once: true })
 
     const writeCall = (obj: unknown): void => {
@@ -332,8 +500,27 @@ function runInSandboxChild(options: SandboxOptions, timeoutMs: number, libsInit:
       finish({ ok: false, value: null, error: `脚本执行超过 ${timeoutMs}ms 被中止` })
     }, timeoutMs + SPAWN_BUFFER_MS)
 
-    /** 主进程侧执行 html2png：渲染 + 落盘 + 回包；渲染期间放宽总闸（渲染有自己的 90s 硬超时） */
+    /** 主进程侧执行内建 API：http = fetch 请求（计入脚本总预算，不放宽总闸）；html2png = 渲染 + 落盘 + 回包（渲染期间放宽总闸，渲染有自己的 90s 硬超时） */
     const handleCall = async (msg: SandboxCall): Promise<void> => {
+      if (msg.kind === 'http') {
+        if (!msg.url) {
+          writeCall({ id: msg.id, ok: false, error: 'fetch：缺少 URL' })
+          return
+        }
+        try {
+          const data = await executeSandboxFetch(
+            String(msg.url),
+            { method: msg.method, headers: msg.headers, body: msg.body },
+            timeoutMs,
+            localAbort.signal,
+            (message) => options.onLog('log', message)
+          )
+          writeCall({ id: msg.id, ok: true, value: data })
+        } catch (error) {
+          writeCall({ id: msg.id, ok: false, error: error instanceof Error ? error.message : String(error) })
+        }
+        return
+      }
       if (!options.downloadDir) {
         writeCall({ id: msg.id, ok: false, error: 'html2png 在当前环境不可用（缺少落盘目录）' })
         return
@@ -414,7 +601,7 @@ function runInSandboxChild(options: SandboxOptions, timeoutMs: number, libsInit:
     // 任务载荷只序列化一层；子进程内再以 JSON 字符串注入 vm，保证跨 realm 数据隔离。
     // 只写一行不 end：stdin 继续开着，用于回传 html2png 的 RPC 结果
     child.stdin.write(
-      serialize({ code: options.code, input: options.input, source: options.source ?? null, params: options.params ?? null, item: options.item ?? null, timeoutMs, libs: libsInit }) + '\n'
+      serialize({ code: options.code, input: options.input, run: options.run ?? null, source: options.source ?? null, params: options.params ?? null, item: options.item ?? null, index: options.index ?? null, vars: options.vars ?? null, env: options.env ?? null, timeoutMs, libs: libsInit }) + '\n'
     )
   })
 }
@@ -433,8 +620,13 @@ async function runInSandboxInProcess(options: SandboxOptions, timeoutMs: number,
   // 进程内回退意味着主进程直接具备 Electron 能力：提供 downloadDir 时注入真 html2png（免 RPC 桥）
   const sandboxGlobals: Record<string, unknown> = {
     __INPUT__: inputJson,
+    __RUN__: serialize(options.run ?? null),
+    __SOURCE__: serialize(options.source ?? null),
     __PARAMS__: serialize(options.params),
     __ITEM__: serialize(options.item ?? null),
+    __INDEX__: serialize(options.index ?? null),
+    __VARS__: serialize(options.vars ?? null),
+    __ENV__: serialize(options.env ?? null),
     console: sandboxConsole
   }
   if (options.downloadDir) {
@@ -450,6 +642,23 @@ async function runInSandboxInProcess(options: SandboxOptions, timeoutMs: number,
       })
   }
 
+  // 进程内回退：与子进程路径同一份 fetch 实现（主进程直接执行，不经 RPC 桥）
+  sandboxGlobals.fetch = (input: unknown, init?: { method?: unknown; headers?: unknown; body?: unknown }) => {
+    const url = typeof input === 'string' ? input : String((input as { url?: unknown } | null)?.url ?? '')
+    if (!/^https?:\/\//i.test(url)) return Promise.reject(new Error('fetch：URL 必须是 http(s) 地址'))
+    return executeSandboxFetch(url, init ?? {}, timeoutMs, options.signal ?? new AbortController().signal, (message) =>
+      options.onLog('log', message)
+    ).then((v) => ({
+      ok: v.status >= 200 && v.status < 300,
+      status: v.status,
+      statusText: v.statusText,
+      headers: v.headers,
+      url: v.url,
+      text: async () => v.body,
+      json: async () => JSON.parse(v.body)
+    }))
+  }
+
   const context = vm.createContext(sandboxGlobals)
 
   // 与子进程路径同一份内置库：在沙箱 realm 里初始化后挂为全局
@@ -463,8 +672,9 @@ async function runInSandboxInProcess(options: SandboxOptions, timeoutMs: number,
     // 库初始化失败不阻断脚本执行：脚本仍可用原生能力
   }
 
-  // 用 async 包装：允许用户在脚本里直接使用 await；最后 return 的值即节点输出
-  const wrapped = `(async () => {\n"use strict";\nconst input = JSON.parse(__INPUT__);\nconst params = JSON.parse(__PARAMS__);\nconst $item = JSON.parse(__ITEM__);\n${options.code}\n})()`
+  // 用 async 包装：允许用户在脚本里直接使用 await；最后 return 的值即节点输出。
+  // preamble 必须与子进程路径行数一致（script-error.ts 的 SCRIPT_PREAMBLE_LINES 依赖它）
+  const wrapped = `(async () => {\n"use strict";\nconst input = JSON.parse(__INPUT__);\nconst run = JSON.parse(__RUN__);\nconst source = JSON.parse(__SOURCE__);\nconst params = JSON.parse(__PARAMS__);\nconst $item = JSON.parse(__ITEM__), $index = JSON.parse(__INDEX__);\nconst vars = JSON.parse(__VARS__);\nconst env = JSON.parse(__ENV__);\n${options.code}\n})()`
 
   let pending: unknown
   try {
@@ -506,6 +716,12 @@ async function runInSandboxInProcess(options: SandboxOptions, timeoutMs: number,
   }
 }
 
+/** 运行失败时把 V8 栈帧映射回用户代码行，产出「脚本第 N 行出错：…」（定位不到原样返回） */
+function withScriptLocation(result: SandboxResult, code: string): SandboxResult {
+  if (result.ok || !result.error) return result
+  return { ...result, error: formatScriptError(result.error, result.stack, code) }
+}
+
 export async function runInSandbox(options: SandboxOptions): Promise<SandboxResult> {
   const timeoutMs = options.timeoutMs > 0 ? options.timeoutMs : 10_000
   const logs: Array<{ level: 'log' | 'warn' | 'error'; message: string }> = []
@@ -514,9 +730,9 @@ export async function runInSandbox(options: SandboxOptions): Promise<SandboxResu
   const childResult = await runInSandboxChild(childOptions, timeoutMs, loadSandboxLibsInit())
   if (childResult.error !== 'SANDBOX_SPAWN_FAILED') {
     for (const item of logs) options.onLog(item.level, item.message)
-    return childResult
+    return withScriptLocation(childResult, options.code)
   }
 
   // 子进程拉不起来（罕见环境）：回退进程内 vm，只剩超时保护
-  return runInSandboxInProcess(options, timeoutMs, loadSandboxLibsInit())
+  return withScriptLocation(await runInSandboxInProcess(options, timeoutMs, loadSandboxLibsInit()), options.code)
 }

@@ -1,11 +1,15 @@
 /**
- * 极简模板替换：`{{input.xxx}}` / `{{vars.xxx}}`。
+ * 极简模板替换：`{{input.xxx}}` / `{{run.xxx}}` /
+ * `{{vars.xxx}}` / `{{env.KEY}}`。
  *
- * 这是编排数据流的引用语法：上游节点的输出以 `initialInput` 喂给下游首节点的
- * `input` 端口，下游在任意文本配置里写 `{{input.a.b}}` 即可引用。
- * 引擎各执行器（页面流 / 请求流）共用这一份实现，保证语义一致。
+ * 语义全工作流统一（v18 起不按类型分轨，v19 起移除 entry 根，v20 起移除 out 根）：
+ * `input` = 工作流入参（外面传进来的数据，整条工作流全局，含循环体），
+ * `run` = 本节点最近的数据（上游输出；循环体首节点是当前迭代项）。
+ *
+ * 引擎各执行器共用这一份实现，保证语义一致。
  */
 import type { RunContext } from './registry'
+import { runView } from './data-roots'
 
 export function resolveTemplate(template: string, ctx: RunContext): string {
   return template.replace(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (match, path: string) => {
@@ -16,15 +20,43 @@ export function resolveTemplate(template: string, ctx: RunContext): string {
 }
 
 /**
- * 取值：`vars.a.b` 走全局变量，`env.KEY` 走当前环境变量，其余（`input.a.b`）走上游输出。
- * 主路径取不到时回退到该端口的「上游完整输出」（见 RunContext.inputFallbacks）：
- * 画布连线会把 input 收窄成首端口的值，而上游数据面板按完整输出给路径。
+ * 取值：
+ * - `input` = 工作流入参（不做兜底转发，rest 为空即整份入参）；
+ * - `run` = 本节点最近的数据（端口值 → 上游完整输出兜底，不越级回退到入参）；
+ * - `vars` / `env` 与两个主角无关。
+ *
+ * 兜底顺序的必要性：画布连线会把端口收窄成首端口的值，而上游数据面板按完整输出给路径，
+ * 收窄后取不到时回退到上游完整输出（RunContext.inputFallbacks）。
+ *
+ * 对外导出：`flow.vars` 需要「单个占位符保留原始类型」（数组/对象/数字不被 JSON.stringify
+ * 成字符串），而 resolveTemplate 只会返回字符串，所以它直接用这里的原值取值。
  */
-function lookup(path: string, ctx: RunContext): unknown {
+export function lookup(path: string, ctx: RunContext): unknown {
   const [root, ...rest] = path.split('.')
   if (root === 'vars') return descend(ctx.vars, rest)
   if (root === 'env') return descend(ctx.env, rest)
-
+  if (root === 'input') {
+    return descend(ctx.runInput, rest)
+  }
+  /**
+   * 最近数据：本节点 input 端口的值（循环体首节点已被引擎换成当前迭代项），
+   * 取不到时回退到该端口的上游完整输出（连线收窄的兜底）。
+   */
+  if (root === 'run') {
+    // 作用域变量视图：本图内已执行节点的输出累积（同名后写覆盖），直接上游优先
+    const view = runView(ctx)
+    const direct = descend(view, rest)
+    if (direct !== undefined) return direct
+    // 非对象上游（wait 类节点输出布尔、extract 输出行数组）会让 runView 退化成
+    // 该值本身、丢掉作用域累积——此时按字段取值必然落空。回退作用域累积再查
+    // 一次（如上传节点连在 wait 后面取 {{run.orderNo}} / {{run.img}}）。
+    if (rest.length && (!view || typeof view !== 'object' || Array.isArray(view))) {
+      const scoped = descend(ctx.runScope, rest)
+      if (scoped !== undefined) return scoped
+    }
+    return descend(ctx.inputFallbacks?.input, rest)
+  }
+  // 其余根 = 端口名（如 {{status}}），保持宽松语义：端口值 → 上游完整输出
   const direct = descend(ctx.inputs, [root, ...rest])
   if (direct !== undefined) return direct
   const fallback = ctx.inputFallbacks?.[root]
@@ -32,14 +64,6 @@ function lookup(path: string, ctx: RunContext): unknown {
     const alt = descend(fallback, rest)
     if (alt !== undefined) return alt
   }
-  /**
-   * 运行级输入兜底（最后手段）：动作类节点只输出自己的结果。
-   * 页面工作流里「打开页面 → 点击 → 上传」这条链上，订单号 / 文件内容在第二跳
-   * 就会消失，用户只能靠假节点来回搬运。这里让 `{{input.xxx}}` 在整个工作流内
-   * 都能解析到本次运行的输入；端口值与上游完整输出仍然优先。
-   * 只对 input 根路径生效，其余根路径（端口名 / 未知路径）保持原语义。
-   */
-  if (root === 'input') return descend(ctx.runInput, rest)
   return direct
 }
 

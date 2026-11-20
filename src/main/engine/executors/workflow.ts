@@ -13,6 +13,7 @@ import { activeEnvVars } from '@shared/env'
 import { terminalNodes } from '@shared/port'
 import { runGraph } from '../runner'
 import { workflowDao } from '../../store/dao/workflow.dao'
+import { globalEnvVars } from '../../services/env-vars.service'
 import { engineLog } from '../../utils/logger'
 
 /** 测试运行 = 跟随草稿；正式运行 = 锁定发布快照 */
@@ -103,7 +104,9 @@ export const workflowRefExecutor: NodeExecutor = {
      * 发布锁定的应该是「流程长什么样」，而不是把上一次的环境变量一起冻住。
      */
     const linkedWorkflow = workflowDao.get(config.workflowId)
-    const linkedEnv = activeEnvVars(linkedWorkflow?.environment)
+    // 全局变量（设置页）打底，被引用工作流自己的环境变量同名覆盖；
+    // 内层不继承外层工作流的环境（与既有语义一致：每层只看「全局 + 自己的」）
+    const linkedEnv = { ...globalEnvVars(), ...activeEnvVars(linkedWorkflow?.environment) }
 
     engineLog.debug('编排节点开始', {
       node: node.name,
@@ -140,8 +143,23 @@ export const workflowRefExecutor: NodeExecutor = {
       env: linkedEnv,
       concurrency: 1,
       initialInput: ctx.inputs.input,
+      /**
+       * 子工作流的「工作流入参」= 全局数据（{{input.*}} 全局可见）：
+       *  - 画布顶层节点：它收到的连线数据（完整上游输出优先——外层端口按
+       *    sourceHandle 收窄过，而体内 `input.result.order_list` 期望按完整结构取路径）；
+       *  - 子图内的嵌套工作流：继承图级 workflowInput（ctx.runInput），不随节点收窄变化。
+       */
+      workflowInput: ctx.topLevelCanvas
+        ? (ctx.inputFallbacks?.input ?? ctx.inputs.input)
+        : ctx.runInput,
       // 连同兜底完整输出一起转发：外层 input 被画布连线收窄过（见 RunContext.inputFallbacks）
       initialInputFallback: ctx.inputFallbacks?.input,
+      // 循环体内的嵌套工作流：迭代项继续下传，体内脚本的 $item 取到当前项
+      iteratedItem: ctx.item,
+      // 变量快照：外层设置的变量在子工作流里可见（{{vars.xxx}}）。刻意拷贝而非共享
+      // sharedVars —— 会话等引擎旁挂键挂在 vars 对象身份上（runner 会剥 __ 前缀），
+      // 子工作流的浏览器会话仍然独立（见 RunGraphOptions.varsSnapshot）。
+      varsSnapshot: { ...ctx.vars },
       signal: ctx.signal,
       // 转发外层的暂停闸门：wait 负责节点边界挂起，onPause 让内层可中断节点
       // （等待/提取/导航）也能被立即打断——只传 wait 的话，循环体引用的子工作流

@@ -2,6 +2,7 @@ import type {
   LoginMode,
   PopupPolicy,
   Workflow,
+  WorkflowCardSpec,
   WorkflowGraph,
   WorkflowStat,
   WorkflowSummary,
@@ -26,6 +27,7 @@ interface WorkflowRow {
   credential_id: string | null
   env_json: string | null
   popup_json: string | null
+  card_json: string | null
   archived: number
   created_at: string
   updated_at: string
@@ -64,6 +66,7 @@ function mapWorkflow(row: WorkflowRow): Workflow {
     credentialId: row.credential_id,
     environment: normalizeEnvironment(safeParse<unknown>(row.env_json, null)),
     popupPolicy: normalizePopupPolicy(safeParse<unknown>(row.popup_json, null)),
+    card: safeParse<WorkflowCardSpec | null>(row.card_json, null),
     archived: row.archived === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -125,14 +128,15 @@ export const workflowDao = {
     credentialId: string | null
     environment?: WorkflowEnvironment
     popupPolicy?: PopupPolicy
+    card?: WorkflowCardSpec | null
   }): Workflow {
     const id = newId('wf')
     const ts = nowIso()
     getDb()
       .prepare(
         `INSERT INTO workflow
-          (id, name, type, description, tags_json, folder, draft_json, target_url, login_mode, credential_id, env_json, popup_json, archived, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+          (id, name, type, description, tags_json, folder, draft_json, target_url, login_mode, credential_id, env_json, popup_json, card_json, archived, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
       )
       .run(
         id,
@@ -147,6 +151,7 @@ export const workflowDao = {
         input.credentialId,
         input.environment ? JSON.stringify(input.environment) : null,
         input.popupPolicy ? JSON.stringify(input.popupPolicy) : null,
+        input.card ? JSON.stringify(input.card) : null,
         ts,
         ts
       )
@@ -159,6 +164,7 @@ export const workflowDao = {
     id: string,
     patch: Partial<{
       name: string
+      type: WorkflowType
       description: string | null
       tags: string[]
       folder: string | null
@@ -168,6 +174,7 @@ export const workflowDao = {
       credentialId: string | null
       environment: WorkflowEnvironment
       popupPolicy: PopupPolicy
+      card: WorkflowCardSpec | null
       archived: boolean
     }>
   ): Workflow | null {
@@ -179,6 +186,7 @@ export const workflowDao = {
     }
 
     if (patch.name !== undefined) push('name', patch.name)
+    if (patch.type !== undefined) push('type', patch.type)
     if (patch.description !== undefined) push('description', patch.description)
     if (patch.tags !== undefined) push('tags_json', JSON.stringify(patch.tags))
     if (patch.folder !== undefined) push('folder', patch.folder)
@@ -188,10 +196,18 @@ export const workflowDao = {
     if (patch.credentialId !== undefined) push('credential_id', patch.credentialId)
     if (patch.environment !== undefined) push('env_json', JSON.stringify(patch.environment))
     if (patch.popupPolicy !== undefined) push('popup_json', JSON.stringify(patch.popupPolicy))
+    let syncedAt: string | undefined
+    if (patch.card !== undefined) {
+      push('card_json', patch.card ? JSON.stringify(patch.card) : null)
+      // 卡片同步语义：AI 回填修正步骤时，把工作流 updatedAt 定格为卡片声明的 syncedAt
+      // （同步动作本身也是一次 update，否则 syncedAt 恒小于 updatedAt，卡片永远显示「待同步」）。
+      // 手动编辑卡片文本时 spec 保留原 syncedAt，updatedAt 同样不动 —— 卡片文本修改不触碰实现。
+      syncedAt = patch.card?.syncedAt
+    }
     if (patch.archived !== undefined) push('archived', patch.archived ? 1 : 0)
 
     if (!sets.length) return this.get(id)
-    push('updated_at', nowIso())
+    push('updated_at', syncedAt ?? nowIso())
     params.push(id)
 
     getDb()
@@ -331,6 +347,7 @@ export const workflowDao = {
         folder: workflow.folder,
         archived: workflow.archived,
         nodeCount: workflow.draft.nodes.length,
+        card: workflow.card,
         createdAt: workflow.createdAt,
         updatedAt: workflow.updatedAt,
         stat: stats.get(workflow.id) ?? emptyStat(),

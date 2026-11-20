@@ -7,6 +7,8 @@ import { registerDataSourceIpc } from './datasource.ipc'
 import { registerCredentialIpc } from './credential.ipc'
 import { registerCustomNodeIpc } from './custom-node.ipc'
 import { registerHttpIpc } from './http.ipc'
+import { registerAiIpc } from './ai.ipc'
+import { registerChatSessionIpc } from './chat-session.ipc'
 import { mainLog } from '../utils/logger'
 
 /**
@@ -24,5 +26,7 @@ export function registerAllIpc(): void {
   registerDataSourceIpc()
   registerCustomNodeIpc()
   registerHttpIpc()
+  registerAiIpc()
+  registerChatSessionIpc()
   mainLog.info('IPC 路由注册完成')
 }

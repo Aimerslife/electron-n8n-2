@@ -1,0 +1,101 @@
+{
+  "nodes": [
+    {
+      "id": "http_request_e6zjmky",
+      "type": "http.request",
+      "name": "HTTP 请求",
+      "config": {
+        "method": "GET",
+        "url": "https://open.feishu.cn/open-apis/wiki/v2/spaces/get_node?token=D99swWyKrilXrhkgWplcTWuXnNc&obj_type=wiki",
+        "headers": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{input.body.access_token}}",
+            "enabled": true
+          }
+        ],
+        "query": [],
+        "bodyType": "json",
+        "body": "",
+        "timeoutMs": 30000,
+        "followRedirect": true,
+        "proxy": "",
+        "failOnError": true,
+        "outputMappings": [
+          {
+            "key": "app_token",
+            "path": "$.data.node.obj_token",
+            "label": ""
+          },
+          {
+            "key": "access_token",
+            "path": "{{run.body.access_token}}",
+            "label": ""
+          }
+        ],
+        "preRequestScript": "",
+        "postResponseScript": "",
+        "cacheEnabled": false,
+        "cacheTtlSec": 300,
+        "cacheKey": "",
+        "cacheVar": "",
+        "saveToFile": false,
+        "saveFileName": ""
+      },
+      "inputs": [
+        {
+          "key": "input",
+          "label": "输入",
+          "dataType": "any"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "status",
+          "label": "状态码",
+          "dataType": "number"
+        },
+        {
+          "key": "body",
+          "label": "响应体",
+          "dataType": "any"
+        },
+        {
+          "key": "headers",
+          "label": "响应头",
+          "dataType": "object"
+        },
+        {
+          "key": "cookies",
+          "label": "Cookie",
+          "dataType": "array"
+        },
+        {
+          "key": "raw",
+          "label": "原始文本",
+          "dataType": "string"
+        },
+        {
+          "key": "file",
+          "label": "保存的文件",
+          "dataType": "file"
+        },
+        {
+          "key": "app_token",
+          "label": "app_token",
+          "dataType": "any"
+        },
+        {
+          "key": "access_token",
+          "label": "access_token",
+          "dataType": "any"
+        }
+      ],
+      "position": {
+        "x": 60,
+        "y": 60
+      }
+    }
+  ],
+  "edges": []
+}

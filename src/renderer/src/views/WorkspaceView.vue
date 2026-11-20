@@ -12,6 +12,7 @@ import UiBadge from '@/ui/UiBadge.vue'
 import UiField from '@/ui/UiField.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import UiSegmented from '@/ui/UiSegmented.vue'
+import UiSelect from '@/ui/UiSelect.vue'
 import UiDialog from '@/ui/UiDialog.vue'
 import UiIcon from '@/ui/UiIcon.vue'
 import type { IconName } from '@/ui/icons'
@@ -81,6 +82,110 @@ const keyword = ref('')
 /** 详情对话框：存 id 而不是对象，关闭时详情组件自行释放 */
 const detailId = ref<string | null>(null)
 
+/* ---------------- 运行实例筛选（全部 / 运行中 / 有运行实例 / 从未运行） ----------------
+ * 运行实例 = run store 的活跃实例（running/queued/paused，含编排引用清单）；
+ * 「运行中」口径与卡片绿光的 runningNow 一致，余晖（recentGlow）不算——
+ * 「运行中」应该只算活跃实例，余晖是「刚跑完」的过渡态。
+ * 「有运行实例」= stat.runCount > 0（建立过运行实例，含已结束的历史运行）。
+ */
+const runFilterMode = ref('all')
+
+const runFilterOptions = computed(() => [
+  {
+    value: 'all' as const,
+    label: t('workspace.runFilter.all'),
+    count: store.summaries.length
+  },
+  {
+    value: 'running' as const,
+    label: t('workspace.runFilter.running'),
+    count: store.summaries.filter((item) => isRunningNow(item.id)).length
+  },
+  {
+    value: 'ran' as const,
+    label: t('workspace.runFilter.ran'),
+    count: store.summaries.filter((item) => item.stat.runCount > 0).length
+  },
+  {
+    value: 'never' as const,
+    label: t('workspace.runFilter.never'),
+    count: store.summaries.filter((item) => item.stat.runCount === 0).length
+  }
+])
+
+/* ---------------- 实例筛选：选中一个项目实例，只看它画布引用的工作流 ----------------
+ * 「实例」= 项目实例（项目发布/运行的形态，与运行面板「发布的实例」、
+ * 「工作流被项目实例引用」同语义）：画布直接引用 + 循环体内的引用都算。
+ * 项目列表是持久数据，下拉随时有内容——不依赖当前是否有运行中的实例投影。
+ */
+const instanceFilter = ref('all')
+
+/** 项目实例 → 它画布引用的工作流 id 集合（与 projectRefIndex 同口径，方向相反） */
+const instanceWorkflowMap = computed(() => {
+  const map = new Map<string, Set<string>>()
+  for (const project of store.projects) {
+    const ids = new Set<string>()
+    for (const node of project.canvas.nodes) {
+      if (node.kind !== 'project' && node.workflowId) ids.add(node.workflowId)
+      for (const inner of node.control?.body?.nodes ?? []) {
+        if (inner.kind !== 'project' && inner.workflowId) ids.add(inner.workflowId)
+      }
+    }
+    map.set(project.id, ids)
+  }
+  return map
+})
+
+/** 项目实例 → 画布引用的工作流条目（去重、按引用顺序）：卡片内容预览与计数同源。
+ * 引用的工作流不在当前列表里（悬空引用）时以短 id 兜底，保证数量口径不缩水。 */
+const instanceWorkflowItems = computed(() => {
+  const nameById = new Map(store.summaries.map((item) => [item.id, item.name]))
+  const map = new Map<string, Array<{ id: string; name: string }>>()
+  for (const project of store.projects) {
+    const items: Array<{ id: string; name: string }> = []
+    const seen = new Set<string>()
+    const push = (workflowId: string | null | undefined) => {
+      if (!workflowId || seen.has(workflowId)) return
+      seen.add(workflowId)
+      items.push({ id: workflowId, name: nameById.get(workflowId) ?? `#${workflowId.slice(0, 6)}` })
+    }
+    for (const node of project.canvas.nodes) {
+      if (node.kind !== 'project') push(node.workflowId)
+      for (const inner of node.control?.body?.nodes ?? []) {
+        if (inner.kind !== 'project') push(inner.workflowId)
+      }
+    }
+    map.set(project.id, items)
+  }
+  return map
+})
+
+/** 卡片视图模型：实例附上引用工作流条目，模板免重复查表 */
+const projectCards = computed(() =>
+  store.projects.map((project) => ({
+    ...project,
+    wfItems: instanceWorkflowItems.value.get(project.id) ?? []
+  }))
+)
+
+const instanceFilterOptions = computed(() => [
+  { value: 'all', label: t('workspace.instanceFilter.all'), count: store.summaries.length },
+  ...[...store.projects]
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+    .map((project) => ({
+      value: project.id,
+      label: project.name,
+      count: instanceWorkflowItems.value.get(project.id)?.length ?? 0
+    }))
+])
+
+/** 选中的实例被删（选项消失）时自动回「全部」，避免列表卡在空态 */
+watch(instanceFilterOptions, (options) => {
+  if (instanceFilter.value !== 'all' && !options.some((opt) => opt.value === instanceFilter.value)) {
+    instanceFilter.value = 'all'
+  }
+})
+
 const TYPE_META = computed<Record<WorkflowType, { label: string; icon: IconName; hint: string }>>(
   () => ({
     page: {
@@ -109,9 +214,21 @@ const filters = computed(() => [
 ])
 
 /** 项目状态是枚举值，界面必须显示本地化文案而不是 `published` 原文 */
-function projectStatusLabel(status: string): string {
-  const key = `workspace.projectStatus.${status}`
-  return t(key) === key ? status : t(key)
+/** 项目当前是否有正式运行在跑（测试运行不算「运行中」） */
+function projectHasActiveRun(projectId: string): boolean {
+  return run.instances.some(
+    (instance) =>
+      instance.projectId === projectId &&
+      !instance.isTest &&
+      (instance.status === 'running' || instance.status === 'queued' || instance.status === 'paused')
+  )
+}
+
+/** 项目三态：运行中（正式运行活跃优先于持久态）/ 已发布 / 未发布 */
+function projectStatusLabel(project: { id: string; status: string }): string {
+  if (projectHasActiveRun(project.id)) return t('workspace.projectStatus.running')
+  const key = `workspace.projectStatus.${project.status}`
+  return t(key) === key ? project.status : t(key)
 }
 
 /** 最近一次运行的状态同样来自枚举，复用运行面板的状态词条 */
@@ -144,7 +261,7 @@ const folderOptions = computed(() => {
 })
 
 /* ---------------- 列表排序：类型（默认）/ 时间 / 名称 ---------------- */
-/** UiSegmented 的 v-model 契约是 string，不收窄为字面量联合（见 HttpEditorView 同款注释） */
+/** UiSegmented 的 v-model 契约是 string，不收窄为字面量联合（见 HttpEditor 同款注释） */
 const sortMode = ref('type')
 
 const TYPE_ORDER: Record<WorkflowType, number> = { page: 0, http: 1, script: 2 }
@@ -162,6 +279,13 @@ const rows = computed(() => {
     if (!store.includeArchived && item.archived) return false
     if (store.filter !== 'all' && item.type !== store.filter) return false
     if (activeFolder.value !== 'all' && (item.folder ?? '__none__') !== activeFolder.value) return false
+    if (runFilterMode.value === 'running' && !isRunningNow(item.id)) return false
+    if (runFilterMode.value === 'ran' && item.stat.runCount === 0) return false
+    if (runFilterMode.value === 'never' && item.stat.runCount !== 0) return false
+    if (instanceFilter.value !== 'all') {
+      const ids = instanceWorkflowMap.value.get(instanceFilter.value)
+      if (!ids || !ids.has(item.id)) return false
+    }
     if (!kw) return true
     return (
       item.name.toLowerCase().includes(kw) ||
@@ -506,6 +630,11 @@ async function archive(id: string, archived: boolean): Promise<void> {
 }
 
 onMounted(() => store.refresh())
+/**
+ * 页面被 KeepAlive 缓存（App.vue 里 max=12）：再次进入不会触发 onMounted，
+ * 新建 / 导入的项目会一直不出现。每次激活都重拉一次列表。
+ */
+onActivated(() => void store.refresh())
 
 function setFilter(value: WorkflowType | 'all'): void {
   store.filter = value
@@ -523,6 +652,8 @@ function setFilter(value: WorkflowType | 'all'): void {
           <span class="font-[var(--font-mono)] text-[11px] opacity-[0.65]">{{ item.count }}</span>
         </UiChip>
         <span class="mx-[4px] h-[16px] w-px bg-[var(--border-default)]" />
+        <UiSelect v-model="instanceFilter" :options="instanceFilterOptions" size="sm" style="width: 150px" />
+        <UiSelect v-model="runFilterMode" :options="runFilterOptions" size="sm" style="width: 150px" />
         <UiInput v-model="keyword" size="sm" prefix-icon="search" :placeholder="t('workspace.searchPlaceholder')"
           clearable style="width: 240px" />
       </div>
@@ -554,12 +685,22 @@ function setFilter(value: WorkflowType | 'all'): void {
         </header>
 
         <div v-if="store.projects.length" class="grid gap-[12px] grid-cols-[repeat(auto-fill,minmax(260px,1fr))]">
-          <div v-for="project in store.projects" :key="project.id"
+          <div v-for="project in projectCards" :key="project.id"
             class="group relative flex cursor-pointer flex-col gap-[10px] rounded-[var(--r-card)] bg-subtle p-[var(--pad-panel)] text-left transition-colors duration-[var(--t-fast)] hover:bg-[var(--surface-hover)]"
             @click="router.push(`/project/${project.id}`)">
+            <!-- 顶部行：状态徽标在名字左侧（视觉起点），悬浮操作独占右侧不再与徽标争位 -->
             <div class="flex items-center justify-between gap-[8px]">
-              <span class="text-[13px] font-600 text-1">{{ project.name }}</span>
-              <div class="flex items-center gap-[4px]">
+              <div class="flex min-w-0 items-center gap-[6px]">
+                <UiBadge class="flex-none"
+                  :tone="projectHasActiveRun(project.id) ? 'success' : project.status === 'published' ? 'inverse' : 'muted'"
+                  size="sm">
+                  <!-- 运行中：徽标内呼吸绿点（与工作流卡片 wf-run-glow 同款脉动） -->
+                  <span v-if="projectHasActiveRun(project.id)" class="project-run-dot wf-run-glow" />
+                  {{ projectStatusLabel(project) }}
+                </UiBadge>
+                <span class="truncate text-[13px] font-600 text-1" :title="project.name">{{ project.name }}</span>
+              </div>
+              <div class="flex flex-none items-center gap-[4px]">
                 <span
                   class="flex items-center gap-[2px] opacity-0 transition-opacity duration-[var(--t-fast)] group-hover:opacity-100 group-focus-within:opacity-100">
                   <UiIconButton icon="copy" size="sm" :iconSize="13" :title="t('common.duplicate')"
@@ -569,22 +710,39 @@ function setFilter(value: WorkflowType | 'all'): void {
                   <UiIconButton icon="trash" size="sm" :iconSize="13" :title="t('common.delete')"
                     @click.stop="askDeleteProject(project.id, project.name)" />
                 </span>
-                <UiBadge :tone="project.status === 'published' ? 'inverse' : 'muted'" size="sm">
-                  {{ projectStatusLabel(project.status) }}
-                </UiBadge>
               </div>
             </div>
-            <!-- 卡片中心块：白底浮块，静态无影保持干净，hover 时右下投影浮现（box-shadow 过渡平滑渐入） -->
+            <!-- 卡片中心块：内容预览——画布引用的工作流 chips（最多 3 个，溢出 +N）；空实例退化为计数 + 打开画布引导。
+                 白底浮块，静态无影保持干净，hover 时右下投影浮现（box-shadow 过渡平滑渐入） -->
             <div
-              class="flex h-[72px] flex-col items-center justify-center gap-[4px] rounded-[var(--r-inner)]  bg-surface transition-[background-color,box-shadow] duration-[var(--t-fast)] group-hover:shadow-[2px_3px_6px_rgba(2,6,23,0.06)]">
-              <span class="text-[12px] tabular text-2">
-                {{ t('workspace.projects.workflowCount', { count: project.canvas.nodes.length }) }}
-              </span>
-              <span class="inline-flex items-center gap-[5px] text-[11px] text-3 group-hover:text-1">
-                <UiIcon name="sitemap"
-                  class="transition-colors duration-[var(--t-fast)] group-hover:text-[var(--surface-inverse)]" />
-                {{ t('workspace.projects.openCanvas') }}
-              </span>
+              class="flex h-[72px] flex-col items-center justify-center gap-[4px] overflow-hidden rounded-[var(--r-inner)] bg-surface transition-[background-color,box-shadow] duration-[var(--t-fast)] group-hover:shadow-[2px_3px_6px_rgba(2,6,23,0.06)]">
+              <template v-if="project.wfItems.length">
+                <div class="flex w-full flex-wrap items-center justify-center gap-[4px] px-[10px]">
+                  <span v-for="entry in project.wfItems.slice(0, 3)" :key="entry.id"
+                    class="max-w-[110px] truncate rounded-[var(--r-chip)] bg-subtle px-[8px] py-[1px] text-[11px] font-500 text-2"
+                    :title="entry.name">
+                    {{ entry.name }}
+                  </span>
+                  <span v-if="project.wfItems.length > 3" class="text-[11px] text-3">
+                    +{{ project.wfItems.length - 3 }}
+                  </span>
+                </div>
+                <span class="inline-flex items-center gap-[5px] text-[11px] text-3 group-hover:text-1">
+                  <UiIcon name="sitemap"
+                    class="transition-colors duration-[var(--t-fast)] group-hover:text-[var(--surface-inverse)]" />
+                  {{ t('workspace.projects.openCanvas') }}
+                </span>
+              </template>
+              <template v-else>
+                <span class="text-[12px] tabular text-2">
+                  {{ t('workspace.projects.workflowCount', { count: 0 }) }}
+                </span>
+                <span class="inline-flex items-center gap-[5px] text-[11px] text-3 group-hover:text-1">
+                  <UiIcon name="sitemap"
+                    class="transition-colors duration-[var(--t-fast)] group-hover:text-[var(--surface-inverse)]" />
+                  {{ t('workspace.projects.openCanvas') }}
+                </span>
+              </template>
             </div>
             <div class="flex items-center justify-between text-[11px] text-3">
               <span class="font-[var(--font-mono)]">
@@ -626,6 +784,10 @@ function setFilter(value: WorkflowType | 'all'): void {
           <h2 class="text-[18px] font-600 text-1">{{ t('workspace.workflows.title') }}</h2>
           <span class="font-[var(--font-mono)] text-[11px] text-3">{{ rows.length }}</span>
           <span class="flex-1" />
+          <!-- AI 生成入口：给不熟配置/代码的人一条「说需求 → 出链路」的路径 -->
+          <UiButton variant="secondary" size="sm" icon="sparkles" @click="router.push('/chat')">
+            {{ t('aiWorkflow.entry') }}
+          </UiButton>
           <UiSegmented v-model="sortMode" size="sm" :items="sortItems" />
         </header>
 
@@ -859,6 +1021,16 @@ function setFilter(value: WorkflowType | 'all'): void {
 </template>
 
 <style scoped>
+/* 实例卡运行中：状态徽标内的呼吸绿点（动画复用 .wf-run-glow 的透明度脉动） */
+.project-run-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 4px;
+  border-radius: 999px;
+  background: var(--state-success);
+}
+
 /* 运行实例内的类型徽标图标：绿色呼吸光晕（1.2s 一轮，透明度 + 光晕同步脉动） */
 .wf-run-glow {
   color: var(--state-success);

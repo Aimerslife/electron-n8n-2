@@ -12,6 +12,7 @@ import { runService } from './run.service'
 import { resolveBrowserExecutable } from '../playwright/resolve'
 import { SANDBOX_LIBS } from '../engine/sandbox'
 import { collectProcessMetrics } from '../monitors/resource'
+import { mcpService } from './mcp.service'
 
 const require = createRequire(import.meta.url)
 
@@ -102,7 +103,9 @@ export async function getAppInfo(): Promise<AppInfo> {
     chromiumInstalled: chromium.installed,
     browserSource: browser.source,
     browserLabel: browser.label,
-    browserPath: browser.resolvedPath
+    browserPath: browser.resolvedPath,
+    // MCP 服务器实时状态（设置页 MCP 区块的徽标与连接指引）
+    mcp: mcpService.status()
   }
 }
 

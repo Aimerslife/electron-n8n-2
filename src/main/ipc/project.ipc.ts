@@ -5,6 +5,7 @@
  */
 import { CH } from '@shared/channels'
 import {
+  zArmSchedulePayload,
   zIdPayload,
   zProjectCreate,
   zProjectSaveCanvas,
@@ -42,8 +43,17 @@ export function registerProjectIpc(): void {
   handle(
     CH.project.update,
     ({ id, ...patch }) => {
+      const prev = projectDao.get(id)
       const next = projectDao.update(id, patch)
       if (!next) throw new Error('项目不存在')
+      // 撤掉定时配置（改回手动触发 / 清空 cron 表达式）= 停用调度 → 熄灭开关：
+      // 之后重新配上 cron 也不会自动恢复定时，需再次正式运行点亮
+      const scheduleStopped =
+        (patch.triggerType !== undefined && patch.triggerType !== 'cron') ||
+        (patch.cronExpr !== undefined && !patch.cronExpr?.trim())
+      if (prev?.scheduleArmed === true && scheduleStopped) {
+        projectDao.setSchedule(id, { scheduleArmed: false })
+      }
       // 触发方式 / cron 表达式 / 状态任一变化都会影响「下次计划时间」；
       // 同步后回读一次 —— 否则响应里的 nextRunAt 是同步前的旧值，界面会显示「未排期」
       schedulerService.syncProject(id)
@@ -78,11 +88,27 @@ export function registerProjectIpc(): void {
     CH.project.publish,
     ({ id }) => {
       const published = projectService.publish(id)
-      // 发布是进入调度队列的唯一入口
+      // 发布只是同步调度计划；真正进入 cron 队列需要「已点亮」
+      // （正式运行一次，或经 armSchedule 显式启用）
       schedulerService.syncProject(id)
       return published
     },
     zIdPayload
+  )
+
+  // 启用/停用自动调度：排期图上的「停止自动运行」按钮走这里。
+  // 熄灭后 cron 不再自动触发该项目（不影响正在进行的运行）；
+  // 再次点亮 = 手动启用，或任何一次正式运行（run.service 会自动点亮）。
+  handle(
+    CH.project.armSchedule,
+    ({ id, armed }) => {
+      const project = projectDao.get(id)
+      if (!project) throw new Error('项目不存在')
+      projectDao.setSchedule(id, { scheduleArmed: armed })
+      schedulerService.syncProject(id)
+      return projectDao.get(id) ?? project
+    },
+    zArmSchedulePayload
   )
 
   handle(

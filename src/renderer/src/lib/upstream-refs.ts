@@ -1,13 +1,14 @@
 /**
- * 编排上下文里 `{{input.x}}` 引用的取值工具。
+ * 编排上下文里 `{{run.x}}`（也可用于 `{{input.x}}`）引用的取值工具。
  *
  * 语义与引擎 runner 的端口装配对齐：节点 input 端口的值来自上游输出——
  * 边指定了 sourceHandle 就取该字段，否则取上游完整输出；
- * 同时返回上游完整输出，供「input 被收窄后 `{{input.a.b}}` 仍能解析」的兜底
+ * 同时返回上游完整输出，供「`run` 被收窄后仍能解析深层路径」的兜底
  * （引擎侧对应 RunContext.inputFallbacks）。
  * 数据源是项目最近一次测试运行记录（context.nodeOutputs），与上游数据面板一致。
  */
 import { api } from '@/lib/api'
+import { unwrapJsonForDisplay } from '@/lib/preview'
 import type { Project } from '@shared/types'
 
 export type InputPortState =
@@ -26,7 +27,7 @@ export type InputPortState =
 /**
  * 独立编辑器（无 ?project=&node= 上下文）反查编排归属：
  * 找出画布里引用了该工作流的项目节点，优先返回带最近测试运行的项目，
- * 让从工作空间直接打开的编辑器也能预览 {{input.x}} 的实际数据。
+ * 让从工作空间直接打开的编辑器也能预览 {{run.x}} / {{input.x}} 的实际数据。
  * 返回 null 表示该工作流未被任何编排引用。
  */
 export async function findWorkflowContext(
@@ -172,6 +173,54 @@ export function pickPath(root: unknown, exprPath: string): unknown {
     }, root)
 }
 
+/** 前端模板解析的取值根：与引擎 template.ts 的 input / run / vars / env 对齐 */
+export interface TemplateRoots {
+  /** 上游最近数据：测试运行时引擎把它当作 runInput，`run.a` 与 `input.a` 同源 */
+  input?: unknown
+  /** 上游完整输出：input 被收窄时的兜底（引擎侧是 RunContext.inputFallbacks） */
+  fallback?: unknown
+  /** 环境变量（`{{vars.K}}`） */
+  vars?: Record<string, string>
+  /** 环境变量（`{{env.K}}`，与 vars 同一张表） */
+  env?: Record<string, string>
+}
+
+/**
+ * 前端版的 `{{...}}` 解析，只服务编辑器预览（如输出映射路径里的 {{input.index}}）。
+ *
+ * 引擎侧解析见 main/engine/template.ts；这里不去复刻 run 的累计视图，
+ * 只覆盖 input / run / vars / env 四个根，解析不到的原样保留并回传路径名，
+ * 让界面能区分「路径写错」（invalid）和「运行时才有值」（runtime）。
+ */
+export function resolveTemplatePreview(
+  text: string,
+  roots: TemplateRoots
+): { text: string; unresolved: string[] } {
+  const unresolved: string[] = []
+  const out = text.replace(/\{\{\s*([A-Za-z_][\w.]*)\s*\}\}/g, (raw, exprPath: string) => {
+    const value = resolveRef(exprPath, roots)
+    if (value === undefined) {
+      unresolved.push(exprPath)
+      return raw
+    }
+    // 与引擎 resolveTemplate 对齐：标量原样，对象/数组走 JSON 文本
+    return typeof value === 'string' ? value : JSON.stringify(value)
+  })
+  return { text: out, unresolved: [...new Set(unresolved)] }
+}
+
+function resolveRef(exprPath: string, roots: TemplateRoots): unknown {
+  const root = exprPath.split('.')[0]
+  // pickPath 会自己吃掉路径里的根标识（input./run./vars.），这里直接把根值传进去
+  if (root === 'vars') return pickPath(roots.vars ?? {}, exprPath)
+  if (root === 'env') return pickPath(roots.env ?? {}, exprPath)
+  if (root === 'input' || root === 'run') {
+    const direct = pickPath(roots.input, exprPath)
+    return direct !== undefined ? direct : pickPath(roots.fallback, exprPath)
+  }
+  return undefined
+}
+
 /** 引用值的小字号预览文本（对象截断为 JSON 摘要） */
 export function previewText(value: unknown, max = 64): string {
   if (value === null || value === undefined) return 'null'
@@ -184,9 +233,9 @@ export function previewText(value: unknown, max = 64): string {
   return text.length > max ? `${text.slice(0, max)}…` : text
 }
 
-/** 引用值的完整文本（复制用）：对象展开为带缩进的 JSON，标量原样 */
+/** 引用值的完整文本（复制用）：对象展开为带缩进的 JSON（字符串 JSON 先解包），标量原样 */
 export function fullText(value: unknown): string {
   if (value === null || value === undefined) return 'null'
-  if (typeof value === 'object') return JSON.stringify(value, null, 2)
+  if (typeof value === 'object') return JSON.stringify(unwrapJsonForDisplay(value), null, 2)
   return String(value)
 }

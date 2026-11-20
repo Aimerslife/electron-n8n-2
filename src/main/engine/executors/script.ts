@@ -1,5 +1,6 @@
 import type { NodeExecutor } from '../registry'
 import { runInSandbox } from '../sandbox'
+import { scriptRoots } from '../data-roots'
 import { readDataSourceById } from '../../services/datasource.service'
 
 /**
@@ -33,12 +34,15 @@ export const scriptExecutor: NodeExecutor = {
       ctx.logger(`数据源读取完成：${count} 条数据`)
     }
 
+    // 两种引用模式的 input / run 分配见 data-roots.ts
+    const roots = scriptRoots(ctx)
     const result = await runInSandbox({
       code,
-      input: ctx.inputs.input ?? null,
-      // 循环体上下文：当前迭代项（含 __index）。body 内非首节点的 input 是上游输出，
-      // 脚本经 $item 才能拿到迭代数据（如「按 orderNo 在行文本数组里找行号」）
-      item: ctx.runInput ?? null,
+      input: roots.input,
+      run: roots.run,
+      item: roots.item,
+      index: roots.index ?? undefined,
+      env: roots.env,
       source,
       timeoutMs,
       memoryMb,

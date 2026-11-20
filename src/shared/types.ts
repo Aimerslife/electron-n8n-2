@@ -12,7 +12,12 @@ export type WorkflowType = 'page' | 'http' | 'script'
 
 export type LoginMode = 'guest' | 'authed'
 
-export type ProjectStatus = 'draft' | 'tested' | 'published'
+/**
+ * 项目状态只有两种持久态：未发布（draft）/ 已发布（published）。
+ * 「运行中」不落库——由活跃运行实例推导（测试运行不算）。
+ * 历史数据里的 tested 在 DAO 读取时折叠为 draft。
+ */
+export type ProjectStatus = 'draft' | 'published'
 
 export type TriggerType = 'manual' | 'cron' | 'upstream'
 
@@ -99,6 +104,37 @@ export interface WorkflowGraph {
 }
 
 /* ------------------------------------------------------------------ */
+/* 工作流卡片（业务说明书）                                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 卡片上的一条抽象步骤：用户视角的业务语言（「打开审批列表」「逐单截图」），
+ * 不出现节点类型、选择器、脚本代码等技术细节 —— 技术实现只存在于工作流草稿里。
+ */
+export interface WorkflowCardStep {
+  id: string
+  title: string
+  detail?: string
+}
+
+/**
+ * 工作流卡片：挂在工作流上的抽象规格（1:1，随工作流一起创建/删除）。
+ * 卡片是用户与 AI 沟通的「业务说明书」——用户描述目标/步骤/参考文档，
+ * AI 据此生成实际工作流，并把真实实现反推成抽象步骤回填（修正卡片流程）。
+ */
+export interface WorkflowCardSpec {
+  version: 1
+  /** 业务目标一句话（卡片标题来源） */
+  goal: string
+  /** 抽象步骤（AI 生成后回填修正） */
+  steps: WorkflowCardStep[]
+  /** 参考文档（用户粘贴的文本，生成时喂给模型） */
+  docs: Array<{ name: string; content: string }>
+  /** 最近一次 AI 生成/修正时间（与 workflow.updatedAt 比对得出「待同步」） */
+  syncedAt?: string
+}
+
+/* ------------------------------------------------------------------ */
 /* 工作流                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -118,6 +154,8 @@ export interface Workflow {
   environment: WorkflowEnvironment
   /** 弹窗处理：自动关闭浮层 + 自定义关闭选择器（页面工作流编辑器里配置） */
   popupPolicy: PopupPolicy
+  /** 工作流卡片（业务说明书）：null = 没有 AI 卡片 */
+  card: WorkflowCardSpec | null
   archived: boolean
   createdAt: string
   updatedAt: string
@@ -143,6 +181,8 @@ export interface WorkflowSummary {
   folder: string | null
   archived: boolean
   nodeCount: number
+  /** 工作流卡片（完整 spec，列表渲染卡片栏用；体量小，随列表下发） */
+  card: WorkflowCardSpec | null
   createdAt: string
   updatedAt: string
   stat: WorkflowStat
@@ -391,6 +431,8 @@ export interface RunEvent {
   workflowId: string | null
   workflowName: string
   type: RunEventType
+  /** run:start 专用：测试运行标记（渲染层运行面板用它过滤「启动中」瞬态） */
+  isTest?: boolean
   nodeKey?: string
   nodeName?: string
   /** 节点级事件携带 NodeStatus，运行级事件携带 RunStatus */
@@ -453,6 +495,8 @@ export interface RunInstance {
   workflowName: string
   status: RunStatus
   trigger: TriggerType
+  /** 测试运行（编辑器里的沙盒执行）：运行面板不上墙，只有正式运行展示 */
+  isTest: boolean
   startedAt: string
   elapsedMs: number
   currentNodeKey: string | null
@@ -574,9 +618,40 @@ export interface DataSource {
 export interface AiSettings {
   /** 形如 `https://api.openai.com/v1`（不带 /chat/completions 后缀，主进程负责拼接） */
   baseUrl: string
+  /** 当前生效的模型（chat/completions 的 model 参数） */
   model: string
+  /** 可选模型清单：设置页 chips 一键切换（点选即保存生效）；不含当前 model 也无妨 */
+  models?: string[]
   /** safeStorage 加密的 base64 密文；渲染层只读它判断「已配置」，永远拿不到明文 */
   apiKeyEnc: string
+  /** 按模型绑定的专属密钥（模型名 → safeStorage 密文）：不同模型各有密钥，切换互不影响；未配置专属时回落 apiKeyEnc */
+  apiKeyEncByModel?: Record<string, string>
+}
+
+/**
+ * MCP 服务器设置：把工作流以 MCP 工具的形式暴露给外部 AI 客户端
+ * （Claude Desktop / Cursor 等）。仅监听 127.0.0.1，访问令牌做最简鉴权。
+ */
+export interface McpSettings {
+  enabled: boolean
+  /** 本机回环端口（服务只绑 127.0.0.1） */
+  port: number
+  /** Bearer 访问令牌；空串 = 下次启用时自动生成 */
+  token: string
+}
+
+/** MCP 服务器实时状态（设置页状态徽标 + 连接指引，经 app:info 下发） */
+export interface McpStatus {
+  enabled: boolean
+  running: boolean
+  /** 当前监听端口（未启用时回设置值） */
+  port: number
+  /** 就绪端点地址；未启用/未启动时为 null */
+  url: string | null
+  /** 启动失败原因（端口被占用等） */
+  error: string | null
+  /** stdio 桥脚本绝对路径（stdio-only 客户端的连接指引用） */
+  bridgePath: string
 }
 
 export interface AppSettings {
@@ -610,6 +685,8 @@ export interface AppSettings {
   maxDownloadSizeMb: number
   /** AI 服务配置（P2）：未配置时选择器修复只走规则式 */
   ai: AiSettings
+  /** MCP 服务器（把工作流暴露为外部 AI 客户端可调用的工具） */
+  mcp: McpSettings
 }
 
 /** 「检查更新」结果：主进程只做「取版本号 + 比较」，不负责下载安装 */
@@ -654,6 +731,8 @@ export interface AppInfo {
   browserSource: BrowserSource
   browserLabel: string
   browserPath: string | null
+  /** MCP 服务器实时状态（设置页 MCP 区块） */
+  mcp: McpStatus
 }
 
 /** 浏览器内核下载状态（设置页 Playwright 区块，经 browser:download:event 推送） */

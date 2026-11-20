@@ -147,6 +147,11 @@ export const useRunStore = defineStore('run', () => {
     notifyResourceWarnings(instances.value)
   }
 
+  /** 操作后刷新投影：失败不打断 UI（宁可留旧数据，也不能让按钮抛错卡住） */
+  async function refreshQuiet(): Promise<void> {
+    await refresh().catch(() => undefined)
+  }
+
   async function start(payload: StartRunPayload): Promise<string> {
     const { runId } = await api.run.start(payload)
     resetRunNodeStates(runId)
@@ -154,19 +159,28 @@ export const useRunStore = defineStore('run', () => {
     return runId
   }
 
-  async function stop(runId: string): Promise<void> {
-    await api.run.stop(runId)
-    await refresh()
+  /**
+   * 停止运行。返回 false 表示主进程里没有这条运行（残留的「运行中」卡片），
+   * 调用方据此提示「已结束」而不是假报「停止成功」。
+   */
+  async function stop(runId: string): Promise<boolean> {
+    const result = await api.run.stop(runId)
+    await refreshQuiet()
+    // 乐观兜底：主进程已经结束的实例立即从投影摘掉，避免幽灵卡片等下一拍广播
+    if (result && result.ok === false) instances.value = instances.value.filter((item) => item.runId !== runId)
+    return !result || result.ok !== false
   }
 
-  async function pause(runId: string): Promise<void> {
-    await api.run.pause(runId)
-    await refresh()
+  async function pause(runId: string): Promise<boolean> {
+    const result = await api.run.pause(runId)
+    await refreshQuiet()
+    return !result || result.ok !== false
   }
 
-  async function resume(runId: string): Promise<void> {
-    await api.run.resume(runId)
-    await refresh()
+  async function resume(runId: string): Promise<boolean> {
+    const result = await api.run.resume(runId)
+    await refreshQuiet()
+    return !result || result.ok !== false
   }
 
   /** 人工介入响应（manual.confirm）：主进程校验（requireNote 等）失败会抛错 */
@@ -194,6 +208,11 @@ export const useRunStore = defineStore('run', () => {
      *  - 停止 / 失败：不留卡片，项目回到「发布的实例」。
      */
     if (event.type === 'run:start') {
+      // 测试运行不上运行面板：状态灯「启动中」瞬态也不为它点亮
+      if (event.isTest) {
+        trackRunWorkflows(event.runId, event.projectId, event.workflowId)
+        return
+      }
       if (!pendingRuns.value.includes(event.runId)) {
         pendingRuns.value = [...pendingRuns.value, event.runId]
         // 兜底：万一 run:end 丢失（进程崩溃等），60s 后自动摘掉，避免状态灯永远停在「运行中」

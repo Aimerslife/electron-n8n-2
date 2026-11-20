@@ -24,6 +24,9 @@ import AccordionContent from 'primevue/accordioncontent'
 import RunMemoryChart from '@/components/log/RunMemoryChart.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import JsonTree from '@/components/common/JsonTree.vue'
+import JsonTableDialog from '@/components/common/JsonTableDialog.vue'
+import { hasTableData } from '@/lib/table-view'
+import { unwrapJsonForDisplay } from '@/lib/preview'
 import { useLogStore, type TimeRange } from '@/stores/log'
 import { useUiStore } from '@/stores/ui'
 import { api } from '@/lib/api'
@@ -237,9 +240,23 @@ const nodeOutputs = computed(() => {
   return Object.entries(outputs).map(([key, output]) => ({
     key,
     name: names.get(key) ?? key,
-    output
+    output,
+    /** 有数组才给「表格」入口，判定与表格弹窗共用同一套规则 */
+    tableable: hasTableData(output)
   }))
 })
+
+/* ---------------- 数组表格弹窗 ---------------- */
+
+const tableOpen = ref(false)
+const tableTitle = ref('')
+const tableData = ref<unknown>(null)
+
+function openTable(title: string, data: unknown): void {
+  tableTitle.value = title
+  tableData.value = data
+  tableOpen.value = true
+}
 
 /** 失败节点进入时的输入快照（引擎在 node:failed 事件里附带的） */
 const errorInputSnapshot = computed<unknown>(() => {
@@ -562,6 +579,13 @@ async function confirmClear(): Promise<void> {
                 <AccordionPanel v-for="item in nodeOutputs" :key="item.key" :value="item.key">
                   <AccordionHeader>
                     <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">{{ item.name }}</span>
+                    <UiIconButton
+                      v-if="item.tableable"
+                      icon="grid-2"
+                      size="xs"
+                      :title="t('common.jsonTable.tableView')"
+                      @click.stop="openTable(item.name, item.output)"
+                    />
                     <span class="flex-none font-[var(--font-mono)] text-[11px] text-3">{{ item.key }}</span>
                   </AccordionHeader>
                   <AccordionContent>
@@ -597,7 +621,7 @@ async function confirmClear(): Promise<void> {
                     </div>
                     <p v-if="event.message" class="mt-[4px] break-words text-[11px] text-2">{{ event.message }}</p>
                     <pre v-if="event.payload && event.event !== 'start'" class="mt-[6px] max-h-[200px] overflow-auto whitespace-pre-wrap rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[8px] font-[var(--font-mono)] text-[11px] leading-[1.55] text-2">{{
-                      JSON.stringify(event.payload, null, 2)
+                      JSON.stringify(unwrapJsonForDisplay(event.payload), null, 2)
                     }}</pre>
                   </div>
                 </li>
@@ -648,5 +672,12 @@ async function confirmClear(): Promise<void> {
         </UiButton>
       </template>
     </UiDialog>
+
+    <JsonTableDialog
+      :open="tableOpen"
+      :title="tableTitle"
+      :data="tableData"
+      @close="tableOpen = false"
+    />
   </div>
 </template>

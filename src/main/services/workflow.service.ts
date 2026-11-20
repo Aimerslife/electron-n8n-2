@@ -59,11 +59,14 @@ export const workflowService = {
       description: payload.description ?? null,
       tags: normalizeTags(payload.tags),
       folder: normalizeFolder(payload.folder),
-      draft: STARTER_GRAPH[payload.type](),
+      // AI 卡片场景草稿给空图：卡片语义是「还没生成实现」；
+      // 普通新建保持默认模板（打开就能看到示例节点）
+      draft: payload.card ? { nodes: [], edges: [] } : STARTER_GRAPH[payload.type](),
       targetUrl: payload.targetUrl ?? null,
       loginMode: payload.loginMode ?? 'guest',
       credentialId: payload.credentialId ?? null,
-      environment: createDefaultEnvironment()
+      environment: createDefaultEnvironment(),
+      card: payload.card ?? null
     })
   },
 
@@ -71,6 +74,7 @@ export const workflowService = {
     const before = workflowDao.get(payload.id)
     const next = workflowDao.update(payload.id, {
       name: payload.name,
+      type: payload.type,
       description: payload.description,
       tags: normalizeTags(payload.tags),
       draft: payload.draft,
@@ -79,6 +83,7 @@ export const workflowService = {
       credentialId: payload.credentialId,
       environment: payload.environment,
       popupPolicy: payload.popupPolicy,
+      card: payload.card,
       archived: payload.archived
     })
     if (!next) throw new Error('工作流不存在')

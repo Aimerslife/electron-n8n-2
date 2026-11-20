@@ -33,7 +33,13 @@ const props = defineProps<{
   selectedKey: string | null
 }>()
 
-const emit = defineEmits<{ select: [key: string]; remove: [key: string] }>()
+const emit = defineEmits<{
+  select: [key: string]
+  remove: [key: string]
+  undo: []
+  copy: []
+  paste: []
+}>()
 
 const store = useProjectStore()
 const nodeTypes = { prj: markRaw(ProjectNodeCard) }
@@ -95,13 +101,10 @@ function fallbackState(node: ProjectCanvasNode): ProjectNodeState {
     kind: node.kind,
     workflowId: node.workflowId,
     projectId: node.projectId,
-    versionId: null,
     workflow: null,
     name: '加载中…',
     type: null,
     ports: { inputs: [{ key: 'input', label: '输入', dataType: 'any' }], outputs: [] },
-    pinnedVersion: null,
-    draftBehind: false,
     control: null
   }
 }
@@ -158,8 +161,8 @@ const structureKey = computed(() =>
         const ports = (state?.ports.outputs ?? []).map((port) => port.key).join('+')
         // 端口与工作流名都要进指纹：改了输出映射或改了工作流名，画布上的节点卡必须跟着变
         return `${node.nodeKey}:${node.position.x},${node.position.y}:${node.workflowId}:${
-          state?.versionId ?? ''
-        }:${state?.name ?? ''}:${ports}`
+          state?.name ?? ''
+        }:${ports}`
       })
       .join('|'),
     store.canvas.edges
@@ -251,10 +254,29 @@ function trackCanvasPointer(event: PointerEvent): void {
   canvasActive.value = !!el && !isTypingTarget(el) && !!el.closest('.vue-flow')
 }
 
-/** Del / Backspace 删除当前选中的节点块（连带它的连线，由 store.removeNode 处理） */
+/** Del / Backspace 删除当前选中的节点块（连带它的连线，由 store.removeNode 处理）；
+ *  Ctrl+Z / Ctrl+C / Ctrl+V 转发给父页面处理（撤销栈与节点剪贴板在编排层） */
 function onWindowKeyDown(event: KeyboardEvent): void {
   if (!canvasActive.value) return
   if (isTypingTarget(event.target)) return
+  if (event.ctrlKey || event.metaKey) {
+    const key = event.key.toLowerCase()
+    if (key === 'z') {
+      event.preventDefault()
+      emit('undo')
+      return
+    }
+    if (key === 'c') {
+      event.preventDefault()
+      emit('copy')
+      return
+    }
+    if (key === 'v') {
+      event.preventDefault()
+      emit('paste')
+      return
+    }
+  }
   if (event.key !== 'Delete' && event.key !== 'Backspace') return
   const key = props.selectedKey
   if (!key || !store.canvas.nodes.some((node) => node.nodeKey === key)) return

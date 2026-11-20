@@ -8,7 +8,9 @@
  */
 import type { PickedElement } from '@shared/browser'
 import {
+  DOM_ROLE_COLOR,
   defaultExpandedKeys,
+  domElementRole,
   flattenVisible,
   parseDomTree,
   type TreeElement
@@ -71,6 +73,11 @@ function describe(node: TreeElement): string {
   return `<${node.tag}${id}${classes}>`
 }
 
+/** 元素识别色：与结构图（DomNodeCard）同一套口径，列表里也能按颜色分层 */
+function roleColor(node: TreeElement): string {
+  return DOM_ROLE_COLOR[domElementRole(node.tag)]
+}
+
 function shortText(node: TreeElement): string {
   const text = node.text.trim()
   if (!text) return ''
@@ -122,7 +129,7 @@ defineExpose({ selectedPath: () => selected.value?.cssPath ?? null })
         :key="node.key"
         class="flex h-[25px] items-center gap-[5px] overflow-hidden whitespace-nowrap pr-[8px] font-[var(--font-mono)] text-[11px] cursor-pointer"
         :class="node.key === selectedKey ? 'bg-[var(--surface-selected)] text-1' : 'text-2 hover:bg-subtle'"
-        :style="{ paddingLeft: `${6 + node.depth * 12}px` }"
+        :style="{ paddingLeft: `${6 + node.depth * 12}px`, boxShadow: `inset 2px 0 0 ${roleColor(node)}` }"
         @click="select(node)"
       >
         <UiIconButton
@@ -135,8 +142,9 @@ defineExpose({ selectedPath: () => selected.value?.cssPath ?? null })
           @click.stop="toggle(node)"
         />
 
-        <!-- 标签名 / id / class 都是「分类」而非「状态」：只用文字色阶区分，不做彩色编码 -->
-        <span class="flex-none" :class="node.key === selectedKey ? 'text-1' : 'text-body'">{{ node.tag }}</span>
+        <!-- 标签名按元素类型上色（布局 / 表格 / 表单 / 媒体…），行首同色细条与结构图保持一致；
+             id / class / 文本仍是中性色阶：它们是「属性」，不该和元素类型抢注意力 -->
+        <span class="flex-none font-600" :style="{ color: roleColor(node) }">{{ node.tag }}</span>
         <span v-if="node.id" class="mono flex-none" :class="node.key === selectedKey ? 'text-1' : 'text-2'">#{{ node.id }}</span>
         <span
           v-if="node.classes.length"

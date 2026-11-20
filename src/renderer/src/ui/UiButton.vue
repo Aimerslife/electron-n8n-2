@@ -46,7 +46,7 @@ withDefaults(
   <Button
     v-else
     class="ui-btn no-drag"
-    :class="size === 'x-sm' && 'btn-x-sm'"
+    :class="size === 'x-sm' && 'btn-xs'"
     :type="type"
     :disabled="disabled || loading"
     :fluid="block"
@@ -80,8 +80,10 @@ withDefaults(
   min-height: var(--h-btn-sm);
 }
 
-/* x-sm：比 small 再矮一档，用于工具栏内的次级动作 */
-.ui-btn.size-xs {
+/* x-sm：比 small 再矮一档，用于工具栏内的次级动作。
+   注意：类名绝不能用 size- 前缀加档位（如 size- 前缀 + xs）——UnoCSS 扫描整个文件文本，
+   会把它当内置 size-* 工具类生成 width+height:20rem，把按钮撑成 320px 方块 */
+.ui-btn.btn-xs {
   min-height: var(--h-btn-xs);
   padding-inline: 7px;
   font-size: 11px;

@@ -9,8 +9,21 @@
 import assert from 'node:assert/strict'
 import os from 'node:os'
 import { registry, type NodeOutput, type RunContext } from '../src/main/engine/registry'
-import { pruneGraphToAncestors } from '../src/main/engine/prune'
+import { pruneGraphToAncestors, resolveStopNodeKey } from '../src/main/engine/prune'
+import {
+  dropEntryRoot,
+  dropOutRoot,
+  migrateCustomNodeDef,
+  migrateProjectCanvas,
+  migrateWorkflowGraph,
+  swapCodeRoots,
+  swapTemplateRoots
+} from '../src/main/store/expr-migration'
 import { PauseGate, runGraph } from '../src/main/engine/runner'
+import { resolveTemplate } from '../src/main/engine/template'
+import { setVarsExecutor } from '../src/main/engine/executors/vars'
+import { branchExecutor } from '../src/main/engine/executors/flow'
+import { aiChatExecutor } from '../src/main/engine/executors/ai'
 import type { WorkflowEdge, WorkflowNode } from '../src/shared/types'
 
 /* ---------------- 测试基建 ---------------- */
@@ -352,6 +365,25 @@ await test('剪枝：目标节点不存在时报错并带上节点 key', async (
   )
 })
 
+await test('剪枝：目标是循环体内部节点时退到所属循环节点', async () => {
+  const loop = node('flow.loop', 'L')
+  loop.config = {
+    items: 'run',
+    body: { nodes: [{ id: 'body_1', type: 'test.echo', name: '行数获取' }], edges: [] }
+  }
+  const a = node('test.echo', 'A')
+  const graph = { nodes: [a, loop], edges: [edge(a, loop)] }
+
+  assert.equal(resolveStopNodeKey(graph, 'body_1'), loop.id, '体内节点解析到循环节点')
+  assert.equal(resolveStopNodeKey(graph, a.id), a.id, '顶层节点原样返回')
+
+  const pruned = pruneGraphToAncestors(graph, 'body_1')
+  assert.deepEqual(pruned.nodes.map((item) => item.id).sort(), [a.id, loop.id].sort())
+  assert.equal(pruned.edges.length, 1)
+  const keptBody = (pruned.nodes.find((item) => item.id === loop.id)?.config as { body?: { nodes?: unknown[] } })
+  assert.equal(keptBody?.body?.nodes?.length, 1, '循环体配置不能被裁掉')
+})
+
 await test('剪枝 × 调度：裁剪后的子图喂给 runner，下游不执行', async () => {
   const a = node('test.echo', 'A')
   const b = node('test.echo', 'B')
@@ -362,6 +394,97 @@ await test('剪枝 × 调度：裁剪后的子图喂给 runner，下游不执行
   assert.equal(result.status, 'success')
   assert.equal(result.nodeStatuses[c.id], undefined, 'C 已被裁出子图，状态表里不存在')
   assert.equal(attempts.get('test.echo'), 2, '只执行 A、B（执行到此为止）')
+})
+
+await test('执行到此：目标是循环体内部节点时，体内后续节点不执行', async () => {
+  const b1 = { id: 'b1', type: 'test.echo', name: '体内1', position: { x: 0, y: 0 }, config: {} } as WorkflowNode
+  const b2 = { id: 'b2', type: 'test.echo', name: '体内2', position: { x: 0, y: 0 }, config: {} } as WorkflowNode
+  const loop = node('flow.loop', '循环')
+  loop.config = {
+    items: 'run',
+    body: { nodes: [b1, b2], edges: [{ id: 'be1', source: 'b1', target: 'b2' }] }
+  }
+  const { opts, events } = baseOpts([loop], [])
+  const result = await runGraph({ ...opts, stopAtNodeKey: 'b1' })
+  assert.equal(result.status, 'success')
+  const started = events.filter((item) => item.type === 'node:start').map((item) => item.nodeKey)
+  assert.ok(started.includes('b1'), '体内目标节点执行')
+  assert.ok(!started.includes('b2'), '目标后面的体内节点不执行')
+})
+
+await test('执行到此：嵌套循环各自裁剪，内层目标后面的节点不执行', async () => {
+  const bb1 = { id: 'bb1', type: 'test.echo', name: '内1', position: { x: 0, y: 0 }, config: {} } as WorkflowNode
+  const bb2 = { id: 'bb2', type: 'test.echo', name: '内2', position: { x: 0, y: 0 }, config: {} } as WorkflowNode
+  const inner = {
+    id: 'inner',
+    type: 'flow.loop',
+    name: '内层循环',
+    position: { x: 0, y: 0 },
+    config: { items: 'run', body: { nodes: [bb1, bb2], edges: [{ id: 'be2', source: 'bb1', target: 'bb2' }] } }
+  } as WorkflowNode
+  const loop = node('flow.loop', '循环')
+  loop.config = { items: 'run', body: { nodes: [inner], edges: [] } }
+  const { opts, events } = baseOpts([loop], [])
+  const result = await runGraph({ ...opts, stopAtNodeKey: 'bb1' })
+  assert.equal(result.status, 'success')
+  const started = events.filter((item) => item.type === 'node:start').map((item) => item.nodeKey)
+  assert.ok(started.includes('bb1'), '内层目标节点执行')
+  assert.ok(!started.includes('bb2'), '内层目标后面的节点不执行')
+})
+
+/* ---------------- run 作用域变量（局部变量语义） ---------------- */
+
+await test('run 作用域：本图内已执行节点的输出累积，同名后写覆盖', async () => {
+  registerMock('test.varA', { output: () => ({ a: 1, x: 'old' }) })
+  registerMock('test.varB', { output: () => ({ b: 2, x: 'new' }) })
+  registerMock('test.seeRun', {
+    output: (ctx) => ({ got: resolveTemplate('{{run.a}}|{{run.b}}|{{run.x}}', ctx) })
+  })
+  const n1 = node('test.varA', 'A')
+  const n2 = node('test.varB', 'B')
+  const n3 = node('test.seeRun', 'C')
+  const { opts } = baseOpts([n1, n2, n3], [edge(n1, n2), edge(n2, n3)])
+  const result = await runGraph(opts)
+  assert.equal(result.status, 'success')
+  assert.equal(
+    (result.nodeOutputs[n3.id] as { got: string }).got,
+    '1|2|new',
+    'C 能读到 A、B 的累积输出，同名字段取最近写入'
+  )
+})
+
+await test('run 作用域：循环体是独立局部，外层 run 不可见且每轮重置', async () => {
+  registerMock('test.outerVar', { output: () => ({ outerOnly: 'OUT' }) })
+  registerMock('test.carry', { output: (ctx) => ({ carry: ctx.item }) })
+  registerMock('test.bodySee', {
+    output: (ctx) => ({
+      outer: resolveTemplate('{{run.outerOnly}}', ctx) ?? 'MISS',
+      carry: resolveTemplate('{{run.carry}}', ctx) ?? 'MISS',
+      fromPrevRound: resolveTemplate('{{run.prevRound}}', ctx) ?? 'MISS',
+      self: 'SELF'
+    })
+  })
+  const n1 = node('test.outerVar', '外层')
+  const loop = node('flow.loop', '循环')
+  const b1 = { id: 'b1', type: 'test.carry', name: '体内1', position: { x: 0, y: 0 }, config: {} } as WorkflowNode
+  const b2 = { id: 'b2', type: 'test.bodySee', name: '体内2', position: { x: 0, y: 0 }, config: {} } as WorkflowNode
+  loop.config = {
+    items: 'run',
+    body: { nodes: [b1, b2], edges: [{ id: 'be', source: 'b1', target: 'b2' }] }
+  }
+  const { opts } = baseOpts([n1, loop], [edge(n1, loop)])
+  const result = await runGraph(opts)
+  assert.equal(result.status, 'success')
+
+  const done = (result.nodeOutputs[loop.id] as { done?: { items?: Array<{ output?: Record<string, unknown> }> } }).done
+  const rounds = (done?.items ?? []).map((item) => item.output ?? {})
+  assert.equal(rounds.length, 3, '循环 3 轮（mock items=[1,2,3]）')
+  for (const [index, round] of rounds.entries()) {
+    // 模板取不到值时原样返回占位符（不是 undefined）
+    assert.equal(round.outer, '{{run.outerOnly}}', `第 ${index + 1} 轮：外层 run 不可见（作用域隔离）`)
+    assert.equal(round.carry, String(index + 1), `第 ${index + 1} 轮：体内 b1 的输出对 b2 可见（局部公共）`)
+    assert.equal(round.fromPrevRound, '{{run.prevRound}}', `第 ${index + 1} 轮：上一轮的变量不残留（每轮重置）`)
+  }
 })
 
 /* ---------------- 重试与超时 ---------------- */
@@ -480,6 +603,34 @@ await test('分支：命中「满足」出口，未命中分支整体剪掉，�
   assert.deepEqual(result.nodeOutputs[join.id], { out: { out: { value: true } } })
 })
 
+await test('分支数据直通：下游兜底 = 分支收到的完整上游，不被出口键包一层', async () => {
+  // 这里要真实分支执行器（带 __upstream 旁挂），跑完换回 mock
+  registry.register(branchExecutor)
+  try {
+    const seenFallbacks: unknown[] = []
+    registry.register({
+      type: 'test.capture-fb',
+      run: async (ctx: RunContext) => {
+        seenFallbacks.push(ctx.inputFallbacks?.input)
+        return { out: ctx.inputs.input }
+      }
+    })
+    const src = node('test.echo', 'SRC')
+    const branch = node('flow.branch', 'BR')
+    branch.config = { expression: 'true' }
+    const down = node('test.capture-fb', 'DOWN')
+    const { opts } = baseOpts([src, branch, down], [edge(src, branch), edge(branch, down, 'true')])
+    const result = await runGraph(opts)
+    assert.equal(result.status, 'success', result.error?.message)
+    // 分支输出保持干净：只有命中端口，__upstream 被引擎摘走
+    assert.deepEqual(result.nodeOutputs[branch.id], { true: result.nodeOutputs[src.id] })
+    // 下游的完整输出兜底 = 分支收到的上游（SRC 完整输出），不是 {true: …} 包层
+    assert.deepEqual(seenFallbacks[0], result.nodeOutputs[src.id])
+  } finally {
+    registerMock('flow.branch', { output: () => ({ value: true, __active: ['true'] }) })
+  }
+})
+
 await test('循环：对数组逐项执行循环体，完成出口输出汇总', async () => {
   const loop = node('flow.loop', 'LOOP')
   const body = node('test.echo', 'BODY')
@@ -499,6 +650,204 @@ await test('循环：对数组逐项执行循环体，完成出口输出汇总',
   assert.equal(loopOut.done?.failures, 0)
   assert.equal(result.nodeStatuses[body.id], 'success', '循环体节点对外呈现最后一次迭代状态')
   assert.equal(result.nodeStatuses[after.id], 'success')
+})
+
+/* ---------------- 循环体引用语义（v2：input 全局 / run 最近 / $item 单条） ---------------- */
+
+await test('循环体：input 保持工作流入参，run 是迭代项，$item 单独可见', async () => {
+  const up = node('test.echo', 'UP')
+  const loop = node('flow.loop', 'LOOP')
+  const bodyFirst = node('probe.body', 'BODY1')
+  const bodySecond = node('probe.body2', 'BODY2')
+  const after = node('test.echo', 'AFTER')
+
+  // 循环执行器换成对象迭代项：验证 __index 注入与 run/$item 同源
+  registry.register({
+    type: 'flow.loop',
+    run: async () => ({ items: [{ no: 'A' }, { no: 'B' }] })
+  })
+  // 探针执行器：把两种引用根与迭代项一起输出，断言体内语义
+  registry.register({
+    type: 'probe.body',
+    run: async (ctx) => ({
+      input: ctx.runInput ?? null,
+      run: ctx.inputs.input ?? null,
+      item: ctx.item ?? null,
+      tpl: resolveTemplate('{{input.wf}}|{{run.no}}', ctx)
+    })
+  })
+  registry.register({
+    type: 'probe.body2',
+    run: async (ctx) => ({
+      input: ctx.runInput ?? null,
+      run: ctx.inputs.input ?? null,
+      item: ctx.item ?? null
+    })
+  })
+
+  const { opts } = baseOpts(
+    [up, loop, bodyFirst, bodySecond, after],
+    [
+      edge(up, loop),
+      edge(loop, bodyFirst, 'each'),
+      edge(bodyFirst, bodySecond),
+      // 循环体末端接回循环节点本身（引擎要求），再由「完成」出口接续外部
+      edge(bodySecond, loop),
+      edge(loop, after, 'done')
+    ]
+  )
+  const result = await runGraph({ ...opts, initialInput: { wf: 'W' } })
+  assert.equal(result.status, 'success', result.error?.message)
+
+  // 循环体节点的输出按「循环节点//内部节点」复合键存放，取最后一轮（第 2 项）的快照
+  const first = result.nodeOutputs[`${loop.id}//${bodyFirst.id}`] as Record<string, unknown>
+  assert.deepEqual(first.input, { wf: 'W' }, 'input 应始终是工作流入参，不被迭代项顶掉')
+  assert.deepEqual(first.run, { no: 'B', __index: 1 }, 'run 应是被注入下标的迭代项')
+  assert.deepEqual(first.item, { no: 'B', __index: 1 }, '$item 与 run 同源')
+  assert.equal(first.tpl, 'W|B', '模板里 input/run 各取各的（entry 根已移除）')
+
+  const second = result.nodeOutputs[`${loop.id}//${bodySecond.id}`] as Record<string, unknown>
+  assert.deepEqual(second.input, { wf: 'W' })
+  assert.deepEqual(second.item, { no: 'B', __index: 1 }, '非首节点仍能拿到 $item')
+  assert.equal((second.run as Record<string, unknown>).tpl, 'W|B', '非首节点的 run 是上游体内节点输出')
+})
+
+await test('引用语义统一：input 恒为工作流入参，run 恒为最近一跳数据', async () => {
+  const up = node('probe.up', 'UP')
+  const probe = node('probe.refs', 'P')
+  registry.register({
+    type: 'probe.up',
+    run: async () => ({ value: { v: 'UP' } })
+  })
+  registry.register({
+    type: 'probe.refs',
+    run: async (ctx) => ({
+      // input=工作流入参 / run=上游（最近一跳）
+      tpl: resolveTemplate('{{input.v}}|{{run.v}}', ctx)
+    })
+  })
+
+  const graph = { nodes: [up, probe], edges: [edge(up, probe, 'value')] }
+  const { opts } = baseOpts(graph.nodes, graph.edges)
+
+  const result = await runGraph({ ...opts, initialInput: { v: 'WF' } })
+  const out = result.nodeOutputs[probe.id] as Record<string, unknown>
+  assert.equal(out.tpl, 'WF|UP', 'input 取工作流入参，run 取上游')
+})
+
+/* ---------------- 引用根互换迁移 ---------------- */
+
+await test('迁移：模板占位符与沙盒脚本的 input ↔ run 互换', async () => {
+  // 模板：只换根名，其他根与字面量原样
+  assert.equal(swapTemplateRoots('{{input.orderNo}}/{{vars.a}}/{{env.k}}'), '{{run.orderNo}}/{{vars.a}}/{{env.k}}')
+  assert.equal(swapTemplateRoots('{{ run.orderNo }}'), '{{ input.orderNo }}', '保留原有空格')
+  assert.equal(swapTemplateRoots('字面量 {{inputX}} 不动'), '字面量 {{inputX}} 不动')
+
+  // 代码：裸标识符互换，属性访问与更长标识符不动
+  assert.equal(swapCodeRoots('return input.map((t) => t === input.x)'), 'return run.map((t) => t === run.x)')
+  assert.equal(swapCodeRoots('const a = inputs.x; const b = $item; const c = obj.input'), 'const a = inputs.x; const b = $item; const c = obj.input')
+
+  // 图：script.js 走代码、其它字段走模板、循环体子图递归
+  const graph = {
+    nodes: [
+      { id: 'n1', type: 'script.js', config: { code: 'return input.x', note: '{{input.x}}' } },
+      {
+        id: 'n2',
+        type: 'flow.loop',
+        config: { items: 'input.rows', body: { nodes: [{ id: 'b1', type: 'browser.click', config: { nth: '{{input.n}}' } }] } }
+      }
+    ],
+    edges: []
+  }
+  const migrated = migrateWorkflowGraph(JSON.parse(JSON.stringify(graph))) as typeof graph
+  assert.equal(migrated.nodes[0].config.code, 'return run.x')
+  assert.equal(migrated.nodes[0].config.note, '{{run.x}}')
+  assert.equal(migrated.nodes[1].config.items, 'run.rows')
+  assert.equal(migrated.nodes[1].config.body.nodes[0].config.nth, '{{run.n}}')
+
+  // 项目控制节点 + 循环体子画布
+  const canvas = {
+    nodes: [
+      { nodeKey: 'p1', kind: 'control', control: { type: 'for', items: 'input.rows', body: { nodes: [{ nodeKey: 'p2', kind: 'control', control: { type: 'if', expression: 'input.ok' } }] } } },
+      { nodeKey: 'p3', kind: 'control', control: { type: 'if', expression: 'input.status === 200' } }
+    ]
+  }
+  migrateProjectCanvas(canvas)
+  assert.equal(canvas.nodes[0].control.items, 'run.rows')
+  assert.equal(canvas.nodes[0].control.body.nodes[0].control.expression, 'run.ok')
+  assert.equal(canvas.nodes[1].control.expression, 'run.status === 200')
+
+  // 自定义节点：script 走代码，其余字段走模板
+  const def = { id: 'c1', name: 'x', script: 'return input', description: '引用 {{input.a}} 的节点' }
+  migrateCustomNodeDef(def)
+  assert.equal(def.script, 'return run')
+  assert.equal(def.description, '引用 {{run.a}} 的节点')
+})
+
+await test('迁移：entry 根改写为 input（v19）、out 根改写为 run（v20）', () => {
+  // 循环体模板 {{entry.*}} → {{input.*}}（体内 input = 循环节点收到的完整数据）
+  const withEdge = {
+    nodes: [
+      { id: 'src', type: 'browser.extract', config: { label: '{{entry.src}}' } },
+      {
+        id: 'loop',
+        type: 'flow.loop',
+        config: {
+          items: 'run.list',
+          body: {
+            nodes: [
+              { id: 'b1', type: 'browser.click', config: { text: '{{entry.title}}', keep: '{{run.keep}}' } },
+              { id: 'inner', type: 'flow.loop', config: { items: 'run.sub', body: { nodes: [{ id: 'bb', type: 'browser.click', config: { text: '{{entry.deep}}' } }] } } }
+            ],
+            edges: [{ id: 'e', source: 'b1', target: 'inner', sourceHandle: 'each', targetHandle: 'input' }]
+          }
+        }
+      }
+    ],
+    edges: [{ id: 'e0', source: 'src', target: 'loop', sourceHandle: 'result', targetHandle: 'input' }]
+  }
+  const m1 = dropEntryRoot(JSON.parse(JSON.stringify(withEdge))) as typeof withEdge
+  assert.equal(m1.nodes[0].config.label, '{{entry.src}}', '体外 entry 不在改写范围（本就取不到）')
+  assert.equal(m1.nodes[1].config.body.nodes[0].config.text, '{{input.title}}')
+  assert.equal(m1.nodes[1].config.body.nodes[0].config.keep, '{{run.keep}}', '非 entry 根原样')
+  // 嵌套循环：bb 的 entry 一并改写
+  assert.equal(m1.nodes[1].config.body.nodes[1].config.body.nodes[0].config.text, '{{input.deep}}')
+
+  // 无入边：循环直接吃运行入参 → {{input.*}}
+  const noEdge = {
+    nodes: [{ id: 'loop2', type: 'flow.loop', config: { items: 'run.list', body: { nodes: [{ id: 'c1', type: 'browser.click', config: { text: '{{entry}}和{{entry.a.b}}' } }] } } }],
+    edges: []
+  }
+  const m2 = dropEntryRoot(JSON.parse(JSON.stringify(noEdge))) as typeof noEdge
+  assert.equal(m2.nodes[0].config.body.nodes[0].config.text, '{{input}}和{{input.a.b}}')
+
+  // v20：循环体内 {{out.<节点key>.<rest>}} → {{run.<rest>}}；体外与非 out 根原样
+  const withOut = {
+    nodes: [
+      { id: 'src', type: 'browser.extract', config: { label: '{{out.src.title}}' } },
+      {
+        id: 'loop',
+        type: 'flow.loop',
+        config: {
+          items: 'run.list',
+          body: {
+            nodes: [
+              { id: 'b1', type: 'browser.click', config: { file: '{{out.gen.result.img}}', name: '{{out.gen.result.orderNo}}.png', keep: '{{run.keep}}' } },
+              { id: 'inner', type: 'flow.loop', config: { items: 'run.sub', body: { nodes: [{ id: 'bb', type: 'browser.click', config: { text: '{{out.b1.deep}}' } }] } } }
+            ],
+            edges: []
+          }
+        }
+      }
+    ],
+    edges: []
+  }
+  const m3 = dropOutRoot(JSON.parse(JSON.stringify(withOut))) as typeof withOut
+  assert.equal(m3.nodes[0].config.label, '{{out.src.title}}', '体外 out 不在改写范围')
+  assert.equal(m3.nodes[1].config.body.nodes[0].config.file, '{{run.result.img}}', '端口键保留在 run 作用域')
+  assert.equal(m3.nodes[1].config.body.nodes[0].config.name, '{{run.result.orderNo}}.png', '字面量后缀原样')
+  assert.equal(m3.nodes[1].config.body.nodes[0].config.keep, '{{run.keep}}', '非 out 根原样')
+  assert.equal(m3.nodes[1].config.body.nodes[1].config.body.nodes[0].config.text, '{{run.deep}}', '嵌套循环体内一并改写')
 })
 
 /* ---------------- 未注册类型与中止 ---------------- */
@@ -525,6 +874,208 @@ await test('外部停止：运行记 stopped，执行中与未执行节点都落
   assert.equal(result.nodeStatuses[a.id], 'skipped', '执行中被中止的节点不报假失败')
   assert.equal(result.nodeStatuses[b.id], 'skipped')
   assert.equal(result.error, null)
+})
+
+/* ---------------- 数据节点：flow.vars ---------------- */
+
+await test('设置变量：页面提取值穿过多个动作节点后仍可取到，运行输入兜底同时生效', async () => {
+  // 真实执行器 + 两个夹具：提取（模拟 browser.extract 的 {value}）与读取（套模板）
+  registry.register(setVarsExecutor)
+  registry.register({
+    type: 'mock.extract',
+    run: async () => ({ value: ['待审批', '已完成'] })
+  })
+  registry.register({
+    type: 'mock.readVars',
+    run: async (ctx: RunContext) => ({
+      statusType: Array.isArray(ctx.vars.status) ? 'array' : typeof ctx.vars.status,
+      // input = 工作流入参（全局，动作节点遮不住）；故意与 run 混用验证两套语义
+      text: resolveTemplate('{{vars.status}}|{{vars.orderNo}}|{{input.remark}}', ctx),
+      // 对照：动作节点的输入里已经没有提取值了，`{{run.value}}` 只能原样保留
+      raw: resolveTemplate('{{run.value}}', ctx)
+    })
+  })
+
+  const extract = node('mock.extract', '提取')
+  const setVars = node('flow.vars', '设置变量')
+  setVars.config = { payload: 'status={{run.value}}\norderNo={{input.orderNo}}' }
+  const action1 = node('test.echo', '点击1')
+  const action2 = node('test.echo', '点击2')
+  const read = node('mock.readVars', '读取')
+
+  const { opts } = baseOpts(
+    [extract, setVars, action1, action2, read],
+    [
+      // 真实画布连线：sourceHandle = 首端口 value，inputs.input 被收窄成数组本身
+      edge(extract, setVars, 'value'),
+      edge(setVars, action1, 'values'),
+      edge(action1, action2),
+      edge(action2, read)
+    ]
+  )
+  const result = await runGraph({ ...opts, initialInput: { orderNo: 'A001', remark: '加急' } })
+  assert.equal(result.status, 'success', result.error?.message)
+
+  const out = result.nodeOutputs[read.id] as Record<string, unknown>
+  // 整值占位符保留原始类型：数组没有被 JSON.stringify 成字符串
+  assert.equal(out.statusType, 'array')
+  assert.equal(out.text, '["待审批","已完成"]|A001|加急')
+  // run 是作用域变量（局部变量语义）：提取节点的 value 一直在累积环境里，
+  // 穿过动作节点后仍可取到（旧语义「只能取最近一跳」已按新规格升级）。
+  // resolveTemplate 对取到的值统一字符串化（数组 → JSON 字符串），原值语义见 flow.vars。
+  assert.equal(out.raw, '["待审批","已完成"]', 'run 是作用域变量：上游提取值穿过动作节点仍可取到')
+})
+
+await test('设置变量：wait 类标量输出（布尔）后仍能取作用域字段（{{run.orderNo}} 兜底）', async () => {
+  // 复刻真实故障（上传节点连在 wait 后面取 {{run.orderNo}} / {{run.img}}）：
+  // runView 对标量上游退化为该值本身、丢掉作用域累积 —— 模板按字段取值
+  // 必须回退 runScope 再查一次；裸 {{run}} 仍保持标量原样（runView 语义不动）。
+  registry.register({
+    type: 'mock.gen',
+    run: async () => ({ orderNo: 'A1', img: 'data:image/png;base64,x' })
+  })
+  registry.register({
+    type: 'mock.scalar',
+    run: async () => true
+  })
+  registry.register({
+    type: 'mock.readScope',
+    run: async (ctx: RunContext) => ({
+      orderNo: resolveTemplate('{{run.orderNo}}', ctx),
+      bare: resolveTemplate('{{run}}', ctx)
+    })
+  })
+
+  const gen = node('mock.gen', '图片生成')
+  const wait = node('mock.scalar', '等待')
+  const read = node('mock.readScope', '读取')
+
+  const { opts } = baseOpts([gen, wait, read], [edge(gen, wait), edge(wait, read)])
+  const result = await runGraph(opts)
+  assert.equal(result.status, 'success', result.error?.message)
+
+  const out = result.nodeOutputs[read.id] as Record<string, unknown>
+  assert.equal(out.orderNo, 'A1', '标量上游丢弃作用域后，字段取值回退 runScope 命中')
+  assert.equal(out.bare, 'true', '裸 {{run}} 保持标量原样，不因兜底改变')
+})
+
+await test('设置变量：条件分支的表达式能读到 vars（沙盒按快照注入）', async () => {
+  // 这里要的是真实分支执行器（其它用例用的是 mock），跑完再换回 mock
+  registry.register(branchExecutor)
+  try {
+    const setVars = node('flow.vars', '设置变量')
+    setVars.config = { payload: 'status=待审批\namount=128' }
+    const check = node('flow.branch', '判断状态')
+    check.config = { expression: "vars.status === '待审批' && Number(vars.amount) > 100" }
+    const yes = node('test.echo', '满足')
+    const no = node('test.echo', '不满足')
+
+    const { opts } = baseOpts(
+      [setVars, check, yes, no],
+      [
+        edge(setVars, check),
+        edge(check, yes, 'true'),
+        edge(check, no, 'false')
+      ]
+    )
+    const result = await runGraph(opts)
+    assert.equal(result.status, 'success', result.error?.message)
+    assert.ok(result.nodeOutputs[yes.id], '应走「满足」出口')
+    assert.equal(result.nodeOutputs[no.id], undefined, '不应走「不满足」出口')
+  } finally {
+    registerMock('flow.branch', { output: () => ({ value: true, __active: ['true'] }) })
+  }
+})
+
+await test('设置变量：循环体与外层共用变量表（sharedVars）', async () => {
+  const a = node('flow.vars', '外层设置')
+  a.config = { payload: 'rounds=0\nlastIndex=-1' }
+  const b = node('test.echo', '循环外')
+  const { opts } = baseOpts([a, b], [edge(a, b)])
+  // 直接把外层 vars 传进去，模拟循环体继承（runner 对循环体走 sharedVars 同一份对象）
+  const shared: Record<string, unknown> = {}
+  const result = await runGraph({ ...opts, sharedVars: shared })
+  assert.equal(result.status, 'success')
+  // 行写法的值天然是字符串（要数值请用 JSON 写法），这里只关心写进了共享表
+  assert.equal(shared.rounds, '0', '变量写进了共享表而不是节点局部作用域')
+  assert.equal(shared.lastIndex, '-1')
+})
+
+/* ---------------- 数据节点：ai.chat ---------------- */
+
+await test('AI 调用：提示词模板解析、模型/温度透传、输出端口与下游 run.content', async () => {
+  registry.register(aiChatExecutor)
+  const calls: Array<{ messages: unknown; opts: Record<string, unknown> }> = []
+  globalThis.__flowpilotAiChatMock = async (messages: unknown, opts: Record<string, unknown>) => {
+    calls.push({ messages, opts })
+    return { content: '今天共有 3 笔待审批订单', model: 'mock-ai', usage: { promptTokens: 12, completionTokens: 8 } }
+  }
+  try {
+    registry.register({
+      type: 'mock.aiSource',
+      run: async () => ({ body: '订单数据：A、B、C' })
+    })
+    registry.register({
+      type: 'mock.aiRead',
+      run: async (ctx: RunContext) => ({ text: resolveTemplate('回答：{{run.content}}（模型 {{run.model}}）', ctx) })
+    })
+
+    const gen = node('mock.aiSource', '数据')
+    const ai = node('ai.chat', 'AI 总结')
+    ai.config = {
+      system: '你是数据整理助手。',
+      prompt: '总结以下内容：{{run.body}}',
+      model: 'mock-ai',
+      temperature: 0.1,
+      timeoutMs: 9000
+    }
+    const read = node('mock.aiRead', '读取')
+    const { opts } = baseOpts([gen, ai, read], [edge(gen, ai), edge(ai, read, 'content')])
+    const result = await runGraph(opts)
+    assert.equal(result.status, 'success', result.error?.message)
+
+    assert.equal(calls.length, 1, '只发一次请求')
+    const messages = calls[0].messages as Array<{ role: string; content: string }>
+    assert.deepEqual(
+      messages.map((m) => m.role),
+      ['system', 'user'],
+      'system 消息在 user 之前'
+    )
+    assert.equal(messages[0].content, '你是数据整理助手。')
+    assert.equal(messages[1].content, '总结以下内容：订单数据：A、B、C', '提示词模板已解析上游数据')
+    assert.equal(calls[0].opts.model, 'mock-ai', '模型覆盖传给 chatCompletion')
+    assert.equal(calls[0].opts.temperature, 0.1)
+    assert.equal(calls[0].opts.timeoutMs, 9000)
+
+    const aiOut = result.nodeOutputs[ai.id] as Record<string, unknown>
+    assert.equal(aiOut.content, '今天共有 3 笔待审批订单', 'content 端口承载回答')
+    assert.equal(aiOut.model, 'mock-ai')
+    assert.deepEqual(aiOut.usage, { promptTokens: 12, completionTokens: 8 })
+    const readOut = result.nodeOutputs[read.id] as Record<string, unknown>
+    assert.equal(readOut.text, '回答：今天共有 3 笔待审批订单（模型 mock-ai）', '下游经 run.content / run.model 取到')
+  } finally {
+    delete globalThis.__flowpilotAiChatMock
+  }
+})
+
+await test('AI 调用：缺提示词被 validate 拦截；未解析引用在运行期报错', async () => {
+  registry.register(aiChatExecutor)
+
+  const missing = node('ai.chat', '没写提示词')
+  missing.config = {}
+  assert.deepEqual(
+    aiChatExecutor.validate?.(missing),
+    ['缺少提示词（prompt）—— 在节点配置里填写要交给 AI 的问题或任务'],
+    'validate 拦截空提示词'
+  )
+
+  const ai = node('ai.chat', '引用不存在')
+  ai.config = { prompt: '分类：{{run.nothere}}' }
+  const { opts } = baseOpts([ai], [])
+  const result = await runGraph(opts)
+  assert.equal(result.status, 'failed')
+  assert.match(result.error?.message ?? '', /未解析的引用/, '运行期模板残留引用要报清楚')
+  assert.match(result.error?.message ?? '', /run\.nothere/)
 })
 
 /* ---------------- 汇总 ---------------- */

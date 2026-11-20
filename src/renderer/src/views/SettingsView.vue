@@ -30,7 +30,17 @@ const ui = useUiStore()
 const log = useLogStore()
 const { t } = useI18n()
 
-type Category = 'appearance' | 'storage' | 'resource' | 'playwright' | 'sandbox' | 'ai' | 'logs' | 'about'
+type Category =
+  | 'appearance'
+  | 'storage'
+  | 'resource'
+  | 'playwright'
+  | 'sandbox'
+  | 'ai'
+  | 'env'
+  | 'mcp'
+  | 'logs'
+  | 'about'
 
 const CATEGORIES: Array<{ key: Category; icon: IconName }> = [
   { key: 'appearance', icon: 'palette' },
@@ -39,6 +49,8 @@ const CATEGORIES: Array<{ key: Category; icon: IconName }> = [
   { key: 'playwright', icon: 'lock' },
   { key: 'sandbox', icon: 'code' },
   { key: 'ai', icon: 'sparkles' },
+  { key: 'env', icon: 'shield' },
+  { key: 'mcp', icon: 'server' },
   { key: 'logs', icon: 'align-left' },
   { key: 'about', icon: 'info' }
 ]
@@ -83,25 +95,37 @@ const aiBaseUrl = ref('')
 const aiModel = ref('')
 const aiApiKeyInput = ref('')
 const aiSaving = ref(false)
-/** 密钥是否已配置（只看密文存在与否；渲染层永远拿不到明文） */
-const aiHasKey = computed(() => Boolean(settings.settings?.ai?.apiKeyEnc))
+/** 可选模型清单：设置页 chips 一键切换（点选即保存生效） */
+const aiModels = ref<string[]>([])
+/** 清单为空时的引导预设（点选即入清单并设为当前） */
+const MODEL_PRESETS = ['gpt-4o-mini', 'gpt-4o', 'claude-sonnet-4-5', 'deepseek-chat', 'qwen-max', 'glm-4.6']
+/** 密钥状态（渲染层只见密文有无）：当前模型是否绑定了专属密钥 / 是否存在全局兜底密钥 */
+const aiModelHasKey = computed(() =>
+  Boolean(settings.settings?.ai?.apiKeyEncByModel?.[aiModel.value.trim()])
+)
+const aiHasGlobalKey = computed(() => Boolean(settings.settings?.ai?.apiKeyEnc))
 
-/** 进入 AI 段时从当前设置同步 baseUrl / model；密钥不回填，只显示「已配置」徽标 */
+/** 进入 AI 段时从当前设置同步 baseUrl / model / 清单；密钥不回填，只显示「已配置」徽标 */
 watch(active, (key) => {
   if (key !== 'ai') return
   aiBaseUrl.value = settings.settings?.ai?.baseUrl ?? ''
   aiModel.value = settings.settings?.ai?.model ?? ''
+  aiModels.value = [...(settings.settings?.ai?.models ?? [])]
   aiApiKeyInput.value = ''
 })
 
 /**
- * 保存 AI 配置：baseUrl / model 每次全量提交；密钥按最小暴露原则提交——
+ * 保存 AI 配置：baseUrl / model / 清单每次全量提交；密钥按最小暴露原则提交——
  * 输入了新值才带 apiKey 字段（更新），留空 = 现有密钥保持不动，清除走专门按钮。
  */
 async function saveAi(clearKey = false): Promise<void> {
   aiSaving.value = true
   try {
-    const ai: Record<string, string> = { baseUrl: aiBaseUrl.value.trim(), model: aiModel.value.trim() }
+    const ai: Record<string, unknown> = {
+      baseUrl: aiBaseUrl.value.trim(),
+      model: aiModel.value.trim(),
+      models: aiModels.value
+    }
     if (clearKey) ai.apiKey = ''
     else if (aiApiKeyInput.value.trim()) ai.apiKey = aiApiKeyInput.value.trim()
     await settings.update({ ai } as never)
@@ -111,6 +135,263 @@ async function saveAi(clearKey = false): Promise<void> {
     ui.toast(t('settings.toast.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
   } finally {
     aiSaving.value = false
+  }
+}
+
+/** 点选清单 chip：设为当前模型并立即保存生效（无需再手动点保存） */
+async function pickModel(name: string): Promise<void> {
+  if (aiSaving.value || name === aiModel.value.trim()) return
+  // 输入框里有未保存的密钥草稿：先按当前模型落库，防止被误绑到切换后的模型（保存失败则中断切换）
+  if (aiApiKeyInput.value.trim()) {
+    await saveAi()
+    if (aiApiKeyInput.value.trim()) return
+  }
+  aiApiKeyInput.value = ''
+  aiModel.value = name
+  if (!aiModels.value.includes(name)) aiModels.value = [...aiModels.value, name]
+  await saveAi()
+}
+
+/** 把输入框里的模型名收进清单（去重），顺带保存清单 */
+async function addCurrentModel(): Promise<void> {
+  const name = aiModel.value.trim()
+  if (!name || aiModels.value.includes(name)) return
+  aiModels.value = [...aiModels.value, name]
+  await saveAi()
+}
+
+/** 从清单移除候选模型（当前生效的 model 不受影响，只是不再是快捷候选） */
+async function removeModel(name: string): Promise<void> {
+  if (!aiModels.value.includes(name)) return
+  aiApiKeyInput.value = ''
+  aiModels.value = aiModels.value.filter((m) => m !== name)
+  await saveAi()
+}
+
+/** 「测试连接」：用输入框当前值（含未保存的修改）发最小请求验证连通性，失败原因直接展示 */
+const aiTesting = ref(false)
+const aiTestResult = ref<{ ok: boolean; text: string } | null>(null)
+
+async function testAi(): Promise<void> {
+  if (aiTesting.value) return
+  aiTesting.value = true
+  aiTestResult.value = null
+  try {
+    const r = await api.ai.testConnection({
+      baseUrl: aiBaseUrl.value.trim() || undefined,
+      model: aiModel.value.trim() || undefined,
+      apiKey: aiApiKeyInput.value.trim() || undefined
+    })
+    aiTestResult.value = r.ok
+      ? { ok: true, text: t('settings.ai.testOk', { model: r.model ?? '', ms: r.latencyMs ?? 0 }) }
+      : { ok: false, text: r.error || t('settings.ai.testFail') }
+  } catch (error) {
+    aiTestResult.value = { ok: false, text: error instanceof Error ? error.message : String(error) }
+  } finally {
+    aiTesting.value = false
+  }
+}
+
+/* ---------------- 全局变量：safeStorage 加密落盘，节点配置里以 {{env.变量名}} 引用 ---------------- */
+
+const envKeys = ref<string[]>([])
+const envKeyInput = ref('')
+const envValueInput = ref('')
+const envBusy = ref(false)
+
+/** 生成引用示例文本（模板插值里不能写字面 }}，由 script 生成） */
+function envRef(key: string): string {
+  return `{{env.${key}}}`
+}
+
+async function refreshEnvKeys(): Promise<void> {
+  try {
+    envKeys.value = (await api.env.list()).keys
+  } catch (error) {
+    ui.toast(t('settings.toast.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  }
+}
+
+void refreshEnvKeys()
+
+watch(active, (key) => {
+  if (key === 'env') void refreshEnvKeys()
+})
+
+/** 添加/更新变量：明文只在这一次 IPC 里出现，保存后立即从输入框抹掉 */
+async function saveEnvVar(): Promise<void> {
+  if (envBusy.value) return
+  envBusy.value = true
+  try {
+    envKeys.value = (await api.env.set(envKeyInput.value.trim(), envValueInput.value)).keys
+    envKeyInput.value = ''
+    envValueInput.value = ''
+    ui.toast(t('settings.env.saved'), 'success')
+  } catch (error) {
+    ui.toast(t('settings.toast.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    envBusy.value = false
+  }
+}
+
+/** 删除变量（值传空字符串 = 删除该键） */
+async function removeEnvVar(key: string): Promise<void> {
+  if (envBusy.value) return
+  envBusy.value = true
+  try {
+    envKeys.value = (await api.env.set(key, '')).keys
+    ui.toast(t('settings.env.removed'), 'success')
+  } catch (error) {
+    ui.toast(t('settings.toast.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    envBusy.value = false
+  }
+}
+
+/** 改名：行内编辑（同一时间只允许一行处于改名态）；值不动，主进程原子改名 */
+const envRenaming = ref<string | null>(null)
+const envRenameInput = ref('')
+
+function startEnvRename(key: string): void {
+  envRenaming.value = key
+  envRenameInput.value = key
+}
+
+function cancelEnvRename(): void {
+  envRenaming.value = null
+  envRenameInput.value = ''
+}
+
+async function confirmEnvRename(): Promise<void> {
+  const oldKey = envRenaming.value
+  const newKey = envRenameInput.value.trim()
+  if (!oldKey || envBusy.value) return
+  if (newKey === oldKey) {
+    cancelEnvRename()
+    return
+  }
+  envBusy.value = true
+  try {
+    envKeys.value = (await api.env.rename(oldKey, newKey)).keys
+    ui.toast(t('settings.env.renamed'), 'success')
+    cancelEnvRename()
+  } catch (error) {
+    ui.toast(t('settings.toast.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    envBusy.value = false
+  }
+}
+
+/* ---------------- MCP 服务器：把工作流暴露为外部 AI 客户端（Claude / Cursor）可调用的工具 ---------------- */
+
+const mcpEnabled = ref(false)
+const mcpPortInput = ref('')
+const mcpSaving = ref(false)
+
+const mcpStatus = computed(() => settings.appInfo?.mcp ?? null)
+const mcpRunning = computed(() => Boolean(mcpStatus.value?.running))
+const mcpToken = computed(() => settings.settings?.mcp?.token ?? '')
+const mcpEndpoint = computed(
+  () => 'http://127.0.0.1:' + (Math.round(Number(mcpPortInput.value)) || 39315) + '/mcp'
+)
+
+function mcpPortNumber(): number {
+  return Math.min(65535, Math.max(1024, Math.round(Number(mcpPortInput.value)) || 39315))
+}
+
+/**
+ * 连接指引里的 stdio 配置示例：i18n 词条禁花括号，JSON 在这里生成。
+ * 端口/令牌/桥路径全部取自当前设置，复制即可用。
+ */
+const stdioSnippet = computed(() => {
+  const path = mcpStatus.value?.bridgePath ?? ''
+  return JSON.stringify(
+    {
+      mcpServers: {
+        flowpilot: {
+          command: 'node',
+          args: [path],
+          env: {
+            FLOWPILOT_MCP_PORT: String(mcpPortNumber()),
+            FLOWPILOT_MCP_TOKEN: mcpToken.value
+          }
+        }
+      }
+    },
+    null,
+    2
+  )
+})
+
+function syncMcpForm(): void {
+  mcpEnabled.value = settings.settings?.mcp?.enabled ?? false
+  mcpPortInput.value = String(settings.settings?.mcp?.port ?? 39315)
+}
+
+watch(active, (key) => {
+  if (key === 'mcp') {
+    syncMcpForm()
+    void settings.refreshInfo()
+  }
+})
+
+/** 全量提交 mcp 段；保存后刷新 appInfo 拿服务器实时状态（运行中/启动失败） */
+async function saveMcp(): Promise<void> {
+  mcpSaving.value = true
+  try {
+    const port = mcpPortNumber()
+    await settings.update({
+      mcp: { enabled: mcpEnabled.value, port, token: mcpToken.value }
+    })
+    mcpPortInput.value = String(port)
+    await settings.refreshInfo()
+    ui.toast(t('settings.mcp.saved'), 'success')
+  } catch (error) {
+    ui.toast(t('settings.toast.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    mcpSaving.value = false
+  }
+}
+
+/** 切换启用开关即保存：服务器启停即时生效，状态徽标随 refreshInfo 回来 */
+async function toggleMcp(value: boolean): Promise<void> {
+  if (mcpSaving.value) return
+  mcpEnabled.value = value
+  await saveMcp()
+}
+
+/** 重新生成令牌：token 传空串，主进程生成并落盘，随设置广播回来 */
+async function regenerateToken(): Promise<void> {
+  if (mcpSaving.value) return
+  mcpSaving.value = true
+  try {
+    const port = mcpPortNumber()
+    await settings.update({ mcp: { enabled: mcpEnabled.value, port, token: '' } })
+    await settings.refreshInfo()
+    ui.toast(t('settings.mcp.saved'), 'success')
+  } catch (error) {
+    ui.toast(t('settings.toast.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    mcpSaving.value = false
+  }
+}
+
+async function copyText(text: string, toastKey: string): Promise<void> {
+  try {
+    await api.clipboard.writeText(text)
+    ui.toast(t(toastKey), 'success')
+  } catch (error) {
+    ui.toast(t('settings.toast.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  }
+}
+
+/** 导出 stdio 连接配置为 JSON 文件（标准 mcpServers 格式，可直接导入 Claude Desktop / Cursor） */
+async function exportMcpConfig(): Promise<void> {
+  try {
+    const res = await api.mcp.exportConfig()
+    if (res.saved) ui.toast(t('settings.mcp.exported'), 'success')
+  } catch (error) {
+    ui.toast(t('settings.toast.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
   }
 }
 
@@ -606,7 +887,58 @@ async function cancelKernelDownload(): Promise<void> {
             />
           </UiField>
           <UiField :label="t('settings.ai.model')">
-            <UiInput v-model="aiModel" mono block placeholder="gpt-4o-mini" />
+            <div class="flex items-center gap-[8px]">
+              <UiInput v-model="aiModel" mono block placeholder="gpt-4o-mini" />
+              <UiButton
+                variant="secondary"
+                icon="plus"
+                :disabled="!aiModel.trim() || aiModels.includes(aiModel.trim())"
+                :title="t('settings.ai.addModel')"
+                @click="addCurrentModel"
+              >
+                {{ t('settings.ai.addModel') }}
+              </UiButton>
+            </div>
+            <!-- 模型清单：点选即保存生效；空清单时给常用预设引导 -->
+            <div class="mt-[8px] flex flex-wrap items-center gap-[6px]">
+              <template v-if="aiModels.length">
+                <span
+                  v-for="m in aiModels"
+                  :key="m"
+                  class="group inline-flex cursor-pointer items-center gap-[6px] rounded-full border px-[11px] py-[5px] text-[12px] leading-none transition-colors"
+                  :class="
+                    m === aiModel.trim()
+                      ? 'border-[color-mix(in_srgb,var(--state-success)_45%,transparent)] bg-[var(--state-success-soft)] text-[var(--state-success-text)]'
+                      : 'border-[#e8e2d4] bg-white text-slate-500 hover:bg-[#fafaf9]'
+                  "
+                  role="button"
+                  @click="pickModel(m)"
+                >
+                  <span class="max-w-[220px] truncate">{{ m }}</span>
+                  <span
+                    class="inline-flex text-[#a8a29a] hover:text-red-500"
+                    role="button"
+                    :title="t('settings.ai.removeModel')"
+                    @click.stop="removeModel(m)"
+                  >
+                    <UiIcon name="times" size="11" />
+                  </span>
+                </span>
+              </template>
+              <template v-else>
+                <span
+                  v-for="m in MODEL_PRESETS"
+                  :key="m"
+                  class="inline-flex cursor-pointer items-center gap-[5px] rounded-full border border-dashed border-[#e8e2d4] px-[11px] py-[5px] text-[12px] leading-none text-slate-400 transition-colors hover:border-[color-mix(in_srgb,var(--state-success)_40%,transparent)] hover:text-[var(--state-success-text)]"
+                  role="button"
+                  @click="pickModel(m)"
+                >
+                  {{ m }}
+                  <UiIcon name="plus" size="11" />
+                </span>
+              </template>
+            </div>
+            <p class="m-0 mt-[6px] text-[11px] leading-[1.6] text-3">{{ t('settings.ai.modelListHint') }}</p>
           </UiField>
           <UiField :label="t('settings.ai.apiKey')">
             <div class="flex items-center gap-[8px]">
@@ -614,21 +946,194 @@ async function cancelKernelDownload(): Promise<void> {
                 v-model="aiApiKeyInput"
                 type="password"
                 block
-                :placeholder="aiHasKey ? t('settings.ai.apiKeySetPlaceholder') : t('settings.ai.apiKeyPlaceholder')"
+                :placeholder="
+                  aiModelHasKey ? t('settings.ai.apiKeySetPlaceholder') : t('settings.ai.apiKeyPlaceholder')
+                "
               />
-              <UiBadge :tone="aiHasKey ? 'success' : 'neutral'" size="sm">
-                {{ aiHasKey ? t('settings.ai.keyConfigured') : t('settings.ai.keyMissing') }}
+              <UiBadge :tone="aiModelHasKey ? 'success' : 'neutral'" size="sm">
+                {{
+                  aiModelHasKey
+                    ? t('settings.ai.keyPerModel')
+                    : aiHasGlobalKey
+                      ? t('settings.ai.keyGlobalFallback')
+                      : t('settings.ai.keyMissing')
+                }}
               </UiBadge>
             </div>
           </UiField>
           <p class="m-0 text-[11px] leading-[1.6] text-3">{{ t('settings.ai.encryptedHint') }}</p>
-          <div class="flex gap-[8px]">
-            <UiButton variant="primary" icon="check" :loading="aiSaving" @click="saveAi()">
+          <div class="flex items-center gap-[8px]">
+            <UiButton variant="primary" size="sm" icon="check" :loading="aiSaving" @click="saveAi()">
               {{ t('settings.ai.save') }}
             </UiButton>
-            <UiButton v-if="aiHasKey" variant="bare" icon="eraser" :loading="aiSaving" @click="saveAi(true)">
+            <UiButton variant="secondary" size="sm" :loading="aiTesting" @click="testAi">
+              {{ t('settings.ai.testConnection') }}
+            </UiButton>
+            <UiButton
+              v-if="aiModelHasKey || aiHasGlobalKey"
+              variant="danger"
+              size="sm"
+              icon="eraser"
+              :loading="aiSaving"
+              @click="saveAi(true)"
+            >
               {{ t('settings.ai.clearKey') }}
             </UiButton>
+          </div>
+          <p
+            v-if="aiTestResult"
+            class="m-0 font-[var(--font-mono)] text-[11px] leading-[1.6]"
+            :class="aiTestResult.ok ? 'text-[var(--state-success-text)]' : 'text-[var(--state-danger-text)]'"
+          >
+            {{ aiTestResult.text }}
+          </p>
+        </section>
+
+        <!-- 全局变量：应用级环境变量，safeStorage 加密落盘，节点配置里以 {{env.变量名}} 引用 -->
+        <section v-if="active === 'env'" class="flex max-w-[640px] flex-col gap-[18px]">
+          <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.env.title') }}</h2>
+          <p class="m-0 text-[12px] leading-[1.6] text-3">{{ t('settings.env.intro') }}</p>
+
+          <!-- 已保存的变量：只显示变量名，值加密后不可查看 -->
+          <div v-if="envKeys.length" class="overflow-hidden border border-hairline rounded-[var(--r-card)]">
+            <div
+              v-for="key in envKeys"
+              :key="key"
+              class="flex items-center gap-[10px] border-b border-hairline px-[14px] py-[9px] last:border-b-0"
+            >
+              <!-- 改名态：输入框 + 保存/取消；值加密在主进程，改名原子完成 -->
+              <template v-if="envRenaming === key">
+                <UiInput
+                  v-model="envRenameInput"
+                  mono
+                  block
+                  class="flex-1"
+                  :placeholder="t('settings.env.keyPlaceholder')"
+                  :disabled="envBusy"
+                  @enter="confirmEnvRename"
+                />
+                <UiButton variant="primary" size="sm" :disabled="envBusy" @click="confirmEnvRename">
+                  {{ t('common.save') }}
+                </UiButton>
+                <UiButton variant="bare" size="sm" :disabled="envBusy" @click="cancelEnvRename">
+                  {{ t('common.cancel') }}
+                </UiButton>
+              </template>
+              <template v-else>
+                <code class="font-[var(--font-mono)] text-[12px] text-1">{{ key }}</code>
+                <UiBadge tone="success" size="sm">{{ t('settings.env.configured') }}</UiBadge>
+                <span class="min-w-0 flex-1 truncate font-[var(--font-mono)] text-[11px] text-3">
+                  {{ envRef(key) }}
+                </span>
+                <UiButton variant="bare" size="sm" icon="pencil" :disabled="envBusy" @click="startEnvRename(key)">
+                </UiButton>
+                <UiButton variant="bare" size="sm" icon="eraser" :disabled="envBusy" @click="removeEnvVar(key)">
+                </UiButton>
+              </template>
+            </div>
+          </div>
+          <p v-else class="m-0 text-[12px] text-3">{{ t('settings.env.empty') }}</p>
+
+          <UiField :label="t('settings.env.addLabel')" :hint="t('settings.env.keyHint')">
+            <div class="flex flex-col gap-[8px]">
+              <UiInput v-model="envKeyInput" mono block :placeholder="t('settings.env.keyPlaceholder')" />
+              <div class="flex items-center gap-[8px]">
+                <UiInput
+                  v-model="envValueInput"
+                  type="password"
+                  block
+                  :placeholder="t('settings.env.valuePlaceholder')"
+                />
+                <UiButton
+                  variant="primary"
+                  icon="check"
+                  :loading="envBusy"
+                  :disabled="!envKeyInput.trim()"
+                  @click="saveEnvVar"
+                >
+                  {{ t('settings.env.save') }}
+                </UiButton>
+              </div>
+            </div>
+          </UiField>
+          <p class="m-0 text-[11px] leading-[1.6] text-3">{{ t('settings.env.note') }}</p>
+        </section>
+
+        <!-- MCP 服务器：把工作流暴露为外部 AI 客户端（Claude / Cursor）可调用的工具 -->
+        <section v-if="active === 'mcp'" class="flex max-w-[640px] flex-col gap-[18px]">
+          <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.mcp.title') }}</h2>
+          <p class="m-0 text-[12px] leading-[1.6] text-3">{{ t('settings.mcp.intro') }}</p>
+
+          <div class="flex items-center gap-[10px]">
+            <UiToggle :model-value="mcpEnabled" :disabled="mcpSaving" @update:model-value="toggleMcp" />
+            <span class="text-[13px]">{{ t('settings.mcp.enabled') }}</span>
+            <UiBadge v-if="!mcpEnabled" size="sm">{{ t('settings.mcp.statusDisabled') }}</UiBadge>
+            <UiBadge v-else-if="mcpRunning" tone="success" size="sm">{{ t('settings.mcp.statusRunning') }}</UiBadge>
+            <UiBadge v-else-if="mcpStatus?.error" tone="danger" size="sm">{{ t('settings.mcp.statusError') }}</UiBadge>
+            <UiBadge v-else tone="warning" size="sm">{{ t('settings.mcp.statusPending') }}</UiBadge>
+          </div>
+          <p
+            v-if="mcpEnabled && mcpStatus?.error"
+            class="m-0 font-[var(--font-mono)] text-[11px] leading-[1.6] text-[var(--state-danger-text)]"
+          >
+            {{ mcpStatus.error }}
+          </p>
+
+          <UiField :label="t('settings.mcp.endpoint')" :hint="t('settings.mcp.endpointHint')">
+            <div class="flex items-center gap-[8px]">
+              <UiInput :model-value="mcpEndpoint" mono block readonly />
+              <UiButton variant="secondary" icon="copy" @click="copyText(mcpEndpoint, 'settings.mcp.copied')">
+                {{ t('settings.mcp.copy') }}
+              </UiButton>
+            </div>
+          </UiField>
+
+          <UiField :label="t('settings.mcp.token')" :hint="t('settings.mcp.tokenHint')">
+            <div class="flex items-center gap-[8px]">
+              <UiInput :model-value="mcpToken" mono block readonly />
+              <UiButton variant="secondary" icon="copy" @click="copyText(mcpToken, 'settings.mcp.copied')">
+                {{ t('settings.mcp.copy') }}
+              </UiButton>
+              <UiButton
+                variant="secondary"
+                icon="undo"
+                :loading="mcpSaving"
+                :title="t('settings.mcp.regenerate')"
+                @click="regenerateToken"
+              >
+                {{ t('settings.mcp.regenerate') }}
+              </UiButton>
+            </div>
+          </UiField>
+
+          <UiField :label="t('settings.mcp.port')" :hint="t('settings.mcp.portHint')">
+            <UiInput v-model="mcpPortInput" type="number" block />
+          </UiField>
+
+          <div class="flex items-center gap-[8px]">
+            <UiButton variant="primary" icon="check" :loading="mcpSaving" @click="saveMcp">
+              {{ t('settings.mcp.save') }}
+            </UiButton>
+          </div>
+
+          <div class="flex flex-col gap-[10px] rounded-[var(--r-card)] border border-hairline p-[14px]">
+            <p class="m-0 text-[12px] font-600">{{ t('settings.mcp.connectTitle') }}</p>
+            <p class="m-0 text-[12px] leading-[1.6] text-3">{{ t('settings.mcp.connectHttp') }}</p>
+            <p class="m-0 text-[12px] leading-[1.6] text-3">{{ t('settings.mcp.connectStdio') }}</p>
+            <div class="flex items-start gap-[8px]">
+              <pre
+                class="m-0 min-w-0 flex-1 overflow-auto rounded-[8px] bg-[#f6f4ee] p-[10px] font-[var(--font-mono)] text-[11px] leading-[1.6] text-2"
+              >{{ stdioSnippet }}</pre>
+              <div class="flex flex-col gap-[8px]">
+                <UiButton variant="secondary" icon="copy" @click="copyText(stdioSnippet, 'settings.mcp.copied')">
+                  {{ t('settings.mcp.copy') }}
+                </UiButton>
+                <UiButton variant="secondary" icon="download" @click="exportMcpConfig">
+                  {{ t('settings.mcp.export') }}
+                </UiButton>
+              </div>
+            </div>
+            <p class="m-0 text-[11px] leading-[1.6] text-3">{{ t('settings.mcp.toolsHint') }}</p>
           </div>
         </section>
 

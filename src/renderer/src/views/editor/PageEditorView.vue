@@ -24,6 +24,7 @@ import { createNodeFromSpec } from '@shared/node-spec'
 import { parsePopupSelectors } from '@shared/popup'
 import ContextBar from '@/components/shell/ContextBar.vue'
 import RenameWorkflowDialog from '@/components/workflow/RenameWorkflowDialog.vue'
+import AiAssistantPanel from '@/components/workflow/AiAssistantPanel.vue'
 import BrowserCanvas from '@/components/editor/BrowserCanvas.vue'
 import DomFlowPanel from '@/components/editor/DomFlowPanel.vue'
 import FlowPanel from '@/components/editor/FlowPanel.vue'
@@ -57,6 +58,12 @@ import { findWorkflowContext, loadInputPort } from '@/lib/upstream-refs'
 
 const props = defineProps<{ workflow: Workflow }>()
 
+/**
+ * 把「当前点中的节点」上报给外层容器：右侧「本节点收取」面板按它切换数据。
+ * 循环体编辑态下报的是子图节点（与画布上看到的卡片一致）。
+ */
+const emit = defineEmits<{ 'select-node': [{ id: string; name: string } | null] }>()
+
 const router = useRouter()
 const route = useRoute()
 const browser = useBrowserStore()
@@ -68,7 +75,8 @@ const ui = useUiStore()
 // 模板要用的 store 状态/派生值按 Pinia 官方手势解成 ref：模板里直接写字段名，
 // 既省掉「模板访问 store 代理」的一层间接，也让字段的响应式身份在模板中明确（自包一层 ref）。
 const { html: domHtml, htmlTruncated: domHtmlTruncated, loadingTree: domTreeLoading,
-  treeStale: domTreeStale, connected: browserConnected } = storeToRefs(browser)
+  treeStale: domTreeStale, treeFramePath: domTreeFramePath, connected: browserConnected } =
+  storeToRefs(browser)
 const { hasUnseen: domHasUnseen } = storeToRefs(domInspector)
 
 /* ---------------- 图与草稿 ---------------- */
@@ -76,6 +84,8 @@ const { hasUnseen: domHasUnseen } = storeToRefs(domInspector)
 const graph = ref<WorkflowGraph>(deepClone(props.workflow.draft))
 const name = ref(props.workflow.name)
 const renameOpen = ref(false)
+/** AI 助手侧栏：问答 / 修改画布 / 失败诊断 */
+const aiOpen = ref(false)
 const targetUrl = ref(props.workflow.targetUrl ?? '')
 const userAgent = ref('')
 const loginMode = ref<LoginMode>(props.workflow.loginMode)
@@ -196,7 +206,6 @@ const credentialOptions = computed(() => [
 const activeNodeId = ref<string>(graph.value.nodes[0]?.id ?? '')
 const dirty = ref(false)
 const lastSavedAt = ref<string | null>(props.workflow.updatedAt)
-const publishing = ref(false)
 
 /* ---------------- 循环体（flow.loop 的内部子图） ---------------- */
 /**
@@ -282,6 +291,13 @@ function closeLoopEditor(): void {
 
 const activeNode = computed(
   () => editGraph.value.nodes.find((node) => node.id === activeNodeId.value) ?? null
+)
+
+/** 选中变化即上报（immediate：进编辑器先给首节点，面板不至于空着） */
+watch(
+  activeNode,
+  (node) => emit('select-node', node ? { id: node.id, name: node.name } : null),
+  { immediate: true }
 )
 const candidates = ref<SelectorCandidate[]>([])
 
@@ -403,6 +419,22 @@ function undo(): void {
   if (!snapshot) return
   graph.value = snapshot
   // 快照整体替换后，循环体节点（或它在子图里的选中项）可能已不存在
+  if (loopNodeId.value && !graph.value.nodes.some((node) => node.id === loopNodeId.value)) {
+    loopNodeId.value = null
+  }
+  if (!editGraph.value.nodes.some((node) => node.id === activeNodeId.value)) {
+    activeNodeId.value = editGraph.value.nodes[0]?.id ?? ''
+  }
+  scheduleSave()
+}
+
+/**
+ * AI 助手「应用到画布」：与手动编辑同一条通道 —— 先压撤销栈（Ctrl+Z 可整体回退），
+ * 再替换草稿并走自动保存；循环体/选中节点随新图做存在性回落。
+ */
+function applyAiGraph(next: WorkflowGraph): void {
+  pushUndo()
+  graph.value = next
   if (loopNodeId.value && !graph.value.nodes.some((node) => node.id === loopNodeId.value)) {
     loopNodeId.value = null
   }
@@ -777,9 +809,22 @@ async function reopenBrowser(): Promise<void> {
   }
 }
 
-async function refreshTree(): Promise<void> {
+/**
+ * 抓结构快照。`framePath` 决定抓哪个文档：默认沿用当前快照的文档，
+ * 这样「刷新」不会把用户正在看的 iframe 结构弹回主文档。
+ */
+async function refreshTree(framePath: string[] = browser.treeFramePath): Promise<void> {
   if (!browser.connected) return
-  await browser.loadTree()
+  try {
+    await browser.loadTree(framePath)
+  } catch (error) {
+    // 快照抓取是辅助能力：iframe 已被替换/移除时只提示，不影响页面操作
+    ui.toast(
+      t('editor.page.treeFrameLost'),
+      'warning',
+      error instanceof Error ? error.message : String(error)
+    )
+  }
 }
 
 watch(activePanel, async (panel) => {
@@ -792,9 +837,41 @@ let treeRefreshTimer: number | undefined
 let lastLocateAt = 0
 let lastLocatePath = ''
 
-/** 结构块 → 页面：悬停高亮；点选时顺带把元素滚进视口 */
-function onTreeHover(cssPath: string | null, scroll?: boolean): void {
-  void browser.highlight(cssPath, 'hover', scroll === true)
+/** 两条 iframe 选择器链是否指向同一个文档 */
+function sameFramePath(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index])
+}
+
+/**
+ * 让结构快照切到元素所在的文档。
+ *
+ * 拾取/点击回传的 treePath 是「局部路径」：iframe 里的 `/html[1]/body[1]/div[2]`
+ * 和主文档的同名字符串指向完全不同的节点。不先把快照切过去，定位必然落到错节点
+ * 或者干脆找不到 —— 这正是「在 iframe 里拾取，右侧结构树不联动」的根因。
+ */
+async function alignTreeFrame(framePath: string[]): Promise<boolean> {
+  if (!browser.connected) return false
+  if (browser.html && sameFramePath(framePath, browser.treeFramePath)) return true
+  await refreshTree(framePath)
+  // await 之后父组件的 html 已经写进 store；等一轮渲染，让面板先解析出新树
+  await nextTick()
+  return sameFramePath(framePath, browser.treeFramePath)
+}
+
+/**
+ * 结构块 → 页面：悬停高亮；点选时顺带把元素滚进视口。
+ *
+ * 快照可能是 iframe 里的文档：treePath 只能在同一个 frame 内解析，所以把
+ * `browser.treeFramePath` 一起下传；treePath 优先于 cssPath（重复 class 的行必须靠路径区分）。
+ */
+function onTreeHover(
+  cssPath: string | null,
+  scroll?: boolean,
+  treePath?: string | null
+): void {
+  void browser
+    .highlight(cssPath, 'hover', scroll === true, treePath ?? null, browser.treeFramePath)
+    .catch(() => undefined)
 }
 
 /** 页面 → 结构块：普通点击时解析坐标处元素的结构定位键 */
@@ -806,20 +883,23 @@ async function onCanvasLocate(point: { x: number; y: number }): Promise<void> {
   lastLocateAt = now
   try {
     const element = await browser.elementAt(point.x, point.y)
-    const path = element?.treePath
-    if (!path || path === lastLocatePath) return
-    lastLocatePath = path
-    domInspector.requestLocate(path)
+    if (!element?.treePath) return
+    const key = `${element.framePath.join(' >> ')}|${element.treePath}`
+    if (key === lastLocatePath) return
+    lastLocatePath = key
+    if (!(await alignTreeFrame(element.framePath))) return
+    domInspector.requestLocate(element.treePath)
   } catch {
     // 联动是辅助能力：探测失败不能影响页面操作
   }
 }
 
-/** 拾取模式：picked 已带 treePath，直接定位 */
+/** 拾取模式：picked 已带 treePath（可能来自 iframe，先对齐文档再定位） */
 watch(
   () => browser.picked,
-  (picked) => {
+  async (picked) => {
     if (!picked?.treePath) return
+    if (!(await alignTreeFrame(picked.framePath))) return
     domInspector.requestLocate(picked.treePath)
   }
 )
@@ -1085,35 +1165,86 @@ const runningNodeName = computed<string | null>(() => {
   return null
 })
 
+type TimelineEvent = (typeof run.timeline)[number]
+
+/**
+ * 本 run 的最近一条事件。
+ *
+ * 全局时间线里可能混入其它运行（定时任务、联调中的另一个窗口）的节点事件，
+ * 只认数组尾部的那一条会漏掉自己的 run:end —— 编辑器就永远停在「运行中」，
+ * 暂停 / 继续怎么点都没反应。
+ */
+function latestEventOf(runId: string): TimelineEvent | undefined {
+  for (let i = run.timeline.length - 1; i >= 0; i--) {
+    if (run.timeline[i].runId === runId) return run.timeline[i]
+  }
+  return undefined
+}
+
+/** 运行终态归位（时间线与回查记录共用） */
+function settleRunEnd(last: {
+  status?: string
+  durationMs?: number | null
+  message?: string
+  browserSessionId?: string | null
+}): void {
+  running.value = false
+  runDuration.value = last.durationMs ?? null
+  runStatus.value =
+    last.status === 'success' || last.status === 'failed' || last.status === 'stopped'
+      ? last.status
+      : 'stopped'
+  if (last.message) runError.value = last.message
+  // 测试运行留下的浏览器会话直接接管为可交互预览（画面停在最后一个节点）；
+  // 失败 / 停止 / 正式运行则解除镜像，保留最后一帧供回看
+  if (typeof last.browserSessionId === 'string' && last.browserSessionId) {
+    browser.adoptSession(last.browserSessionId)
+  } else {
+    browser.detachRun()
+  }
+}
+
+/**
+ * run:end 可能早于 activeRunId 赋值（start 还没返回事件就到了），
+ * 所以同时监听 activeRunId —— 只 watch timeline 会永久错过终态。
+ */
+watch([() => run.timeline.length, activeRunId], () => {
+  const runId = activeRunId.value
+  if (!runId || !running.value) return
+  const last = latestEventOf(runId)
+  if (last?.type === 'run:end') settleRunEnd(last)
+})
+
+/**
+ * 兜底：本地还认为在跑、但运行投影里已经没有这条 run（事件丢失 / 收尾太快），
+ * 直接回查运行记录把状态归位，避免「运行中」永远挂着、暂停按钮点了没反应。
+ */
 watch(
-  () => run.timeline.length,
-  () => {
-    const last = run.timeline[run.timeline.length - 1]
-    if (!last || last.runId !== activeRunId.value) return
-    if (last.type === 'run:end') {
-      running.value = false
-      runDuration.value = last.durationMs ?? null
-      runStatus.value =
-        last.status === 'success' || last.status === 'failed' || last.status === 'stopped'
-          ? last.status
-          : 'stopped'
-      if (last.message) runError.value = last.message
-      // 测试运行留下的浏览器会话直接接管为可交互预览（画面停在最后一个节点）；
-      // 失败 / 停止 / 正式运行则解除镜像，保留最后一帧供回看
-      if (typeof last.browserSessionId === 'string' && last.browserSessionId) {
-        browser.adoptSession(last.browserSessionId)
-      } else {
-        browser.detachRun()
-      }
-    }
+  () => run.instances.some((item) => item.runId === activeRunId.value),
+  (alive) => {
+    const runId = activeRunId.value
+    if (alive || !runId || !running.value) return
+    void settleFromRecord(runId)
   }
 )
 
+async function settleFromRecord(runId: string): Promise<void> {
+  if (activeRunId.value !== runId || !running.value) return
+  const detail = await api.log.detail(runId).catch(() => null)
+  const record = detail?.record
+  if (!record || record.status === 'running' || record.status === 'queued') return
+  settleRunEnd({
+    status: record.status,
+    durationMs: record.durationMs,
+    message: record.error?.message
+  })
+}
+
 /**
- * 测试输入解析：与 HttpEditorView / ScriptEditorView 同一套链路 ——
+ * 测试输入解析：与 HttpEditor / ScriptEditorView 同一套链路 ——
  * 从编排上下文（?project=&node=，无上下文时反查画布引用）取最近一次测试运行里
  * 上游节点的实际输出，作为本次运行的 initialInput。
- * 没有它，依赖 {{input.x}} 的节点（如 flow.loop 的数组表达式）在编辑器里
+ * 没有它，依赖 {{run.x}} 的节点（如 flow.loop 的数组表达式）在编辑器里
  * 单独测试时拿不到任何数据，只会报「input 为 null」。
  */
 async function resolveTestInput(): Promise<{
@@ -1178,7 +1309,13 @@ async function testRun(stopAtNodeKey?: string): Promise<void> {
 async function pauseRun(): Promise<void> {
   if (!activeRunId.value || runStatus.value !== 'running') return
   try {
-    await run.pause(activeRunId.value)
+    const ok = await run.pause(activeRunId.value)
+    // 主进程里已经没有这条运行（其实早就结束了）：归位而不是假装暂停成功，
+    // 否则界面停在「已暂停」，点继续又变「运行中」，看起来永远停不下来
+    if (!ok) {
+      await settleFromRecord(activeRunId.value)
+      return
+    }
     runStatus.value = 'paused'
   } catch (error) {
     ui.toast(t('editor.common.pauseFailed'), 'danger', error instanceof Error ? error.message : String(error))
@@ -1188,27 +1325,14 @@ async function pauseRun(): Promise<void> {
 async function resumeRun(): Promise<void> {
   if (!activeRunId.value || runStatus.value !== 'paused') return
   try {
-    await run.resume(activeRunId.value)
+    const ok = await run.resume(activeRunId.value)
+    if (!ok) {
+      await settleFromRecord(activeRunId.value)
+      return
+    }
     runStatus.value = 'running'
   } catch (error) {
     ui.toast(t('editor.common.resumeFailed'), 'danger', error instanceof Error ? error.message : String(error))
-  }
-}
-
-async function publish(): Promise<void> {
-  publishing.value = true
-  try {
-    await save()
-    const version = await api.workflow.publish(props.workflow.id)
-    ui.toast(
-      t('editor.page.published', { version: version.version }),
-      'success',
-      t('editor.page.publishHint')
-    )
-  } catch (error) {
-    ui.toast(t('editor.page.publishFailed'), 'danger', error instanceof Error ? error.message : String(error))
-  } finally {
-    publishing.value = false
   }
 }
 
@@ -1307,9 +1431,8 @@ const nodeCtxKey = computed(() => {
           :title="showBottomFlow ? t('editor.page.collapse.flowHide') : t('editor.page.collapse.flowShow')"
           @click="showBottomFlow = !showBottomFlow" />
         <UiIconButton icon="file-edit" :title="t('editor.common.generateSource')" @click="openSourceDialog" />
-        <UiButton variant="secondary" size="sm" icon="box" :loading="publishing" @click="publish">
-          {{ t('editor.common.publish') }}
-        </UiButton>
+        <!-- AI 助手：问答 / 修改画布 / 失败诊断，右侧滑出面板 -->
+        <UiIconButton icon="sparkles" :title="t('aiWorkflow.entry')" @click="aiOpen = true" />
         <!-- 必须带括号调用：裸引用会把 MouseEvent 传进 stopAtNodeKey，zod 入口直接拒绝 -->
         <div
           class="mr-[6px] inline-flex select-none items-center gap-[6px] whitespace-nowrap text-[11px] text-2"
@@ -1562,8 +1685,8 @@ const nodeCtxKey = computed(() => {
 
         <div class="panel-content">
           <DomFlowPanel v-if="activePanel === 'tree'" :html="domHtml" :truncated="domHtmlTruncated"
-            :loading="domTreeLoading" :stale="domTreeStale" @pick="onTreePick" @hover="onTreeHover"
-            @refresh="refreshTree" />
+            :loading="domTreeLoading" :stale="domTreeStale" :frame-path="domTreeFramePath"
+            @pick="onTreePick" @hover="onTreeHover" @refresh="refreshTree" @main="refreshTree([])" />
 
           <div v-else-if="activePanel === 'source'" class="source-host">
             <MonacoEditor :model-value="sourceCode" language="typescript" readonly :minimap="false" />
@@ -1649,6 +1772,11 @@ const nodeCtxKey = computed(() => {
 
     <RenameWorkflowDialog :open="renameOpen" :workflow="workflow" @update:open="renameOpen = $event"
       @renamed="name = $event" />
+
+    <!-- AI 助手侧栏：修改画布走 applyAiGraph（撤销栈 + 自动保存） -->
+    <AiAssistantPanel :open="aiOpen" mode="editor" :workflow-id="workflow.id" :workflow-type="workflow.type"
+      :workflow-name="workflow.name" :get-graph="() => graph" :get-selected-node="() => activeNode"
+      @close="aiOpen = false" @apply="applyAiGraph" />
   </div>
 </template>
 

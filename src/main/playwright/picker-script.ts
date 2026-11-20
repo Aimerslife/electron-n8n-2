@@ -164,13 +164,52 @@ export const PICKER_INIT_SCRIPT = String.raw`
     }
   }
 
-  window.__flowpilotSetHighlight = function (selector, scroll) {
-    if (!selector) {
+  /**
+   * treePath（形如 /html[1]/body[1]/div[2]）→ 元素。
+   * 结构图节点的 treePath 与上面的 treePathOf 同构，按「同名兄弟序号」逐层下探就能精确命中。
+   * 它比 cssPath 可靠：表格行的 class 组合必然重复，querySelector 只会拿到第一行。
+   */
+  function elementByTreePath(treePath) {
+    var segments = String(treePath || '').split('/')
+    var el = null
+    for (var i = 0; i < segments.length; i++) {
+      // 路径以 / 开头，split 后首段是空串
+      if (!segments[i]) continue
+      var matched = /^([a-z0-9-]+)\[(\d+)\]$/i.exec(segments[i])
+      if (!matched) return null
+      var tag = matched[1].toLowerCase()
+      var index = Number(matched[2])
+      if (!el) {
+        if (tag !== 'html' || index !== 1) return null
+        el = document.documentElement
+        continue
+      }
+      var count = 0
+      var children = el.children || []
+      var hit = null
+      for (var j = 0; j < children.length; j++) {
+        if (children[j].tagName.toLowerCase() !== tag) continue
+        count++
+        if (count === index) {
+          hit = children[j]
+          break
+        }
+      }
+      if (!hit) return null
+      el = hit
+    }
+    return el
+  }
+
+  window.__flowpilotSetHighlight = function (selector, scroll, treePath) {
+    if (!selector && !treePath) {
       drawBox(null)
       return
     }
     try {
-      var el = document.querySelector(selector)
+      // treePath 优先（精确到具体那一行）；解析不出来再退回 cssPath，兼容页面在快照之后改过结构的情况
+      var el = treePath ? elementByTreePath(treePath) : null
+      if (!el && selector) el = document.querySelector(selector)
       if (el && scroll) {
         // 结构图里点到的节点可能离当前视口很远，先滚过去再取框
         el.scrollIntoView({ block: 'center', inline: 'nearest' })

@@ -15,6 +15,7 @@ import type {
 } from '@shared/types'
 import { useI18n } from 'vue-i18n'
 import { useProjectStore } from '@/stores/project'
+import { useRunStore } from '@/stores/run'
 import type { StepRunState } from '@/lib/project-run'
 import { formatDuration, formatRelative, formatTime } from '@/lib/format'
 import { CRON_TEMPLATES, cnCron } from '@/lib/cron'
@@ -33,6 +34,8 @@ import UiSelect from '@/ui/UiSelect.vue'
 import UiStatusDot from '@/ui/UiStatusDot.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import JsonTree from '@/components/common/JsonTree.vue'
+import JsonTableDialog from '@/components/common/JsonTableDialog.vue'
+import { hasTableData } from '@/lib/table-view'
 
 const props = defineProps<{
   selectedKey: string | null
@@ -45,14 +48,28 @@ const emit = defineEmits<{
   select: [nodeKey: string]
   /** 进入循环节点的内部子画布（视图层打开循环体编辑覆盖层） */
   openBody: [nodeKey: string]
+  /** 请求移除节点：父级统一处理（workflow 节点会先弹「是否连本体一起删」确认框） */
+  remove: [nodeKey: string]
 }>()
 
 const store = useProjectStore()
+const runStore = useRunStore()
 const router = useRouter()
 const ui = useUiStore()
 const { t } = useI18n()
 
 const tab = ref<'node' | 'project'>('project')
+
+/* 输出里的数组摊平成表格，面板窄放不下，走弹窗 */
+const tableOpen = ref(false)
+const tableTitle = ref('')
+const tableData = ref<unknown>(null)
+
+function openTable(title: string, data: unknown): void {
+  tableTitle.value = title
+  tableData.value = data
+  tableOpen.value = true
+}
 
 // 点中画布节点就自动切到节点页签：用户的意图已经很明显了
 watch(
@@ -101,8 +118,17 @@ const STATUS_TONE: Record<NodeStatus, 'muted' | 'running' | 'success' | 'danger'
 }
 
 const projectStatusLabel = computed(() => {
-  const status = store.status
-  return status === 'published' ? t('project.inspector.published') : status === 'tested' ? t('project.inspector.tested') : t('project.inspector.draft')
+  const projectId = store.project?.id
+  const active =
+    !!projectId &&
+    runStore.instances.some(
+      (instance) =>
+        instance.projectId === projectId &&
+        !instance.isTest &&
+        (instance.status === 'running' || instance.status === 'queued' || instance.status === 'paused')
+    )
+  if (active) return t('project.inspector.running')
+  return store.status === 'published' ? t('project.inspector.published') : t('project.inspector.draft')
 })
 
 /* ---------------- 项目级配置 ---------------- */
@@ -371,10 +397,7 @@ function openWorkflow(): void {
 }
 
 function removeSelected(): void {
-  if (!props.selectedKey) return
-  store.removeNode(props.selectedKey)
-  emit('select', '')
-  ui.toast(t('project.inspector.nodeRemoved'), 'neutral')
+  if (props.selectedKey) emit('remove', props.selectedKey)
 }
 
 function isPlainObject(value: unknown): boolean {
@@ -439,7 +462,7 @@ const OUTPUT_EMPTY_CLASS =
         <!-- 控制节点配置：循环（迭代表达式） / 条件（分支表达式） -->
         <section v-if="isControl && controlConfig" :class="BLOCK_CLASS">
           <h4 :class="BLOCK_TITLE_CLASS">{{ controlConfig.type === 'if' ? '条件配置' : '循环配置' }}</h4>
-          <UiField :label="controlConfig.type === 'if' ? '条件表达式' : '迭代数组表达式'" hint="脚本沙盒求值：input 代表上游节点的完整输出">
+          <UiField :label="controlConfig.type === 'if' ? '条件表达式' : '迭代数组表达式'" hint="脚本沙盒求值：input 代表上游节点的输出，run 代表本次运行入参">
             <UiInput
               :model-value="controlConfig.type === 'if' ? expressionDraft : itemsDraft"
               mono fill
@@ -477,7 +500,16 @@ const OUTPUT_EMPTY_CLASS =
 
         <!-- 输出：节点卡运行按钮的查看入口（画布节点不再展示输入，输出统一在右侧看） -->
         <section :class="BLOCK_CLASS">
-          <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.blockOutput') }}</h4>
+          <div class="flex items-center justify-between gap-[8px]">
+            <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.blockOutput') }}</h4>
+            <UiIconButton
+              v-if="step?.output != null && hasTableData(step.output)"
+              icon="grid-2"
+              size="xs"
+              :title="t('common.jsonTable.tableView')"
+              @click="openTable(state?.name ?? '', step.output)"
+            />
+          </div>
           <div v-if="step && step.status === 'success' && step.output != null" :class="JSON_BOX_CLASS">
             <JsonTree :data="step.output" :expand-depth="2" />
           </div>
@@ -521,21 +553,10 @@ const OUTPUT_EMPTY_CLASS =
             </dd>
             <dt>{{ t('project.inspector.refNodeKey') }}</dt>
             <dd class="truncate font-[var(--font-mono)]" :title="state.nodeKey">{{ state.nodeKey }}</dd>
-            <template v-if="state.kind === 'workflow'">
-              <dt>{{ t('project.inspector.refVersion') }}</dt>
-              <dd>
-                <template v-if="state.pinnedVersion !== null">
-                  {{ t('project.inspector.publishedSnapshot', { version: state.pinnedVersion }) }}
-                  <span v-if="state.draftBehind" class="text-[var(--state-warning-text)]">{{ t('project.inspector.draftBehind') }}</span>
-                </template>
-                <template v-else-if="state.versionId">{{ t('project.inspector.snapshotInvalidRetry') }}</template>
-                <template v-else>{{ t('project.inspector.followDraftFull') }}</template>
-              </dd>
-            </template>
-            <template v-else>
-              <dt>{{ t('project.inspector.refVersion') }}</dt>
-              <dd>{{ t('project.inspector.projectFollowsOwnStatus') }}</dd>
-            </template>
+            <dt>{{ t('project.inspector.refVersion') }}</dt>
+            <dd>
+              {{ state.kind === 'workflow' ? t('project.inspector.followDraftFull') : t('project.inspector.projectFollowsOwnStatus') }}
+            </dd>
             <dt>{{ t('project.inspector.refUpdated') }}</dt>
             <dd>{{ state.workflow ? formatRelative(state.workflow.updatedAt) : '—' }}</dd>
           </dl>
@@ -808,5 +829,12 @@ const OUTPUT_EMPTY_CLASS =
         </section>
       </template>
     </div>
+
+    <JsonTableDialog
+      :open="tableOpen"
+      :title="tableTitle"
+      :data="tableData"
+      @close="tableOpen = false"
+    />
   </aside>
 </template>

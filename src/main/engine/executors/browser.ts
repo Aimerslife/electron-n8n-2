@@ -12,7 +12,13 @@ import { resolveTemplate, unresolvedTemplates } from '../template'
 import { browserPool } from '../../playwright/pool'
 import { frameChainOf } from '../../playwright/frame-chain'
 import { selectorVariants } from '../../playwright/selector-gen'
-import { dismissPopups } from '../../playwright/popup-guard'
+import {
+  diagnosePopups,
+  dismissPopups,
+  dismissPopupsByMouse,
+  drainPopupLog,
+  sweepPopupsNow
+} from '../../playwright/popup-guard'
 import { workflowDao } from '../../store/dao/workflow.dao'
 import { BrowserSession } from '../../playwright/session'
 import { browserLog } from '../../utils/logger'
@@ -63,11 +69,57 @@ export function sessionOf(ctx: RunContext): BrowserSession | null {
   return browserPool.get(sessionId) ?? null
 }
 
+/**
+ * 把常驻守卫（页面脚本每 1.2s 自扫）已关闭的浮层记录写进运行日志。
+ *
+ * 运行态会话不启动 1.5s 实时推送（那是编辑器预览用的），记录只留在页面里；
+ * 若不消费，用户会看到「弹窗处理没运行」——实际关了却没有任何痕迹。
+ * 消费时机有两个：节点开始前（清掉上次遗留）与节点结束后（本节点期间关掉的）。
+ */
+async function logPendingPopups(
+  page: Page,
+  log: (message: string, detail?: unknown) => void
+): Promise<void> {
+  const closed = await drainPopupLog(page)
+  if (!closed.length) return
+  const detail = closed.slice(0, 3).map((item) => {
+    const rule = item.rule === 'custom' ? '自定义选择器' : '关闭语义'
+    const target = item.containerSelector || item.container
+    return `${target}（${rule}：${item.controlSelector || item.control}）`
+  })
+  log(`已自动关闭 ${closed.length} 个浮层弹窗`, detail)
+}
+
+/**
+ * 节点执行结束后（成功或失败）把「本节点期间被自动关闭的浮层」写进该节点的日志。
+ * 最后一个浏览器节点也要调用一次——否则它执行期间关掉的浮层永远没人上报。
+ */
+export async function drainPopupsToLogger(
+  vars: Record<string, unknown>,
+  log: (message: string, detail?: unknown) => void
+): Promise<void> {
+  const sessionId = vars[SESSION_VAR]
+  if (typeof sessionId !== 'string') return
+  const session = browserPool.get(sessionId)
+  if (!session) return
+  try {
+    await logPendingPopups(session.getPage(), log)
+  } catch {
+    // 页面已崩溃 / 会话已回收：日志上报失败不能影响运行
+  }
+}
+
 export async function acquirePage(ctx: RunContext): Promise<Page> {
   const cached = ctx.vars[SESSION_VAR]
   if (typeof cached === 'string') {
     const session = browserPool.get(cached)
-    if (session) return session.getPage()
+    if (session) {
+      const page = session.getPage()
+      // 节点开始前主动清扫一次（不只读日志）：常驻守卫的节拍可能正好错过
+      // 「弹窗刚弹出、紧接着就要点」的窗口，节点边界兜底扫一遍最稳
+      await sweepPopups(ctx, page, '节点执行前')
+      return page
+    }
     // 会话已关闭（页面崩溃/被关闭）：清掉缓存，重新开一个
     delete ctx.vars[SESSION_VAR]
   }
@@ -106,7 +158,34 @@ export async function acquirePage(ctx: RunContext): Promise<Page> {
     popupCloseSelectors: ctx.popupPolicy?.closeSelectors ?? []
   })
   ctx.vars[SESSION_VAR] = opened.sessionId
-  return browserPool.require(opened.sessionId).getPage()
+  const page = browserPool.require(opened.sessionId).getPage()
+  await sweepPopups(ctx, page, '节点执行前')
+  return page
+}
+
+/**
+ * 失败时的浮层诊断：返回「页面上仍可见的 dialog / modal / popup」摘要（无则 null）。
+ * 守卫对业务弹窗（带输入框 / 按钮无关闭语义）刻意不点，这里把挡路者告诉用户。
+ */
+export async function popupDiagnostics(vars: Record<string, unknown>): Promise<string | null> {
+  const sessionId = vars[SESSION_VAR]
+  if (typeof sessionId !== 'string') return null
+  const session = browserPool.get(sessionId)
+  if (!session) return null
+  try {
+    // 遍历所有 frame：业务系统的弹窗通常渲染在内容 iframe 里（如 #amzv-web）
+    const list = await diagnosePopups(session.getPage())
+    if (!list.length) return null
+    return list
+      .slice(0, 3)
+      .map((item) => {
+        const frame = item.frameUrl && !item.frameUrl.startsWith('about:') ? ` @ ${item.frameUrl.slice(0, 80)}` : ''
+        return `「${item.text}」(${item.cls})${frame}`
+      })
+      .join('；')
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -196,10 +275,10 @@ function screenshotDir(ctx: RunContext): string {
 }
 
 /**
- * 选择器插值：把 `{{input.xxx}}` 换成上游数据。
+ * 选择器插值：把 `{{run.xxx}}` 换成上游数据。
  *
  * 数据驱动的定位必须能在选择器里引用上游字段 —— 典型场景是「在数据表格里按订单号
- * 找到那一行」（`div.row:has-text("{{input.orderNo}}")`）。只支持静态选择器时，
+ * 找到那一行」（`div.row:has-text("{{run.orderNo}}")`）。只支持静态选择器时，
  * 批量处理只能写死某一条数据，「遍历一批单据」根本没法表达。
  *
  * 插值后仍有占位符说明上游缺数据：直接把缺失路径报出来，
@@ -281,7 +360,7 @@ async function adoptFrameScope(
 
 /**
  * 解析可选的 nth 配置：同一选择器命中多个元素时按 0 基序号取第 N 个。
- * 支持 {{input.xxx}} 模板（循环体里配合 __index / 「按文本找行号」的脚本输出
+ * 支持 {{run.xxx}} 模板（循环体里配合 __index / 「按文本找行号」的脚本输出
  * 实现左右两块的行号联动）。未配置返回 undefined；配置了但解析不出非负整数直接报错，
  * 不静默回退到第一个 —— 那等于把「点错行」伪装成「点对了」。
  */
@@ -487,7 +566,26 @@ function isOverlayBlock(error: unknown): boolean {
  *     会让「页面明明弹了错误提示，流程却当没发生」这类问题无从排查。
  */
 async function sweepPopups(ctx: RunContext, page: Page, reason: string): Promise<void> {
-  const closed = await dismissPopups(page)
+  /**
+   * 三路清扫，顺序即可信度：
+   *  1. 真实鼠标点击（识别交给页面脚本，点击走 CDP）——「日志说关了、画面里还在」
+   *     基本都是页面内合成事件点不动；真实点击与人工操作等价；
+   *  2. 页面常驻守卫主动扫一次（它已在页面里，成本低）；
+   *  3. 页面内脚本直接点（前两步都失败时的兜底）。
+   * 记录按「容器 + 控件」去重，避免一次清扫刷出好几条同义日志。
+   */
+  const collected = [
+    ...(await dismissPopupsByMouse(page)),
+    ...(await dismissPopups(page)),
+    ...(await sweepPopupsNow(page))
+  ]
+  const seen = new Set<string>()
+  const closed = collected.filter((item) => {
+    const key = `${item.containerSelector}|${item.controlSelector}|${item.container}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
   if (!closed.length) return
   /**
    * 日志必须带上「关掉的是哪个元素」：只说「关了 1 个弹窗」，用户既无法判断
@@ -605,7 +703,7 @@ export const browserFillExecutor: NodeExecutor = {
     const page = await acquirePage(ctx)
     const selector = selectorOf(ctx, node.config.selector)
     const raw = node.config.value
-    // 支持上游数据注入：值形如 {{input.xxx}} 时从上下文取值
+    // 支持上游数据注入：值形如 {{run.xxx}} 时从上下文取值
     const value = resolveTemplate(String(raw ?? ''), ctx)
     const timeout = numeric(node.config.timeoutMs, ctx.defaultTimeoutMs)
     const target = await resolveLocator(page, node.config, selector, {
@@ -1067,7 +1165,7 @@ export const browserDownloadExecutor: NodeExecutor = {
  *
  * base64 里可能夹带换行（邮件 / JSON 里常见），统一剔除后再解码。
  *
- * 兜底：上游常把 html2png 的返回对象整体插进来（`{{input.img}}` 指向
+ * 兜底：上游常把 html2png 的返回对象整体插进来（`{{run.img}}` 指向
  * `{image, path, width, height}` 而非 `.image`），模板引擎 JSON.stringify 后
  * data URL 被裹在中间 —— base64 解码器会跳过非法字符继续解码，`{"image":"`
  * 与 `data:image/png;base64,` 里的合法字符恰好凑成 24 个（6 组），
@@ -1125,7 +1223,7 @@ function inlineUploadName(
  * Playwright 也接管不了；setInputFiles 对隐藏输入框同样有效。
  *
  * 两种来源：
- *  - `filePath`：本地绝对路径，多文件用换行 / 逗号分隔（支持 {{input.xxx}}）；
+ *  - `filePath`：本地绝对路径，多文件用换行 / 逗号分隔（支持 {{run.xxx}}）；
  *  - `fileBase64`：上游直接给文件内容（如接口返回的图片 base64）。
  *    setInputFiles 只接受路径，所以先落到本次运行的 `uploads/` 再交给它 ——
  *    落盘而非内存 Buffer 的代价很小，换来的是运行产物可回看（这次到底传了什么）。

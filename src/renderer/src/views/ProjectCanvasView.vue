@@ -12,12 +12,13 @@
  * 这里刻意订阅自己的事件流，而不复用 run store 的 timeline —— timeline 有 300 条上限，
  * 编排运行的内层步骤事件很容易把外层的环节事件挤掉。
  */
-import type { NodeStatus, ProjectIssue, RunEvent, RunStatus, WorkflowType } from '@shared/types'
+import type { NodeStatus, ProjectCanvas as ProjectCanvasSpec, ProjectCanvasNode, ProjectIssue, RunEvent, RunStatus, WorkflowType } from '@shared/types'
 import Sidebar from 'primevue/sidebar'
 import SidebarAside from 'primevue/sidebaraside'
 import SidebarPanel from 'primevue/sidebarpanel'
 import SidebarSpacer from 'primevue/sidebarspacer'
 import ContextBar from '@/components/shell/ContextBar.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import SplitHandle from '@/components/shell/SplitHandle.vue'
 import ProjectPalette from '@/components/project/ProjectPalette.vue'
 import ProjectCanvas from '@/components/project/ProjectCanvas.vue'
@@ -132,12 +133,17 @@ const running = computed(() => runStatus.value === 'running')
 const failedSteps = computed(() => steps.value.filter((step) => step.status === 'failed'))
 
 const statusLabel = computed(() => {
-  const status = store.status
-  return status === 'published'
-    ? t('project.inspector.published')
-    : status === 'tested'
-      ? t('project.inspector.tested')
-      : t('project.inspector.draft')
+  const projectId = store.project?.id
+  const active =
+    !!projectId &&
+    run.instances.some(
+      (instance) =>
+        instance.projectId === projectId &&
+        !instance.isTest &&
+        (instance.status === 'running' || instance.status === 'queued' || instance.status === 'paused')
+    )
+  if (active) return t('project.inspector.running')
+  return store.status === 'published' ? t('project.inspector.published') : t('project.inspector.draft')
 })
 
 /* ---------------- 加载 ---------------- */
@@ -153,6 +159,7 @@ async function load(): Promise<void> {
     }
     selectedKey.value = null
     await loadRecordedRun(project.lastTestRunId)
+    resetUndo()
   } finally {
     loading.value = false
   }
@@ -288,11 +295,135 @@ function addProject(projectId: string): void {
   }
 }
 
-/** 画布内按 Del 删除节点块：与右侧检查器的「移除节点」同一套语义（连带删掉相关连线） */
+/**
+ * 画布内按 Del 删除节点块：与右侧检查器的「移除节点」同一套语义（连带删掉相关连线）。
+ * workflow 节点先弹确认：可选连工作流本体（含 AI 卡片）一起删除——否则会出现
+ * 「画布删了、工作流库和聊天页 AI 卡片还在」的残留。被其他项目引用时服务端拦截，退回仅移除。
+ */
 function removeNode(nodeKey: string): void {
   if (!nodeKey) return
+  const node = store.canvas.nodes.find((item) => item.nodeKey === nodeKey)
+  if (node?.kind === 'workflow' && node.workflowId) {
+    pendingRemove.value = {
+      nodeKey,
+      workflowId: node.workflowId,
+      name: workflowStore.summaries.find((s) => s.id === node.workflowId)?.name ?? ''
+    }
+    return
+  }
   store.removeNode(nodeKey)
   if (selectedKey.value === nodeKey) selectedKey.value = null
+  ui.toast(t('project.inspector.nodeRemoved'), 'neutral')
+}
+
+/* ---------------- 撤销（Ctrl+Z）与复制粘贴（Ctrl+C / Ctrl+V） ----------------
+ *
+ * 撤销 = 画布结构快照栈：watch 画布（nodes/edges/control.body 深层）每次变更后压一份
+ * JSON 快照，load 重置；Ctrl+Z 弹出栈顶、恢复到前一份（不做重做）。快照是纯文本，
+ * 循环体编辑（body 内加删节点/连线）也在覆盖范围——凡动了画布结构都能撤。
+ * 复制粘贴 = 单节点剪贴板：workflow/project 引用同源 id，control 连循环体一起复制；
+ * 粘贴不带连线（出边指向旧下游，语义混乱），落点 = 原位 + 对角偏移。
+ */
+const MAX_UNDO = 50
+const undoStack: string[] = []
+/** 撤销恢复本身也是一次画布写入：置位跳过该次压栈（watch 回调里复位） */
+let undoSkip = false
+/** Ctrl+C 的节点剪贴板（深拷贝，含 control 循环体） */
+let clipboard: ProjectCanvasNode | null = null
+
+function snapshotOf(): string {
+  return JSON.stringify({ nodes: store.canvas.nodes, edges: store.canvas.edges })
+}
+
+function pushUndo(): void {
+  const snap = snapshotOf()
+  if (undoStack.length && undoStack[undoStack.length - 1] === snap) return
+  undoStack.push(snap)
+  if (undoStack.length > MAX_UNDO) undoStack.shift()
+}
+
+/** 画布任何结构变更（含循环体内部）后压快照；撤销恢复引发的写入跳过 */
+watch(
+  () => store.canvas,
+  () => {
+    if (undoSkip) {
+      undoSkip = false
+      return
+    }
+    pushUndo()
+  },
+  { deep: true }
+)
+
+/** load / 切换项目后重置撤销栈：当前画布即「初始状态」 */
+function resetUndo(): void {
+  undoStack.length = 0
+  undoSkip = false
+  pushUndo()
+}
+
+function undo(): void {
+  if (undoStack.length <= 1) return
+  undoStack.pop()
+  const snap = undoStack[undoStack.length - 1]
+  if (!snap || !store.project) return
+  const parsed = JSON.parse(snap) as { nodes: ProjectCanvasNode[]; edges: ProjectCanvasSpec['edges'] }
+  undoSkip = true
+  store.replaceCanvas(parsed.nodes, parsed.edges)
+}
+
+function copySelected(): void {
+  const key = selectedKey.value
+  if (!key) return
+  const node = store.canvas.nodes.find((item) => item.nodeKey === key)
+  if (!node) return
+  clipboard = JSON.parse(JSON.stringify(node)) as ProjectCanvasNode
+}
+
+function pasteCopied(): void {
+  if (!clipboard || !store.project) return
+  const nodeKey = store.duplicateNode(clipboard.nodeKey, { x: 36, y: 36 })
+  if (nodeKey) selectedKey.value = nodeKey
+}
+
+/* ---------------- 移除工作流节点：可选连本体一起删 ---------------- */
+
+const pendingRemove = ref<{ nodeKey: string; workflowId: string; name: string } | null>(null)
+const removeBusy = ref(false)
+
+/** 确认删除：工作流本体删掉后 workflowChanged 广播会让聊天页 AI 卡片栏同步消失 */
+async function confirmWorkflowRemove(): Promise<void> {
+  const target = pendingRemove.value
+  if (!target) return
+  removeBusy.value = true
+  try {
+    const result = await workflowStore.remove(target.workflowId)
+    pendingRemove.value = null
+    store.removeNode(target.nodeKey)
+    if (selectedKey.value === target.nodeKey) selectedKey.value = null
+    if (result.removed) {
+      ui.toast(t('project.inspector.workflowDeleted', { name: target.name }), 'neutral')
+    } else {
+      ui.toast(t('project.inspector.workflowBlocked'), 'warning', result.blockedBy.join('、'))
+    }
+  } catch (error) {
+    ui.toast(
+      t('project.inspector.workflowDeleteFailed'),
+      'danger',
+      error instanceof Error ? error.message : String(error)
+    )
+  } finally {
+    removeBusy.value = false
+  }
+}
+
+/** 取消（含点遮罩/ESC）：仅移除节点，工作流本体与 AI 卡片保留 */
+function cancelWorkflowRemove(): void {
+  const target = pendingRemove.value
+  pendingRemove.value = null
+  if (!target) return
+  store.removeNode(target.nodeKey)
+  if (selectedKey.value === target.nodeKey) selectedKey.value = null
   ui.toast(t('project.inspector.nodeRemoved'), 'neutral')
 }
 
@@ -645,7 +776,8 @@ async function runExport(): Promise<void> {
 
       <div class="flex flex-1 min-w-0 min-h-0 flex-col">
         <ProjectCanvas ref="canvasRef" :states="store.nodeStates" :statuses="statuses" :errors="errors"
-          :selected-key="selectedKey" @select="select" @remove="removeNode" />
+          :selected-key="selectedKey" @select="select" @remove="removeNode"
+          @undo="undo" @copy="copySelected" @paste="pasteCopied" />
 
         <template v-if="outputOpen">
           <SplitHandle v-model="outputHeight" orientation="horizontal" :min="150" :max="560" reverse />
@@ -659,8 +791,17 @@ async function runExport(): Promise<void> {
       <SplitHandle v-model="inspectorWidth" :min="280" :max="520" reverse />
 
       <ProjectInspector :style="{ width: `${inspectorWidth}px` }" :selected-key="selectedKey" :steps="steps"
-        :statuses="statuses" :run-id="activeRunId" @select="select" @open-body="openBodyEditor" />
+        :statuses="statuses" :run-id="activeRunId" @select="select" @open-body="openBodyEditor"
+        @remove="removeNode" />
     </div>
+
+    <!-- 移除工作流节点确认：可选连工作流本体（含 AI 卡片）一起删；取消=仅移除节点 -->
+    <ConfirmDialog :open="!!pendingRemove" danger :busy="removeBusy"
+      :title="t('project.inspector.removeWorkflowTitle')"
+      :description="t('project.inspector.removeWorkflowDesc', { name: pendingRemove?.name ?? '' })"
+      :confirm-text="t('project.inspector.removeWorkflowConfirm')"
+      :cancel-text="t('project.inspector.removeWorkflowCancel')"
+      @cancel="cancelWorkflowRemove" @confirm="confirmWorkflowRemove" />
 
     <!-- 新增画布节点：工作流选类型创建后入画布；控制流直接入画布（不必绕道空间面板） -->
     <UiDialog :open="createOpen" :title="t('project.view.createTitle')" :description="t('project.view.createDesc')"

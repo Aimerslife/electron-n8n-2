@@ -35,7 +35,9 @@ export const useLogStore = defineStore('log', () => {
     projectId: null,
     keyword: '',
     onlyFailures: false,
-    isTest: false,
+    // 默认展示全部（含测试运行）：绝大多数人只跑过「测试运行」，
+    // 默认只看正式运行会让日志中心像「什么都没记录」；筛选 chip 仍可切「仅测试 / 仅正式」
+    isTest: null,
     limit: 100,
     offset: 0
   })

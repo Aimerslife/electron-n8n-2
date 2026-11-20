@@ -4,7 +4,7 @@
  */
 import type { PortDef, WorkflowType } from './types'
 
-export type NodeGroup = 'script' | 'http' | 'browser' | 'flow' | 'datasource' | 'render' | 'custom' | 'manual'
+export type NodeGroup = 'script' | 'http' | 'browser' | 'flow' | 'datasource' | 'render' | 'custom' | 'manual' | 'ai'
 
 /**
  * 节点图标名。
@@ -94,14 +94,14 @@ const FRAME_FIELD: NodeFieldSpec = {
  * 元素序号（nth）：同一选择器命中多个元素时按 0 基序号取第 N 个。
  * 典型场景：页面把「订单信息」与「操作区」拆成两个平行块，任何选择器都无法跨容器
  * 按内容联动 —— 循环体里先用脚本按 $item.orderNo 在左侧行文本里算出行号，这里填
- * {{input.rowNo}}；两块顺序恰好一致时也可直接用迭代下标 {{input.__index}}。
+ * {{run.rowNo}}；两块顺序恰好一致时也可直接用迭代下标 {{run.__index}}。
  */
 const NTH_FIELD: NodeFieldSpec = {
   key: 'nth',
   label: '元素序号（第 N 个）',
   kind: 'text',
-  placeholder: '{{input.rowNo}}',
-  hint: '可选，留空 = 第一个。0 基序号，支持 {{input.xxx}}：循环体里配合脚本输出的行号，或迭代下标 __index 做左右两块的行号联动'
+  placeholder: '{{run.rowNo}}',
+  hint: '可选，留空 = 第一个。0 基序号，支持 {{run.xxx}}：循环体里配合脚本输出的行号，或迭代下标 __index 做左右两块的行号联动'
 }
 
 export const NODE_SPECS: NodeSpec[] = [
@@ -135,12 +135,12 @@ export const NODE_SPECS: NodeSpec[] = [
     label: 'JS 数据加工',
     group: 'script',
     icon: 'code',
-    description: '在沙盒中运行 JavaScript，读取 input 与内置数据源；可 await html2png(html) 内建截图，返回加工后的数据与图片',
+    description: '在沙盒中运行 JavaScript，读取 input 与内置数据源；可 await fetch(url) 发起请求、await html2png(html) 内建截图，返回加工后的数据与图片',
     supportedIn: ['script'],
     inputs: ANY_IN,
     outputs: [{ key: 'result', label: '返回值', dataType: 'any' }],
     defaultConfig: {
-      code: '// input 为上一步数据；配置了数据源时 source 即读取结果\n// return 的值会传给下一步\n// 内建 API：const png = await html2png(html, { width: 1280, scale: 2 }) → { image, path, width, height }\n\nreturn {\n  received: input,\n  rows: source,\n  ok: true\n}',
+      code: '// input 为工作流入参（全局，含循环体）；run 为上一步数据（循环体首节点是当前迭代项）\n// 配置了数据源时 source 即读取结果；$item 仅循环体内有值（当前迭代项）\n// return 的值会传给下一步\n// 内建 API：const res = await fetch(url, { method, headers, body }) → { ok, status, headers, json(), text() }\n// 内建截图：const png = await html2png(html, { width: 1280, scale: 2 }) → { image, path, width, height }\n\nreturn {\n  received: input,\n  rows: source,\n  ok: true\n}',
       timeoutMs: 10000,
       memoryMb: 512,
       dataSourceId: '',
@@ -152,7 +152,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '脚本',
         kind: 'code',
         required: true,
-        hint: '可用变量：input（上游数据）、source（数据源读取结果）；通过 return 输出'
+        hint: '可用变量：input（上游数据）、run（本次运行入参）、source（数据源读取结果）；通过 return 输出'
       },
       // 数据源属于加工节点的一部分，不再单独建节点
       {
@@ -250,14 +250,61 @@ export const NODE_SPECS: NodeSpec[] = [
         key: 'preRequestScript',
         label: '请求前脚本',
         kind: 'code',
-        hint: 'input.request = { method, url, headers, body }；return 的对象可改写请求'
+        hint: 'input.request = { method, url, headers, body }（run 为本次运行入参）；return 的对象可改写请求'
       },
       {
         key: 'postResponseScript',
         label: '响应后脚本',
         kind: 'code',
-        hint: 'input.response = { status, headers, body, raw, cookies }；return 的对象合并进输出'
+        hint: 'input.response = { status, headers, body, raw, cookies }（run 为本次运行入参）；return 的对象合并进输出'
       }
+    ]
+  },
+  {
+    type: 'ai.chat',
+    label: 'AI 调用',
+    group: 'ai',
+    icon: 'comment',
+    description:
+      '运行中途调用大模型：把上游数据交给 AI 摘要 / 分类 / 抽取 / 判断，回答文本经 content 端口流向下游',
+    supportedIn: ['page'],
+    inputs: ANY_IN,
+    outputs: [
+      { key: 'content', label: '回答', dataType: 'string' },
+      { key: 'model', label: '模型', dataType: 'string' },
+      { key: 'usage', label: '用量', dataType: 'object' }
+    ],
+    defaultConfig: {
+      system: '',
+      prompt: '',
+      model: '',
+      temperature: 0.3,
+      timeoutMs: 120000
+    },
+    fields: [
+      {
+        key: 'system',
+        label: '系统提示',
+        kind: 'textarea',
+        placeholder: '你是一个数据整理助手…',
+        hint: '设定角色与输出要求；留空则不发送系统消息'
+      },
+      {
+        key: 'prompt',
+        label: '提示词',
+        kind: 'textarea',
+        required: true,
+        placeholder: '总结以下内容，输出一句话：{{run.body}}',
+        hint: '支持 {{run.xxx}} / {{input.xxx}} / {{env.KEY}} 注入上游数据与环境变量'
+      },
+      {
+        key: 'model',
+        label: '模型',
+        kind: 'text',
+        placeholder: '留空跟随设置默认（支持自动故障转移）'
+      },
+      { key: 'temperature', label: '温度', kind: 'number', hint: '0~2，越低越稳定；抽取类任务建议 0~0.3' },
+      { key: 'timeoutMs', label: '超时（毫秒）', kind: 'number', hint: '单次请求超时，推理型模型建议放宽' }
     ]
   },
   {
@@ -276,7 +323,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: 'URL',
         kind: 'text',
         required: true,
-        hint: '支持 {{input.xxx}} 注入上游数据'
+        hint: '支持 {{run.xxx}} 注入上游数据'
       },
       {
         key: 'waitUntil',
@@ -312,7 +359,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '选择器',
         kind: 'selector',
         required: true,
-        hint: 'Playwright 选择器引擎语法；支持 {{input.xxx}} 注入上游数据（如 div.row:has-text("{{input.orderNo}}")）。拾取时会附带备用候选，运行期失效自动逐级降级'
+        hint: 'Playwright 选择器引擎语法；支持 {{run.xxx}} 注入上游数据（如 div.row:has-text("{{run.orderNo}}")）。拾取时会附带备用候选，运行期失效自动逐级降级'
       },
       FRAME_FIELD,
       NTH_FIELD,
@@ -346,7 +393,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '选择器',
         kind: 'selector',
         required: true,
-        hint: 'Playwright 选择器引擎语法；支持 {{input.xxx}} 注入上游数据（如 div.row:has-text("{{input.orderNo}}")）。拾取时会附带备用候选，运行期失效自动逐级降级'
+        hint: 'Playwright 选择器引擎语法；支持 {{run.xxx}} 注入上游数据（如 div.row:has-text("{{run.orderNo}}")）。拾取时会附带备用候选，运行期失效自动逐级降级'
       },
       FRAME_FIELD,
       NTH_FIELD,
@@ -355,7 +402,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '内容',
         kind: 'textarea',
         required: true,
-        hint: '支持 {{input.xxx}} 注入上游数据'
+        hint: '支持 {{run.xxx}} 注入上游数据'
       },
       { key: 'timeoutMs', label: '超时（毫秒）', kind: 'number' }
     ]
@@ -376,7 +423,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '选择器',
         kind: 'selector',
         required: true,
-        hint: '支持 {{input.xxx}} 注入上游数据（按上游数据定位元素）'
+        hint: '支持 {{run.xxx}} 注入上游数据（按上游数据定位元素）'
       },
       FRAME_FIELD,
       NTH_FIELD,
@@ -408,7 +455,7 @@ export const NODE_SPECS: NodeSpec[] = [
         key: 'selector',
         label: '选择器',
         kind: 'selector',
-        hint: '支持 {{input.xxx}} 注入上游数据（如表格行 div.row:has-text("{{input.orderNo}}")）'
+        hint: '支持 {{run.xxx}} 注入上游数据（如表格行 div.row:has-text("{{run.orderNo}}")）'
       },
       FRAME_FIELD,
       NTH_FIELD,
@@ -445,7 +492,7 @@ export const NODE_SPECS: NodeSpec[] = [
         key: 'selector',
         label: '选择器',
         kind: 'selector',
-        hint: '元素类模式使用。判断登录态请选「登录后才出现」的元素（头像 / 退出按钮）。支持 {{input.xxx}} 注入'
+        hint: '元素类模式使用。判断登录态请选「登录后才出现」的元素（头像 / 退出按钮）。支持 {{run.xxx}} 注入'
       },
       FRAME_FIELD,
       {
@@ -549,7 +596,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '选择器',
         kind: 'selector',
         required: true,
-        hint: '支持 {{input.xxx}} 注入上游数据（按上游数据定位元素）'
+        hint: '支持 {{run.xxx}} 注入上游数据（按上游数据定位元素）'
       },
       FRAME_FIELD,
       NTH_FIELD,
@@ -629,7 +676,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '文件输入框选择器',
         kind: 'selector',
         required: true,
-        hint: '必须是 <input type="file">；隐藏的输入框也能直接 setInputFiles。支持 {{input.xxx}} 注入'
+        hint: '必须是 <input type="file">；隐藏的输入框也能直接 setInputFiles。支持 {{run.xxx}} 注入'
       },
       FRAME_FIELD,
       NTH_FIELD,
@@ -637,20 +684,20 @@ export const NODE_SPECS: NodeSpec[] = [
         key: 'filePath',
         label: '本地文件',
         kind: 'file',
-        hint: '绝对路径；多个文件用换行分隔。支持 {{input.xxx}} 注入。与「文件内容」二选一'
+        hint: '绝对路径；多个文件用换行分隔。支持 {{run.xxx}} 注入。与「文件内容」二选一'
       },
       {
         key: 'fileBase64',
         label: '文件内容（base64）',
         kind: 'textarea',
-        hint: '上游直接给文件字节时用这个：支持 {{input.imageBase64}}，可带 data:image/png;base64, 前缀。与「本地文件」二选一'
+        hint: '上游直接给文件字节时用这个：支持 {{run.imageBase64}}，可带 data:image/png;base64, 前缀。与「本地文件」二选一'
       },
       {
         key: 'fileName',
         label: '上传后的文件名',
         kind: 'text',
-        placeholder: '{{input.orderNo}}.png',
-        hint: '仅内联内容使用。页面上显示的文件名就是它（常被用来断言上传成功），支持 {{input.xxx}}；留空按内容类型生成'
+        placeholder: '{{run.orderNo}}.png',
+        hint: '仅内联内容使用。页面上显示的文件名就是它（常被用来断言上传成功），支持 {{run.xxx}}；留空按内容类型生成'
       },
       { key: 'timeoutMs', label: '超时（毫秒）', kind: 'number' }
     ]
@@ -685,6 +732,37 @@ export const NODE_SPECS: NodeSpec[] = [
     ]
   },
   {
+    type: 'flow.vars',
+    label: '设置变量',
+    group: 'flow',
+    icon: 'database',
+    description: '把上游数据与页面数据合并进运行变量表，后续任意节点用 {{vars.键名}} 引用',
+    /**
+     * 只在页面工作流开放：变量节点的价值是「让页面数据活过多跳」，
+     * 而请求流 / 加工流的画布不支持手工接线（节点类型固定、顺序执行），
+     * 它们的数据靠上一节点的输入端口逐跳传递已经够用。
+     */
+    supportedIn: ['page'],
+    inputs: ANY_IN,
+    outputs: [
+      { key: 'values', label: '本次设置的变量', dataType: 'object' },
+      { key: 'vars', label: '全部变量', dataType: 'object' }
+    ],
+    defaultConfig: {
+      payload: 'orderNo={{run.orderNo}}\npageStatus={{run.value}}'
+    },
+    fields: [
+      {
+        key: 'payload',
+        label: '变量内容',
+        kind: 'code',
+        required: true,
+        placeholder: 'orderNo={{run.orderNo}}',
+        hint: '两种写法：每行一个「键=值」，或整段写成一个 JSON 对象。值里的 {{run.x}} / {{vars.x}} / {{env.X}} 会被替换；某个值只由一个占位符构成时保留原始类型（数组 / 对象 / 数字不会变成字符串）。同名键覆盖、其余变量保留。后续节点在文本字段里写 {{vars.键名}}，条件分支 / 循环的表达式里直接写 vars.键名'
+      }
+    ]
+  },
+  {
     type: 'flow.branch',
     label: '条件分支',
     group: 'flow',
@@ -700,14 +778,14 @@ export const NODE_SPECS: NodeSpec[] = [
       { key: 'true', label: '满足', dataType: 'any' },
       { key: 'false', label: '不满足', dataType: 'any' }
     ],
-    defaultConfig: { expression: 'input?.ok === true', timeoutMs: 5000 },
+    defaultConfig: { expression: 'run?.ok === true', timeoutMs: 5000 },
     fields: [
       {
         key: 'expression',
         label: '条件表达式',
         kind: 'text',
         required: true,
-        hint: '可用变量：input（上游数据）。结果为真走「满足」出口，否则走「不满足」'
+        hint: '可用变量：input（工作流入参，全局含循环体）、run（本节点上游数据，最近一跳）、vars（「设置变量」写入的变量表）。结果为真走「满足」出口，否则走「不满足」'
       },
       { key: 'timeoutMs', label: '求值超时（毫秒）', kind: 'number', hint: '默认 5000' }
     ]
@@ -724,14 +802,14 @@ export const NODE_SPECS: NodeSpec[] = [
       { key: 'each', label: '循环体', dataType: 'any' },
       { key: 'done', label: '完成', dataType: 'any' }
     ],
-    defaultConfig: { items: 'input', maxIterations: 100, continueOnError: false },
+    defaultConfig: { items: 'run', maxIterations: 100, continueOnError: false },
     fields: [
       {
         key: 'items',
         label: '数组表达式',
         kind: 'text',
         required: true,
-        hint: '可用变量：input（上游数据）。结果必须是数组，例如 input.list'
+        hint: '可用变量：run（本节点上游数据，最近一跳）、input（工作流入参，全局含循环体）、vars（「设置变量」写入的变量表）。结果必须是数组，例如 run.list'
       },
       { key: 'maxIterations', label: '最大迭代次数', kind: 'number', hint: '默认 100，超出直接报错' },
       {
@@ -837,7 +915,8 @@ export const NODE_GROUP_LABEL: Record<NodeGroup, string> = {
   datasource: '数据源',
   render: '渲染',
   custom: '自定义',
-  manual: '人工'
+  manual: '人工',
+  ai: 'AI'
 }
 
 /* ---------------- 自定义节点（P2 开放）：用户在沙盒语义里定义的可复用节点 ---------------- */

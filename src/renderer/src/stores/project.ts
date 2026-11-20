@@ -13,29 +13,26 @@ import type {
   ProjectValidation,
   Workflow,
   WorkflowSummary,
-  WorkflowType,
-  WorkflowVersion
+  WorkflowType
 } from '@shared/types'
 import { PROJECT_PORTS, controlPorts, deriveWorkflowPorts, findPort, type WorkflowPorts } from '@shared/port'
 import { api } from '@/lib/api'
 import { deepClone } from '@/lib/clone'
 
-/** 画布节点的解析结果：工作流 / 子项目 / 控制节点 + 端口 + 快照状态 */
+/**
+ * 画布节点的解析结果：工作流 / 子项目 / 控制节点 + 端口。
+ * 工作流没有「发布快照」概念（运行一律读当前草稿），所以这里不带任何版本锁定字段。
+ */
 export interface ProjectNodeState {
   nodeKey: string
   kind: 'workflow' | 'project' | 'control'
   workflowId: string | null
   /** kind = project 时指向被嵌套的项目 */
   projectId: string | null
-  versionId: string | null
   workflow: Workflow | null
   name: string
   type: WorkflowType | null
   ports: WorkflowPorts
-  /** 命中的快照版本号（versionId 失效时为 null） */
-  pinnedVersion: number | null
-  /** 工作流草稿比锁定快照更新 */
-  draftBehind: boolean
   /** kind = control 时的控制流配置 */
   control: ProjectControlConfig | null
 }
@@ -62,12 +59,10 @@ export const useProjectStore = defineStore('project', () => {
   const issues = computed<ProjectIssue[]>(() => validation.value.issues)
   const errorCount = computed(() => issues.value.filter((issue) => issue.level === 'error').length)
   const warningCount = computed(() => issues.value.filter((issue) => issue.level === 'warning').length)
+  // 发布只要求画布无错误：不需要先跑测试（测试运行不改变项目状态），
+  // 已发布项目随时可以重新发布
   const canPublish = computed(
-    () =>
-      errorCount.value === 0 &&
-      // 已发布项目允许「重新发布」：引用的工作流发了新版本时需要重新锁定快照
-      (status.value === 'tested' || status.value === 'published') &&
-      canvas.value.nodes.length > 0
+    () => errorCount.value === 0 && canvas.value.nodes.length > 0
   )
 
   /** 端口查询：供画布连线校验使用（nodeKey + handleId → 端口定义） */
@@ -82,7 +77,7 @@ export const useProjectStore = defineStore('project', () => {
     return nodeStates.value[nodeKey]
   }
 
-  /** 重新解析画布上引用到的工作流 / 子项目（端口 / 快照状态） */
+  /** 重新解析画布上引用到的工作流 / 子项目（拿名字、类型与端口） */
   async function resolveNodes(): Promise<void> {
     const list = canvas.value.nodes
     const ids = [
@@ -97,17 +92,13 @@ export const useProjectStore = defineStore('project', () => {
           ])
       )
     ]
-    const detail = new Map<string, { workflow: Workflow | null; versions: WorkflowVersion[] }>()
+    const detail = new Map<string, Workflow | null>()
 
-    await Promise.all(
-      ids.map(async (id) => {
-        const [workflow, versions] = await Promise.all([
-          api.workflow.get(id).catch(() => null),
-          api.workflow.versions(id).catch(() => [] as WorkflowVersion[])
-        ])
-        detail.set(id, { workflow, versions })
-      })
-    )
+    // 只取工作流本体：不再查版本列表（快照概念已取消，白跑一轮 IPC 没意义）
+    await Promise.all(ids.map(async (id) => {
+      const workflow = await api.workflow.get(id).catch(() => null)
+      detail.set(id, workflow)
+    }))
 
     /** 生成引用节点（workflow / project）的状态；bodyKey 传入时用于循环体内的节点 */
     const buildRefState = (node: ProjectCanvas['nodes'][number], bodyKey: string | null): ProjectNodeState => {
@@ -118,31 +109,23 @@ export const useProjectStore = defineStore('project', () => {
           kind: 'project',
           workflowId: null,
           projectId: node.projectId,
-          versionId: null,
           workflow: null,
           name: nested?.name ?? '已删除的项目',
           type: null,
           ports: PROJECT_PORTS,
-          pinnedVersion: null,
-          draftBehind: false,
           control: null
         }
       }
-      const found = detail.get(node.workflowId ?? '')
-      const workflow = found?.workflow ?? null
-      const version = found?.versions.find((item) => item.id === node.versionId) ?? null
+      const workflow = detail.get(node.workflowId ?? '') ?? null
       return {
         nodeKey: bodyKey ? `${bodyKey}//${node.nodeKey}` : node.nodeKey,
         kind: 'workflow',
         workflowId: node.workflowId,
         projectId: null,
-        versionId: node.versionId,
         workflow,
         name: workflow?.name ?? '已删除的工作流',
         type: workflow?.type ?? null,
         ports: deriveWorkflowPorts(workflow),
-        pinnedVersion: version?.version ?? null,
-        draftBehind: !!(workflow && version && workflow.updatedAt > version.publishedAt),
         control: null
       }
     }
@@ -158,13 +141,10 @@ export const useProjectStore = defineStore('project', () => {
           kind: 'control',
           workflowId: null,
           projectId: null,
-          versionId: null,
           workflow: null,
           name: control?.name || (control?.type === 'if' ? '条件节点' : '循环节点'),
           type: null,
           ports,
-          pinnedVersion: null,
-          draftBehind: false,
           control
         }
         for (const inner of control?.body?.nodes ?? []) {
@@ -292,7 +272,7 @@ export const useProjectStore = defineStore('project', () => {
         ? {
             type: 'for',
             name: display ?? '循环节点',
-            items: 'input',
+            items: 'run',
             maxIterations: 100,
             continueOnError: false,
             body: { nodes: [], edges: [] }
@@ -438,6 +418,33 @@ export const useProjectStore = defineStore('project', () => {
     scheduleSave()
   }
 
+  /**
+   * 复制画布节点（Ctrl+V 粘贴）：workflow/project 引用同源 id（同一工作流可多处引用），
+   * control 深拷贝（循环体 body 一并复制）；新 nodeKey，位置 = 原位 + 偏移。返回新 nodeKey。
+   */
+  function duplicateNode(
+    nodeKey: string,
+    offset: { x: number; y: number }
+  ): string | null {
+    if (!project.value) return null
+    const node = project.value.canvas.nodes.find((item) => item.nodeKey === nodeKey)
+    if (!node) return null
+    const copy = deepClone(node)
+    copy.nodeKey = newKey('pk')
+    copy.position = { x: node.position.x + offset.x, y: node.position.y + offset.y }
+    project.value.canvas.nodes.push(copy)
+    void resolveNodes().then(() => scheduleSave())
+    return copy.nodeKey
+  }
+
+  /** 撤销恢复：整体替换画布 nodes/edges（快照栈回调），节点解析与防抖落盘照常走 */
+  function replaceCanvas(nodes: ProjectCanvas['nodes'], edges: ProjectCanvas['edges']): void {
+    if (!project.value) return
+    project.value.canvas.nodes = nodes
+    project.value.canvas.edges = edges
+    void resolveNodes().then(() => scheduleSave())
+  }
+
   /** 画布变化后工作流列表可能也变了（例如删掉最后一个引用），刷新一下可选项 */
   async function refreshWorkflows(): Promise<void> {
     workflows.value = await api.workflow.list({ includeArchived: false })
@@ -483,6 +490,8 @@ export const useProjectStore = defineStore('project', () => {
     outPort,
     inPort,
     stateOf,
+    duplicateNode,
+    replaceCanvas,
     resolveNodes,
     refreshValidation,
     refreshWorkflows,

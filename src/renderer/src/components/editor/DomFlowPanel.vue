@@ -40,6 +40,8 @@ const props = defineProps<{
   loading: boolean
   /** 页面已导航：当前结构是旧快照 */
   stale?: boolean
+  /** 快照所属文档：空 = 主文档，非空 = iframe 选择器链 */
+  framePath?: string[]
 }>()
 
 const emit = defineEmits<{
@@ -50,12 +52,16 @@ const emit = defineEmits<{
       kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'
     }
   ]
-  /** 悬停/选中联动：在页面中高亮；第二个参数表示是否需要滚动到元素 */
-  hover: [cssPath: string | null, scroll?: boolean]
+  /** 悬停/选中联动：在页面中高亮；第二参数表示是否需要滚动，第三参数是精确树路径 */
+  hover: [cssPath: string | null, scroll?: boolean, treePath?: string | null]
   refresh: []
+  /** 从 iframe 结构切回主文档 */
+  main: []
 }>()
 
 const MAX_VISIBLE = 600
+/** 定位命中被截断时放宽渲染上限：只为了让目标节点（及它的祖先）能出现在画布上 */
+const MAX_VISIBLE_LOCATED = 2000
 /** 自动展开的节点预算：在预算内尽量多展开几层，避免一打开只看到 <html> */
 const AUTO_EXPAND_BUDGET = 160
 
@@ -76,6 +82,24 @@ const notFound = ref(false)
 /** 每次重新解析自增：保证「同一页面刷新」也会重建节点（key 会重复） */
 const parseSeq = ref(0)
 let fitTimer: number | undefined
+/** 本次解析后是否已经定位过：是则不让「初始视口对齐」覆盖定位结果 */
+let locatedSinceParse = false
+/** 当前快照所属 iframe 链（空 = 主文档），只用于展示 */
+const frameLabel = computed(() => (props.framePath ?? []).join(' >> '))
+
+/**
+ * 结构块 → 页面高亮。
+ * iframe 快照里的 treePath/cssPath 都是 frame 内部路径，交给 PageEditorView 时连同 framePath
+ * 一起下传，由主进程在同一个 frame 里解析 —— 早期这里直接跳过，导致 iframe 页面点结构块没反应。
+ */
+function highlightPage(
+  cssPath: string | null,
+  treePath: string | null,
+  scroll?: boolean
+): void {
+  if (!cssPath && !treePath) return
+  emit('hover', cssPath, scroll === true, treePath)
+}
 
 const filter = computed({
   get: () => inspector.filter,
@@ -111,8 +135,25 @@ const allVisible = computed(() => {
   return collectVisibleNodes(tree.value.root, inspector.expanded)
 })
 
-const visibleNodes = computed(() => allVisible.value.slice(0, MAX_VISIBLE))
-const clipped = computed(() => allVisible.value.length > MAX_VISIBLE)
+/**
+ * 被定位节点在完整可见列表里的下标。
+ * 展开祖先会连带出兄弟分支（典型：展开 tbody 一下冒出几百行），
+ * 按 600 截断后目标很可能正好落在截断线之外 —— 那会让「联动」表现为完全没反应。
+ */
+const locatedIndex = computed(() => {
+  const target = inspector.selected
+  if (!target) return -1
+  return allVisible.value.findIndex((node) => node.treePath === target)
+})
+
+/** DFS 前序保证祖先一定排在子孙之前：放宽到目标下标即可保证祖先链完整 */
+const visibleLimit = computed(() => {
+  if (locatedIndex.value < MAX_VISIBLE) return MAX_VISIBLE
+  return Math.min(locatedIndex.value + 1, MAX_VISIBLE_LOCATED)
+})
+
+const visibleNodes = computed(() => allVisible.value.slice(0, visibleLimit.value))
+const clipped = computed(() => allVisible.value.length > visibleLimit.value)
 
 /* ---------------- 图节点 / 边 ---------------- */
 function toggleNode(treePath: string): void {
@@ -278,8 +319,10 @@ async function locatePending(): Promise<void> {
 
   centerOn(keyByPath.get(found.node.treePath) ?? found.node.key)
   inspector.flashNode(found.node.treePath)
+  // 定位过就把视口交出去：稍后的「钉根节点/全览」不能把画面拉回去
+  locatedSinceParse = true
   // 用户刚点的就是这个元素，不要再 scrollIntoView（会把页面顶走）
-  emit('hover', found.node.cssPath)
+  highlightPage(found.node.cssPath, found.node.treePath)
 }
 
 /* ---------------- 解析：html 变一次只解析一次 ---------------- */
@@ -288,6 +331,7 @@ watch(
   async (html) => {
     if (!html) {
       window.clearTimeout(fitTimer)
+      locatedSinceParse = false
       tree.value = { root: null, nodeCount: 0, truncated: false }
       inspector.reset()
       flowNodes.value = []
@@ -296,6 +340,7 @@ watch(
     }
     tree.value = parseDomTree(html)
     parseSeq.value += 1
+    locatedSinceParse = false
     inspector.setExpanded(autoExpandPaths())
     inspector.select(null)
     notFound.value = false
@@ -305,10 +350,15 @@ watch(
     fitTimer = window.setTimeout(() => {
       fitTimer = undefined
       if (!tree.value.root) return
+      // 有待定位：视口交给定位逻辑，别先把画面钉到根节点
+      if (inspector.pendingLocate) {
+        void locatePending()
+        return
+      }
+      if (locatedSinceParse) return
       // 小树直接全览；大树把根节点钉在顶部、保持可读缩放，向下浏览即可
       if (visibleNodes.value.length <= 30) void fitView({ padding: 0.2, maxZoom: 0.95 })
       else placeRootAtTop()
-      if (inspector.pendingLocate) void locatePending()
     }, 60)
   },
   { immediate: true }
@@ -332,7 +382,7 @@ onBeforeUnmount(() => {
 function onNodeClick(payload: { node: Node }): void {
   const element = (payload.node.data as DomNodeData).el
   inspector.select(element.treePath)
-  emit('hover', element.cssPath, true)
+  highlightPage(element.cssPath, element.treePath, true)
 }
 
 function onNodeDoubleClick(payload: { node: Node }): void {
@@ -343,7 +393,7 @@ function onNodeDoubleClick(payload: { node: Node }): void {
 
 function onNodeEnter(payload: { node: Node }): void {
   const element = (payload.node.data as DomNodeData).el
-  emit('hover', element.cssPath)
+  highlightPage(element.cssPath, element.treePath)
 }
 
 function onNodeLeave(): void {
@@ -399,8 +449,12 @@ function act(kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'): void {
         {{ t('editor.dom.truncated') }}
       </span>
       <span v-if="clipped" class="min-w-0 truncate text-[var(--state-warning)]">
-        {{ t('editor.dom.clipped', { count: MAX_VISIBLE }) }}
+        {{ t('editor.dom.clipped', { count: visibleLimit }) }}
       </span>
+      <button v-if="framePath?.length" class="min-w-0 truncate text-[var(--state-warning)] hover:underline"
+        :title="t('editor.dom.frameHint')" @click="emit('main')">
+        {{ t('editor.dom.frameChip', { frame: frameLabel }) }}
+      </button>
       <span v-if="stale" class="flex-none whitespace-nowrap text-[var(--state-warning)]">
         {{ t('editor.dom.stale') }}
       </span>

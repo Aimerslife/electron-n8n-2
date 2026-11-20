@@ -7,9 +7,19 @@
  * 它不碰浏览器：LLM 生成的候选选择器真伪由调用方用 selector-gen 的页面回测把关，
  * 模型说「这是按钮」不算数，`locator.count()` 说了才算。
  */
-import { net, safeStorage } from 'electron'
+import { BrowserWindow, net, safeStorage } from 'electron'
+import { EVENT_CH } from '@shared/channels'
 import { getSettings } from './config.service'
+import {
+  FAILOVER_EXTRA,
+  isFailoverable,
+  isRetryableNetwork,
+  NETWORK_RETRIES,
+  RETRY_BASE_MS,
+  sleepMs
+} from './ai-errors'
 import { mainLog } from '../utils/logger'
+import type { AiNotice, AiTestConnectionPayload, AiTestResult } from '@shared/api'
 
 const TIMEOUT_MS = 30_000
 /** 候选上限：与提示词约定一致，防御性再截一次 */
@@ -18,6 +28,314 @@ const MAX_CANDIDATES = 5
 export function aiConfigured(): boolean {
   const { baseUrl, model, apiKeyEnc } = getSettings().ai
   return Boolean(baseUrl.trim() && model.trim() && apiKeyEnc)
+}
+
+/* ------------------------------------------------------------------ */
+/* 设置页「测试连接」                                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 最小连通性验证：发一条 max_tokens=5 的 ping，验证 baseUrl + 密钥 + 模型名三者组合可用，
+ * 并回显服务端响应里的真实模型名。刻意不走 chatCompletion——测试允许传输入框里
+ * 尚未保存的配置（明文 apiKey 一次性使用，即用即弃），且失败要返回可读原因而非抛异常。
+ */
+export async function testAiConnection(override?: AiTestConnectionPayload): Promise<AiTestResult> {
+  const saved = getSettings().ai
+  const baseUrl = (override?.baseUrl ?? saved.baseUrl).trim().replace(/\/+$/, '')
+  const model = (override?.model ?? saved.model).trim()
+  const key = override?.apiKey?.trim() || decryptApiKey(model)
+  if (!baseUrl || !model || !key) {
+    return { ok: false, error: '请先填写 Base URL、模型名和 API 密钥' }
+  }
+  const endpoint = `${baseUrl}/chat/completions`
+  const startedAt = Date.now()
+  try {
+    mainLog.info(`AI 连接测试 → ${endpoint}（model=${model}）`)
+    const response = await net.fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model,
+        temperature: 0,
+        max_tokens: 5,
+        messages: [{ role: 'user', content: 'ping' }]
+      }),
+      // 测试连接要快速反馈，超时远短于正式调用（30s）
+      signal: AbortSignal.timeout(12_000)
+    })
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => '')).slice(0, 300)
+      return { ok: false, error: `AI 服务返回 ${response.status}：${detail || response.statusText}` }
+    }
+    const data = (await response.json()) as { model?: string }
+    const latencyMs = Date.now() - startedAt
+    mainLog.info(`AI 连接测试成功 ${latencyMs}ms，服务端模型=${data.model ?? model}`)
+    return { ok: true, model: data.model?.trim() || model, latencyMs }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    mainLog.warn(`AI 连接测试失败：${message}`)
+    return { ok: false, error: message }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 通用 chat/completions 调用（选择器修复与工作流生成共用）              */
+/* ------------------------------------------------------------------ */
+
+/** 多模态内容块：文本或图片（OpenAI vision 的 image_url，值为 data URL） */
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant'
+  /** 纯文本消息用 string；带图片时用 parts 数组（OpenAI 兼容 vision 格式） */
+  content: string | ChatContentPart[]
+}
+
+export interface ChatResult {
+  content: string
+  /** cachedTokens：前缀缓存命中量（prompt_tokens_details.cached_tokens，中转不支持时为空） */
+  usage?: { promptTokens?: number; completionTokens?: number; cachedTokens?: number }
+  /** 实际完成本次请求的模型（发生故障转移时与请求的默认模型不同） */
+  model?: string
+}
+
+/** 流式增量：reasoning 是深度思考过程（OpenAI 兼容服务的 reasoning_content 字段），content 是正文 */
+export interface ChatDelta {
+  reasoning?: string
+  content?: string
+}
+
+export interface ChatOptions {
+  /** 覆盖默认模型（聊天页临时选择）：候选序列以它打头，故障转移仍回落设置清单 */
+  model?: string
+  temperature?: number
+  timeoutMs?: number
+  /** 外部中止信号：停止按钮经它掐断 fetch 与 SSE 读取 */
+  signal?: AbortSignal
+  /** 提供即启用流式（stream:true），思考与正文增量逐段回调 */
+  onDelta?: (delta: ChatDelta) => void
+}
+
+/** AI 过程通知广播：广播给所有窗口，渲染层全局 toast（故障转移 / 校验重试共用） */
+export function broadcastAiNotice(notice: AiNotice): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(EVENT_CH.aiNotice, notice)
+  }
+}
+
+/**
+ * 单次模型请求（故障转移的最小单元）：model 参数化；streamedAny 由内部回调包装置位，
+ * 标记「正文增量已流给用户」——中途失败时不可故障转移。
+ */
+async function chatAttempt(
+  endpoint: string,
+  model: string,
+  messages: ChatMessage[],
+  opts: ChatOptions | undefined,
+  key: string,
+  streamedAny: { v: boolean }
+): Promise<ChatResult> {
+  const startedAt = Date.now()
+  const timeoutMs = opts?.timeoutMs ?? TIMEOUT_MS
+  // 超时与外部停止两路信号合并；AbortSignal.any 需要 Chromium 116+（Electron 27+）
+  const timeoutSignal = AbortSignal.timeout(timeoutMs)
+  const signal = opts?.signal ? AbortSignal.any([timeoutSignal, opts.signal]) : timeoutSignal
+  const streaming = Boolean(opts?.onDelta)
+  const onDelta = opts?.onDelta
+    ? (delta: ChatDelta) => {
+        streamedAny.v = true
+        opts.onDelta!(delta)
+      }
+    : undefined
+  try {
+    mainLog.info(`AI 请求 → ${endpoint}（model=${model}${streaming ? '，流式' : ''}）`)
+    const response = await net.fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model,
+        temperature: opts?.temperature ?? 0,
+        messages,
+        ...(streaming ? { stream: true } : {})
+      }),
+      signal
+    })
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => '')).slice(0, 300)
+      throw new Error(`AI 服务返回 ${response.status}：${detail || response.statusText}`)
+    }
+
+    if (!streaming || !response.body) {
+      const data = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>
+        usage?: {
+          prompt_tokens?: number
+          completion_tokens?: number
+          prompt_tokens_details?: { cached_tokens?: number }
+          cached_tokens?: number
+        }
+      }
+      const content = data.choices?.[0]?.message?.content ?? ''
+      if (!content.trim()) throw new Error('AI 服务返回了空内容')
+      const usage = data.usage
+      // 前缀缓存命中量：OpenAI 兼容字段是 prompt_tokens_details.cached_tokens，
+      // 部分中转平铺为 cached_tokens —— 有值说明服务端缓存生效，长对话重发成本大降
+      const cached =
+        usage?.prompt_tokens_details?.cached_tokens ?? usage?.cached_tokens ?? undefined
+      mainLog.info(
+        `AI 完成 ${Date.now() - startedAt}ms` +
+          (usage ? `，tokens ${usage.prompt_tokens ?? '?'}/${usage.completion_tokens ?? '?'}` : '') +
+          (cached != null ? `，缓存命中 ${cached}` : '')
+      )
+      return {
+        content,
+        usage: usage
+          ? {
+              promptTokens: usage.prompt_tokens,
+              completionTokens: usage.completion_tokens,
+              ...(cached != null ? { cachedTokens: cached } : {})
+            }
+          : undefined
+      }
+    }
+
+    /* 流式：SSE 逐段解析，reasoning_content（思考）与 content（正文）分别回调 */
+    let content = ''
+    let usage: {
+      prompt_tokens?: number
+      completion_tokens?: number
+      prompt_tokens_details?: { cached_tokens?: number }
+      cached_tokens?: number
+    } | undefined
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    const push = onDelta!
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data:')) continue
+        const data = trimmed.slice(5).trim()
+        if (!data || data === '[DONE]') continue
+        let chunk: {
+          choices?: Array<{ delta?: { content?: string; reasoning_content?: string } }>
+          usage?: { prompt_tokens?: number; completion_tokens?: number }
+        }
+        try {
+          chunk = JSON.parse(data)
+        } catch {
+          continue // 残缺行等待下一段补齐或直接忽略
+        }
+        if (chunk.usage) usage = chunk.usage
+        const delta = chunk.choices?.[0]?.delta
+        if (!delta) continue
+        const piece: ChatDelta = {}
+        if (delta.reasoning_content) piece.reasoning = delta.reasoning_content
+        if (delta.content) {
+          piece.content = delta.content
+          content += delta.content
+        }
+        if (piece.reasoning || piece.content) push(piece)
+      }
+    }
+    if (!content.trim()) throw new Error('AI 服务返回了空内容')
+    const cached =
+      usage?.prompt_tokens_details?.cached_tokens ?? usage?.cached_tokens ?? undefined
+    mainLog.info(
+      `AI 完成（流式）${Date.now() - startedAt}ms` +
+        (usage ? `，tokens ${usage.prompt_tokens ?? '?'}/${usage.completion_tokens ?? '?'}` : '') +
+        (cached != null ? `，缓存命中 ${cached}` : '')
+    )
+    return {
+      content,
+      usage: usage
+        ? {
+            promptTokens: usage.prompt_tokens,
+            completionTokens: usage.completion_tokens,
+            ...(cached != null ? { cachedTokens: cached } : {})
+          }
+        : undefined
+    }
+  } catch (error) {
+    mainLog.warn(
+      `AI 请求失败（${Date.now() - startedAt}ms，model=${model}）：${error instanceof Error ? error.message : String(error)}`
+    )
+    throw error
+  }
+}
+
+/**
+ * OpenAI 兼容 chat/completions 调用，返回首条消息文本与用量。
+ * 内置两层容错：①网络层重试——连接失败/限流/5xx 等瞬时错误对同一模型退避重发（上限 NETWORK_RETRIES 次）；
+ * ②模型故障转移——重试耗尽或不可重试的错误按清单顺序换下一个候选（上限 FAILOVER_EXTRA 个），
+ * 转移成功广播 ai:notice 由渲染层全局 toast；用户停止、流式已出增量、400/402/413 两层都绝不触发。
+ * net.fetch 走 Chromium 网络栈，天然跟随系统代理；JSON 输出的解析由调用方负责
+ * （各自领域的容错规则不同：选择器有粗抽兜底，工作流生成有校验重试）。
+ */
+export async function chatCompletion(
+  messages: ChatMessage[],
+  opts?: ChatOptions
+): Promise<ChatResult> {
+  const saved = getSettings().ai
+  const primary = opts?.model?.trim() || saved.model.trim()
+  const endpoint = `${saved.baseUrl.trim().replace(/\/+$/, '')}/chat/completions`
+  // 候选序列：默认模型优先，其后按清单顺序补备选（去空、去重），最多额外试 FAILOVER_EXTRA 个
+  const candidates = [primary, ...(saved.models ?? []).map((m) => m.trim())]
+    .filter((m, i, arr) => m && arr.indexOf(m) === i)
+    .slice(0, 1 + FAILOVER_EXTRA)
+  let lastError: unknown
+  let attempted = 0
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i]
+    // 每个候选取各自绑定的密钥（未配置专属时回落全局兜底密钥）
+    const key = decryptApiKey(model)
+    if (!key) throw new Error('AI API 密钥不可用（可能因钥匙串变更失效），请到设置页重新保存')
+    const streamedAny = { v: false }
+    attempted++
+    let result: ChatResult | null = null
+    let attemptError: unknown = null
+    // 网络层重试：瞬时抖动（连接失败/限流/5xx）对同一模型退避后原样重发，耗尽才进入故障转移
+    for (let retry = 0; ; retry++) {
+      try {
+        result = await chatAttempt(endpoint, model, messages, opts, key, streamedAny)
+        attemptError = null
+        break
+      } catch (error) {
+        attemptError = error
+        lastError = error
+        if (retry >= NETWORK_RETRIES || !isRetryableNetwork(error, opts, streamedAny.v)) break
+        const backoff = RETRY_BASE_MS * 2 ** retry
+        mainLog.warn(
+          `AI 模型 ${model} 网络错误，${backoff}ms 后重试（第 ${retry + 1}/${NETWORK_RETRIES} 次）：${error instanceof Error ? error.message : String(error)}`
+        )
+        await sleepMs(backoff, opts?.signal)
+      }
+    }
+    if (result) {
+      if (i > 0) {
+        mainLog.info(`AI 故障转移成功：${primary} → ${model}`)
+        broadcastAiNotice({ kind: 'failover', from: primary, to: model, ts: new Date().toISOString() })
+      }
+      return { ...result, model }
+    }
+    const error = attemptError
+    if (i === candidates.length - 1 || !isFailoverable(error, opts, streamedAny.v)) break
+    mainLog.warn(
+      `AI 模型 ${model} 请求失败，尝试下一个候选：${error instanceof Error ? error.message : String(error)}`
+    )
+  }
+  if (attempted > 1 && lastError instanceof Error) {
+    // 保留最后一次的原始错误语义，追加尝试轨迹便于定位是哪几个模型都不行
+    throw new Error(`${lastError.message}（已尝试模型：${candidates.slice(0, attempted).join(' → ')}）`)
+  }
+  throw lastError
 }
 
 /**
@@ -34,8 +352,10 @@ export function encryptApiKey(plain: string): string {
   return safeStorage.encryptString(trimmed).toString('base64')
 }
 
-function decryptApiKey(): string {
-  const enc = getSettings().ai.apiKeyEnc
+function decryptApiKey(model?: string): string {
+  const ai = getSettings().ai
+  // 按模型取专属密钥；未配置专属时回落全局兜底密钥
+  const enc = (model ? ai.apiKeyEncByModel?.[model] : undefined) || ai.apiKeyEnc
   if (!enc) return ''
   try {
     return safeStorage.decryptString(Buffer.from(enc, 'base64'))
@@ -127,48 +447,14 @@ function parseSelectors(content: string, original: string): string[] {
 
 /** 调 LLM 生成候选选择器表达式列表（未回测；真伪由调用方在页面上验证） */
 export async function fixSelectorCandidates(ctx: AiFixContext): Promise<string[]> {
-  const { baseUrl, model } = getSettings().ai
-  const key = decryptApiKey()
-  if (!key) throw new Error('AI API 密钥不可用（可能因钥匙串变更失效），请到设置页重新保存')
-  const endpoint = `${baseUrl.trim().replace(/\/+$/, '')}/chat/completions`
-  const startedAt = Date.now()
-  try {
-    mainLog.info(`AI 修复请求 → ${endpoint}（model=${model.trim()}）`)
-    const response = await net.fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model: model.trim(),
-        temperature: 0,
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: userPrompt(ctx) }
-        ]
-      }),
-      // net.fetch 走 Chromium 网络栈，天然跟随系统代理；30s 超时防挂起
-      signal: AbortSignal.timeout(TIMEOUT_MS)
-    })
-    if (!response.ok) {
-      const detail = (await response.text().catch(() => '')).slice(0, 300)
-      throw new Error(`AI 服务返回 ${response.status}：${detail || response.statusText}`)
-    }
-    const data = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>
-      usage?: { prompt_tokens?: number; completion_tokens?: number }
-    }
-    const content = data.choices?.[0]?.message?.content ?? ''
-    if (!content.trim()) throw new Error('AI 服务返回了空内容')
-    const selectors = parseSelectors(content, ctx.selector)
-    const usage = data.usage
-    mainLog.info(
-      `AI 修复完成 ${Date.now() - startedAt}ms，候选 ${selectors.length} 条` +
-        (usage ? `，tokens ${usage.prompt_tokens ?? '?'}/${usage.completion_tokens ?? '?'}` : '')
-    )
-    return selectors
-  } catch (error) {
-    mainLog.warn(
-      `AI 修复失败（${Date.now() - startedAt}ms）：${error instanceof Error ? error.message : String(error)}`
-    )
-    throw error
-  }
+  const { content, usage } = await chatCompletion([
+    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'user', content: userPrompt(ctx) }
+  ])
+  const selectors = parseSelectors(content, ctx.selector)
+  mainLog.info(
+    `AI 修复候选 ${selectors.length} 条` +
+      (usage ? `，tokens ${usage.promptTokens ?? '?'}/${usage.completionTokens ?? '?'}` : '')
+  )
+  return selectors
 }

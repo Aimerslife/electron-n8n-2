@@ -7,7 +7,9 @@ import { projectRefExecutor } from './project'
 import { dataSourceReadExecutor } from './datasource'
 import { html2ImageExecutor } from './render'
 import { branchExecutor, loopExecutor } from './flow'
+import { setVarsExecutor } from './vars'
 import { manualConfirmExecutor } from './manual'
+import { aiChatExecutor } from './ai'
 
 let registered = false
 
@@ -25,7 +27,9 @@ export function registerBuiltinExecutors(): void {
   registry.register(html2ImageExecutor)
   registry.register(branchExecutor)
   registry.register(loopExecutor)
+  registry.register(setVarsExecutor)
   registry.register(manualConfirmExecutor)
+  registry.register(aiChatExecutor)
   for (const executor of browserExecutors) registry.register(executor)
   registered = true
 }

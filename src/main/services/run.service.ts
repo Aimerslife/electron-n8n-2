@@ -24,7 +24,9 @@ import { runDao } from '../store/dao/run.dao'
 import { workflowDao } from '../store/dao/workflow.dao'
 import { projectDao } from '../store/dao/project.dao'
 import { syncProject } from './scheduler.service'
+import { globalEnvVars } from './env-vars.service'
 import { PauseGate, runGraph } from '../engine/runner'
+import { truncateForLogSafe } from '../engine/log-truncate'
 import type { ManualResponse, ManualWaitRequest } from '../engine/registry'
 import type { ManualPendingRequest } from '@shared/types'
 import { pruneGraphToAncestors } from '../engine/prune'
@@ -32,8 +34,11 @@ import { registerBuiltinExecutors } from '../engine/executors'
 import type { ProjectRunMode } from '../engine/executors/workflow'
 import { composeProjectGraph, markProjectTested, validateProject } from './project.service'
 import { getSettings } from './config.service'
-import { collectPidMetrics, collectProcessMetrics } from '../monitors/resource'
-import { expandTree } from '../utils/proc'
+import {
+  collectProcessMetrics,
+  collectTreeMetrics,
+  type ProcessMetrics
+} from '../monitors/resource'
 import { browserPool } from '../playwright/pool'
 import { engineLog } from '../utils/logger'
 import { nowIso } from '../utils/id'
@@ -92,6 +97,12 @@ interface ActiveRun {
   /** 当前生效的环境变量（单工作流运行时来自其 environment） */
   env: Record<string, string>
   overQuota: boolean
+  /** 资源采样防重入：采样慢于周期（PowerShell/CIM 冷启动）时跳过本帧，避免叠积 */
+  sampling?: boolean
+  /** 主进程 CPU 采样基准（无浏览器运行时用 Node 原生 cpuUsage 差值，零子进程） */
+  lastSelfCpu?: { at: number; user: number; system: number }
+  /** 「执行到此为止」的原始目标节点（含循环体内部节点），传给引擎再裁体内子图 */
+  stopAtNodeKey?: string
   /** 全局水位告警去重（同一次运行只记一次） */
   memoryWarned: boolean
   buffer: PendingEvent[]
@@ -102,7 +113,8 @@ interface ActiveRun {
 }
 
 const FLUSH_INTERVAL_MS = 200
-const METRIC_INTERVAL_MS = 1500
+/** 资源采样周期：采样本身是一次 PowerShell 进程表查询，周期太短会与冷启动重叠（见 monitors/winproc.ts） */
+const METRIC_INTERVAL_MS = 3000
 
 const activeRuns = new Map<string, ActiveRun>()
 
@@ -227,6 +239,8 @@ export const runService = {
       failurePolicy: plan.failurePolicy ?? 'continue-independent',
       cronExpr: plan.cronExpr,
       env: plan.env,
+      // 原样保留「执行到此」目标：顶层裁剪已退到所属循环节点，循环执行器还要再裁体内子图
+      stopAtNodeKey: payload.stopAtNodeKey,
       overQuota: false,
       memoryWarned: false,
       buffer: [],
@@ -243,6 +257,7 @@ export const runService = {
       workflowId: plan.workflowId,
       workflowName: plan.workflowName,
       type: 'run:start',
+      isTest: run.isTest,
       status: 'running',
       ts: record.startedAt
     }
@@ -262,29 +277,53 @@ export const runService = {
     return { runId: record.id }
   },
 
-  stop(runId: string): void {
+  /**
+   * 停止运行。返回值让 UI 区分「已受理」和「这条运行其实早就结束了」——
+   * 后者在旧版本里是静默 return：前端把卡片停在「运行中」时，用户点停止毫无反馈
+   * （看起来就是「停不下来」）。这里顺手重播一次实例投影，把幽灵卡片清掉。
+   */
+  stop(runId: string): { ok: boolean; reason?: 'already-finished' } {
     const run = activeRuns.get(runId)
-    if (!run) return
+    if (!run) {
+      broadcastInstances()
+      return { ok: false, reason: 'already-finished' }
+    }
     run.controller.abort()
     run.gate.resume()
+    // 停止正式实例同时解除 cron 挂载；否则实例已从运行区移除，调度器仍会继续按时触发。
+    if (!run.isTest && run.projectId) {
+      projectDao.setSchedule(run.projectId, { scheduleArmed: false, nextRunAt: null })
+    }
+    broadcastInstances()
+    return { ok: true }
   },
 
-  pause(runId: string): void {
+  pause(runId: string): { ok: boolean; reason?: 'already-finished' | 'not-running' } {
     const run = activeRuns.get(runId)
-    if (!run || run.status !== 'running') return
+    if (!run) {
+      broadcastInstances()
+      return { ok: false, reason: 'already-finished' }
+    }
+    if (run.status !== 'running') return { ok: false, reason: 'not-running' }
     run.gate.pause()
     run.status = 'paused'
     runDao.updateStatus(runId, 'paused')
     broadcastInstances()
+    return { ok: true }
   },
 
-  resume(runId: string): void {
+  resume(runId: string): { ok: boolean; reason?: 'already-finished' | 'not-paused' } {
     const run = activeRuns.get(runId)
-    if (!run || run.status !== 'paused') return
+    if (!run) {
+      broadcastInstances()
+      return { ok: false, reason: 'already-finished' }
+    }
+    if (run.status !== 'paused') return { ok: false, reason: 'not-paused' }
     run.gate.resume()
     run.status = 'running'
     runDao.updateStatus(runId, 'running')
     broadcastInstances()
+    return { ok: true }
   },
 
   /**
@@ -314,6 +353,7 @@ export const runService = {
       orchestrated: run.orchestrated.length ? run.orchestrated : undefined,
       status: run.status,
       trigger: run.trigger,
+      isTest: run.isTest,
       startedAt: run.startedAtIso,
       elapsedMs: run.status === 'running' ? now - run.startedAtMs : run.elapsedMs,
       currentNodeKey: run.currentNodeKey,
@@ -350,12 +390,43 @@ export const runService = {
  * 既看不出是谁在吃内存，项目配额（`quota.maxMemoryMB`）与卡片数字也不是同一个量纲。
  */
 async function sampleMetrics(run: ActiveRun): Promise<void> {
+  // 防重入：Windows 上进程表采样要走 PowerShell，冷启动可能慢于一帧周期，
+  // 不跳过的话每帧都会再压一个新的采样进程，越跑越积（十几 PowerShell 同时跑）
+  if (run.sampling) return
+  run.sampling = true
+  try {
+    await sampleMetricsOnce(run)
+  } finally {
+    run.sampling = false
+  }
+}
+
+/**
+ * 主进程自身开销（无浏览器进程的运行：请求流 / 数据加工流 / 循环体脚本）。
+ *
+ * 刻意不走进程表查询：这类运行跑在应用主进程里，Node 的 cpuUsage / rss 就是准确数字，
+ * 而每次进程表查询在 Windows 上要冷启动一个 PowerShell（20~40MB、2~6% CPU）——
+ * 循环测试反复运行时正是它把后台塞满 PowerShell 进程。
+ */
+function selfMetrics(run: ActiveRun): ProcessMetrics {
+  const now = Date.now()
+  const usage = process.cpuUsage()
+  const prev = run.lastSelfCpu
+  run.lastSelfCpu = { at: now, user: usage.user, system: usage.system }
+  const elapsedMs = prev ? now - prev.at : 0
+  // cpuUsage 单位微秒 → 单核百分比（与 pidusage 口径一致）
+  const deltaUs = prev ? usage.user - prev.user + (usage.system - prev.system) : 0
+  const cpu = elapsedMs > 0 ? Math.max(0, (deltaUs / 1000 / elapsedMs) * 100) : 0
+  return { cpu, memoryMb: process.memoryUsage().rss / 1024 / 1024, processCount: 1 }
+}
+
+async function sampleMetricsOnce(run: ActiveRun): Promise<void> {
   const owned = browserPool.pidsForRun(run.runId)
-  const tree = owned.length ? await expandTree(owned) : []
-  const own = tree.length
-    ? await collectPidMetrics(tree)
-    : // 没有浏览器进程的运行（请求流 / 加工流）跑在主进程里：报主进程自身的开销
-      await collectPidMetrics([process.pid])
+  const own = owned.length
+    ? // 有浏览器：按本次运行认领的进程树汇总（Windows 上走一次进程表快照，不再起 pidtree）
+      await collectTreeMetrics(owned)
+    : // 没有浏览器进程的运行跑在主进程里：Node 原生采样，零子进程
+      selfMetrics(run)
 
   run.metric = {
     cpu: Math.round(own.cpu * 10) / 10,
@@ -556,7 +627,11 @@ function resolveRunPlan(payload: StartRunPayload, isTest: boolean): RunPlan {
       throw new Error(`画布校验未通过：${errors.map((issue) => issue.message).join('；')}`)
     }
 
-    const mode: ProjectRunMode = isTest ? 'draft' : 'snapshot'
+    /**
+     * 工作流不需要单独发布：正式运行同样读被引用工作流的当前草稿，
+     * 项目里改了工作流立刻生效（不再有「发布快照」这一层）。
+     */
+    const mode: ProjectRunMode = 'draft'
     const graph = composeProjectGraph(project, mode)
     return {
       projectId: project.id,
@@ -571,8 +646,9 @@ function resolveRunPlan(payload: StartRunPayload, isTest: boolean): RunPlan {
       failurePolicy: project.failurePolicy,
       popupPolicy: project.popupPolicy,
       cronExpr: project.cronExpr,
-      // 编排运行时每个被引用工作流各有自己的环境，由 flow.workflow 执行器注入
-      env: {}
+      // 编排运行时每个被引用工作流各有自己的环境，由 flow.workflow 执行器注入（全局打底 + 工作流覆盖）；
+      // 顶层节点没有工作流环境，这里注入全局变量供 {{env.KEY}} 兜底
+      env: globalEnvVars()
     }
   }
 
@@ -584,7 +660,8 @@ function resolveRunPlan(payload: StartRunPayload, isTest: boolean): RunPlan {
     workflowName: workflow.name,
     projectName: workflow.name,
     graph: workflow.draft,
-    mode: isTest ? 'draft' : 'snapshot',
+    // 工作流没有「发布」概念：单工作流运行同样直接跑当前草稿
+    mode: 'draft',
     orchestrated: [],
     quota: null,
     retryPolicy: null,
@@ -593,7 +670,8 @@ function resolveRunPlan(payload: StartRunPayload, isTest: boolean): RunPlan {
     // 编辑器里配的弹窗策略必须在这里生效，否则用户会觉得配置没起作用
     popupPolicy: workflow.popupPolicy,
     cronExpr: null,
-    env: activeEnvVars(workflow.environment)
+    // 全局变量（设置页）打底，工作流自己的环境变量同名覆盖（更具体的配置优先）
+    env: { ...globalEnvVars(), ...activeEnvVars(workflow.environment) }
   }
 }
 
@@ -644,6 +722,10 @@ async function execute(
       concurrency: Math.max(1, settings.maxNodeConcurrency),
       initialInput,
       initialInputFallback,
+      // 项目画布运行：顶层节点的「全局数据」= 它自己收到的连线数据（见 RunContext.topLevelCanvas）
+      topLevelCanvas: run.projectId !== null,
+      // 「执行到此」目标继续下传：目标在循环体内部时由循环执行器再裁一层子图
+      stopAtNodeKey: run.stopAtNodeKey,
       signal: run.controller.signal,
       pauseGate: run.gate,
       // 人工介入（manual.confirm）：待办挂本次运行，运行面板响应后流程继续
@@ -659,7 +741,7 @@ async function execute(
       onNodeShot: (shot) => broadcast(EVENT_CH.runShot, shot),
       // 测试运行结束后把浏览器交给编辑器：画面停在最后一个节点，而不是跳回起始页
       preserveBrowser: run.isTest,
-      onNodeLog: (nodeId, nodeName, message) => {
+      onNodeLog: (nodeId, nodeName, message, payload) => {
         emit({
           runId: run.runId,
           projectId: run.projectId,
@@ -669,6 +751,9 @@ async function execute(
           nodeKey: nodeId,
           nodeName,
           message,
+          // 明细（例如「关掉的是哪个浮层、点了哪个控件」）必须落库：
+          // 日志中心只看标题无法排查「关了 8 个但弹窗还在」这类问题
+          ...(payload !== undefined ? { payload } : {}),
           ts: nowIso()
         })
       }
@@ -681,7 +766,15 @@ async function execute(
       status,
       durationMs: result.durationMs,
       peakMemoryMb: run.peakMemoryMb,
-      context: { nodeOutputs: result.nodeOutputs, nodeStatuses: result.nodeStatuses },
+      // nodeOutputs 落库前叶子截断：结构保留（上游数据/本次产出面板靠字段路径），
+      // 长值（base64 图、大表格）截断——run_record.context_json 曾因此膨胀到 200MB+。
+      // 不打码：编辑器「测试运行」会把这份 nodeOutputs 当真实上游数据回注脚本
+      //（ScriptEditorView resolveTestInput → run.start input），打码值喂给脚本
+      // 会直接破坏解析（token 拿到 "***[已脱敏]"）。凭据明文本就落本地库，非新增暴露面。
+      context: {
+        nodeOutputs: truncateForLogSafe(result.nodeOutputs),
+        nodeStatuses: result.nodeStatuses
+      },
       error: result.error
     })
     // 测试运行决定项目能否发布；正式运行不改动项目状态

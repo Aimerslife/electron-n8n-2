@@ -9,12 +9,14 @@ import RobotGlow from '@/components/shell/RobotGlow.vue'
 import TooltipLayer from '@/components/shell/TooltipLayer.vue'
 import WindowControls from '@/components/shell/WindowControls.vue'
 import CommandPalette from '@/components/shell/CommandPalette.vue'
+import { ev, onEvent } from '@/lib/api'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import { useRunStore } from '@/stores/run'
 import { useBrowserStore } from '@/stores/browser'
 
 const route = useRoute()
+const router = useRouter()
 const settings = useSettingsStore()
 const ui = useUiStore()
 const run = useRunStore()
@@ -22,14 +24,26 @@ const browser = useBrowserStore()
 
 /** 全屏页面：隐藏标题栏 / 侧栏 / 状态栏，内容直接铺满窗口 */
 const fullscreen = computed(() => route.meta.fullscreen === true)
+/** 独立 AI 聊天窗口（hash 带 ?detached=1）：精简布局，无侧栏与工作区标题栏 */
+const detached = computed(() => route.query.detached === '1')
 
 let disposers: Array<() => void> = []
 
 onMounted(async () => {
   await settings.load()
-  await Promise.all([ui.syncWindowState(), run.refresh()])
+  await Promise.all([ui.syncWindowState(), ui.syncChatWindow(), run.refresh()])
   // 浏览器事件是全局流，统一在 Shell 层订阅，避免切换视图时丢帧
-  disposers = [settings.bindEvents(), ui.bindEvents(), run.bindEvents(), browser.bindEvents()]
+  disposers = [
+    settings.bindEvents(),
+    ui.bindEvents(),
+    run.bindEvents(),
+    browser.bindEvents(),
+    // 独立窗口的跨页动作（如「去设置」）：主窗口跳路由并前置；独立窗口自己忽略
+    onEvent(ev.appNavigate, ({ route: target }) => {
+      if (detached.value) return
+      void router.push(target)
+    })
+  ]
 })
 
 onBeforeUnmount(() => {
@@ -39,10 +53,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <AppTitlebar v-if="!fullscreen" />
+  <!-- 独立聊天窗口：精简标题栏 = 纯拖拽区 + 窗口控制（无工作区切换器与标签条） -->
+  <header
+    v-if="detached"
+    class="hairline-b drag-region flex flex-none items-center justify-end h-[var(--h-titlebar)] bg-rail"
+  >
+    <WindowControls />
+  </header>
+  <AppTitlebar v-else-if="!fullscreen" />
 
   <main class="flex flex-1 min-h-0" :class="!fullscreen && 'bg-rail'">
-    <AppRail v-if="!fullscreen" />
+    <AppRail v-if="!fullscreen && !detached" />
     <!-- 工作区表面：通铺纸白（Cursor 式边到边），结构分隔交给轨道右 hairline 与标题栏/状态栏 -->
     <div class="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden bg-[var(--surface-app)]">
       <RouterView v-slot="{ Component }">
@@ -59,7 +80,7 @@ onBeforeUnmount(() => {
     </div>
   </main>
 
-  <StatusBar v-if="!fullscreen" />
+  <StatusBar v-if="!fullscreen && !detached" />
   <RobotGlow />
   <!-- PrimeVue 官方浮层：Toast 由 ui.toast 转发（stores/ui.ts 薄适配）；
        ConfirmDialog 由各页 useConfirm() 驱动。两者都必须在根层挂载一次。 -->

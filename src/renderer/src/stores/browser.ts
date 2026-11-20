@@ -53,6 +53,15 @@ export const useBrowserStore = defineStore('browser', () => {
   /** 页面已导航：结构快照与当前 DOM 不再对应，面板据此提示/自动刷新 */
   const treeStale = ref(false)
   /**
+   * 当前结构快照来自哪个文档：空数组 = 主文档，非空 = 那条 iframe 选择器链。
+   *
+   * 拾取回传的 treePath 是「元素所在文档内」的局部路径，同一个 `div[1]` 在主文档和
+   * `#amzv-web` 里完全不同。快照必须跟着拾取切到同一个文档，联动才对得上。
+   */
+  const treeFramePath = ref<string[]>([])
+  /** treeFramePath 对应的文档地址（展示用，iframe 快照时是 iframe 的 url） */
+  const treeFrameUrl = ref('')
+  /**
    * 正在投屏的运行 id。
    * 正式运行的浏览器是独立会话（不是编辑器预览会话），不投屏的话舞台会一直空白，
    * 用户就看不到自动化到底在页面上做了什么。
@@ -217,6 +226,8 @@ export const useBrowserStore = defineStore('browser', () => {
       mirrorRunId.value = null
       mirrorSessionId.value = null
       popupLog.value = []
+      treeFramePath.value = []
+      treeFrameUrl.value = ''
       url.value = result.url
       title.value = result.title
       viewport.value = result.viewport
@@ -238,6 +249,8 @@ export const useBrowserStore = defineStore('browser', () => {
     picked.value = null
     picking.value = false
     popupLog.value = []
+    treeFramePath.value = []
+    treeFrameUrl.value = ''
     stopFpsMeter()
     await api.browser.close(id).catch(() => undefined)
   }
@@ -294,26 +307,39 @@ export const useBrowserStore = defineStore('browser', () => {
     return result
   }
 
-  async function loadTree(): Promise<void> {
+  /**
+   * 抓结构快照。
+   * `framePath` 非空时抓 iframe 自己的文档 —— 只有和拾取同一份文档解析出来的树，
+   * treePath 才对得上。
+   */
+  async function loadTree(framePath: string[] = []): Promise<void> {
     if (!sessionId.value) return
     loadingTree.value = true
     try {
-      const result = await api.browser.htmlTree(sessionId.value)
+      const result = await api.browser.htmlTree(sessionId.value, undefined, framePath)
       html.value = result.html
       htmlTruncated.value = result.truncated
+      treeFramePath.value = result.framePath
+      treeFrameUrl.value = result.url
       treeStale.value = false
     } finally {
       loadingTree.value = false
     }
   }
 
+  /**
+   * 高亮页面元素。treePath 用于「结构图 → 页面」：重复 class 的表格行只能靠路径区分；
+   * framePath 决定在哪个文档里找 —— 结构图当前看的是 iframe 内文档时，路径只能在该 frame 里解析。
+   */
   async function highlight(
     selector: string | null,
     mode: 'hover' | 'pick' = 'hover',
-    scroll = false
+    scroll = false,
+    treePath: string | null = null,
+    framePath: string[] = []
   ): Promise<void> {
     if (!sessionId.value) return
-    await api.browser.highlight(sessionId.value, selector, mode, scroll)
+    await api.browser.highlight(sessionId.value, selector, mode, scroll, treePath, framePath)
   }
 
   /** 坐标处的元素信息（结构定位用，不生成选择器） */
@@ -435,6 +461,8 @@ export const useBrowserStore = defineStore('browser', () => {
     htmlTruncated,
     loadingTree,
     treeStale,
+    treeFramePath,
+    treeFrameUrl,
     mirrorRunId,
     mirrorSessionId,
     connected,

@@ -93,6 +93,10 @@ export const api = {
       payload?: import('@shared/api').ApiMap['app:pickFile']['req']
     ) => invoke(CH.app.pickFile, payload ?? {}),
     revealPath: (path: string) => invoke(CH.app.revealPath, { path }),
+    openChatWindow: () => invoke(CH.app.openChatWindow),
+    closeChatWindow: () => invoke(CH.app.closeChatWindow),
+    chatWindowState: () => invoke(CH.app.chatWindowState),
+    revealMainWindow: (route: string) => invoke(CH.app.revealMainWindow, { route }),
     quit: () => invoke(CH.app.quit)
   },
   window: {
@@ -121,6 +125,18 @@ export const api = {
     reset: () => invoke(CH.setting.reset),
     exportFile: () => invoke(CH.setting.export),
     importFile: () => invoke(CH.setting.import)
+  },
+  env: {
+    /** 变量名清单（值加密存储，渲染层永远拿不到明文） */
+    list: () => invoke(CH.env.list),
+    /** 设置/更新一个变量；value 传空字符串 = 删除。明文只出现在这一次请求里 */
+    set: (key: string, value: string) => invoke(CH.env.set, { key, value }),
+    /** 改名：值原样保留（主进程原子完成，渲染层不接触值） */
+    rename: (key: string, newKey: string) => invoke(CH.env.rename, { key, newKey })
+  },
+  mcp: {
+    /** 导出 MCP 连接配置为标准 mcpServers JSON 文件（用户取消时 saved=false） */
+    exportConfig: () => invoke(CH.mcp.exportConfig)
   },
   workflow: {
     list: (payload?: { includeArchived?: boolean; type?: import('@shared/types').WorkflowType | 'all' }) =>
@@ -151,6 +167,8 @@ export const api = {
     validate: (id: string) => invoke(CH.project.validate, { id }),
     publish: (id: string) => invoke(CH.project.publish, { id }),
     duplicate: (id: string) => invoke(CH.project.duplicate, { id }),
+    /** 启用/停用自动调度（点亮/熄灭 cron 开关；正式运行也会自动点亮） */
+    armSchedule: (id: string, armed: boolean) => invoke(CH.project.armSchedule, { id, armed }),
     /** 导出项目为 JSON（全量）或 Markdown（文档 + 内嵌数据块）；用户取消返回 null */
     export: (id: string, format: 'json' | 'md') => invoke(CH.project.export, { id, format }),
     /** 从文件导入（JSON 全量重建 / Markdown 骨架生成）；用户取消返回 null */
@@ -227,13 +245,19 @@ export const api = {
       invoke(CH.browser.inputKeyboard, payload),
     setViewport: (sessionId: string, viewport: { width: number; height: number }) =>
       invoke(CH.browser.setViewport, { sessionId, viewport }),
-    htmlTree: (sessionId: string, maxBytes?: number) =>
-      invoke(CH.browser.htmlTree, { sessionId, maxBytes }),
+    htmlTree: (sessionId: string, maxBytes?: number, framePath?: string[]) =>
+      invoke(CH.browser.htmlTree, { sessionId, maxBytes, framePath }),
     /** 应用内下载/更新 Chromium（M9）；进度订阅 ev.browserDownload */
     download: (action: 'start' | 'cancel') => invoke(CH.browser.download, { action }),
     downloadStatus: () => invoke(CH.browser.downloadStatus),
-    highlight: (sessionId: string, selector: string | null, mode?: 'hover' | 'pick', scroll?: boolean) =>
-      invoke(CH.browser.highlight, { sessionId, selector, mode, scroll }),
+    highlight: (
+      sessionId: string,
+      selector: string | null,
+      mode?: 'hover' | 'pick',
+      scroll?: boolean,
+      treePath?: string | null,
+      framePath?: string[]
+    ) => invoke(CH.browser.highlight, { sessionId, selector, mode, scroll, treePath, framePath }),
     /** 立刻把当前会话的登录态落盘（编辑器内手动登录后保存） */
     saveState: (sessionId: string) => invoke(CH.browser.saveState, { sessionId }),
     selectorFor: (sessionId: string, selector: string) =>
@@ -242,6 +266,33 @@ export const api = {
       invoke(CH.browser.selectorFix, { sessionId, selector, actionType }),
     elementAt: (sessionId: string, x: number, y: number) =>
       invoke(CH.browser.elementAt, { sessionId, x, y })
+  },
+  ai: {
+    /** 自然语言 → 工作流图（多轮对话；主进程已校验，返回即可直接落库） */
+    generateWorkflow: (payload: import('@shared/api').AiGenerateWorkflowPayload) =>
+      invoke(CH.ai.generateWorkflow, payload),
+    /** 中止一次进行中的聊天生成（按 requestId 归属） */
+    stopChat: (requestId: string) => invoke(CH.ai.stop, { requestId }),
+    /** 聊天输入框「增强提示词」：扩写简短想法为完整工作流描述（返回纯文本） */
+    enhancePrompt: (payload: import('@shared/api').AiEnhancePayload) => invoke(CH.ai.enhancePrompt, payload),
+    /** 编辑器内围绕当前画布的问答（返回纯文本） */
+    askContext: (payload: import('@shared/api').AiAskContextPayload) => invoke(CH.ai.askContext, payload),
+    /** 结合最近一次失败运行与当前图的失败诊断（返回纯文本） */
+    diagnoseRun: (payload: import('@shared/api').AiDiagnosePayload) => invoke(CH.ai.diagnoseRun, payload),
+    /** 失败自愈：AI 产出修复后的完整草稿（normalize 已过，返回即可 diff + 落库） */
+    repairWorkflow: (payload: import('@shared/api').AiRepairPayload) => invoke(CH.ai.repairWorkflow, payload),
+    /** AI 编排项目画布：AI 产出修改后的完整画布（校验已过，返回即可 diff + saveCanvas） */
+    modifyCanvas: (payload: import('@shared/api').AiModifyCanvasPayload) => invoke(CH.ai.modifyCanvas, payload),
+    /** 设置页「测试连接」：最小请求验证配置，成功回显服务端真实模型名 */
+    testConnection: (payload: import('@shared/api').AiTestConnectionPayload) =>
+      invoke(CH.ai.testConnection, payload),
+    /** 聊天会话 SQLite 持久化：列表（瘦列）/ 单会话 / 整会话 upsert / 删除 */
+    chatSession: {
+      list: () => invoke(CH.ai.chatSessionList),
+      get: (id: string) => invoke(CH.ai.chatSessionGet, { id }),
+      save: (payload: import('@shared/api').ChatSessionSavePayload) => invoke(CH.ai.chatSessionSave, payload),
+      remove: (id: string) => invoke(CH.ai.chatSessionRemove, { id })
+    }
   }
 }
 

@@ -89,12 +89,6 @@ const cardStyle = computed(() => {
   return style
 })
 
-const SNAP_TONE_CLASS: Record<'ok' | 'warn' | 'danger', string> = {
-  ok: 'bg-subtle text-2',
-  warn: 'bg-[var(--state-warning-tint)] text-[var(--state-warning-text)]',
-  danger: 'bg-[var(--state-danger-tint)] text-[var(--state-danger-text)]'
-}
-
 const STATUS_TEXT_CLASS: Partial<Record<NodeStatus, string>> = {
   failed: 'text-[var(--state-danger)]',
   success: 'text-[var(--state-success)]',
@@ -166,22 +160,6 @@ const canEditNode = computed(() => state.value.kind === 'workflow' && !!editNode
 /** 条件节点双出口：true 在上、false 在下，连线时记录 sourceHandle 作为引擎路由 */
 const isIf = computed(() => state.value.kind === 'control' && state.value.control?.type === 'if')
 
-/** 快照状态：已锁定版本 / 跟随草稿 / 快照失效（子项目没有快照概念） */
-const snapshot = computed(() => {
-  const current = state.value
-  if (current.kind === 'project' || !current.workflow) return null
-  if (!current.versionId) {
-    return { text: '跟随草稿', tone: 'warn' as const, hint: '测试运行用草稿；发布项目时会锁定发布快照' }
-  }
-  if (current.pinnedVersion === null) {
-    return { text: '快照失效', tone: 'danger' as const, hint: '锁定的发布版本已被删除，请重新发布项目' }
-  }
-  return {
-    text: `快照 v${current.pinnedVersion}`,
-    tone: current.draftBehind ? ('warn' as const) : ('ok' as const),
-    hint: current.draftBehind ? '该工作流的草稿已更新，当前仍按锁定快照运行' : '正式运行锁定在该发布版本'
-  }
-})
 </script>
 
 <template>
@@ -247,15 +225,7 @@ const snapshot = computed(() => {
       <UiMono :text="summary" :size="10.5" />
     </div>
 
-    <div class="flex items-center justify-between gap-[6px]">
-      <span
-        v-if="snapshot"
-        class="inline-flex h-[17px] items-center rounded-[var(--r-chip)] px-[6px] text-[10px] font-500"
-        :class="SNAP_TONE_CLASS[snapshot.tone]"
-        :title="snapshot.hint"
-      >
-        {{ snapshot.text }}
-      </span>
+    <div class="flex items-center gap-[6px]">
       <span
         class="font-[var(--font-mono)] text-[9.5px]"
         :class="STATUS_TEXT_CLASS[data.status] ?? 'text-3'"

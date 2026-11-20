@@ -167,7 +167,7 @@ test('resolveTemplate：主路径取不到时回退到上游完整输出', () =>
     inputs: { input: 200 },
     inputFallbacks: { input: { status: 200, body: { data: [{ id: 1 }] } } }
   })
-  const text = resolveTemplate('{{input.body.data}}', ctx)
+  const text = resolveTemplate('{{run.body.data}}', ctx)
   assert.equal(text, JSON.stringify([{ id: 1 }]))
 })
 
@@ -175,6 +175,20 @@ test('resolveTemplate：env / vars 分支与未解析占位符', () => {
   const ctx = ctxOf({ env: { BASE: 'https://a.com' }, vars: { token: 't1' } })
   assert.equal(resolveTemplate('{{env.BASE}}/{{vars.token}}', ctx), 'https://a.com/t1')
   assert.equal(resolveTemplate('{{input.missing}}', ctx), '{{input.missing}}')
+})
+
+test('resolveTemplate：统一语义下 input 只取工作流入参，run 是本节点最近的数据', () => {
+  const ctx = ctxOf({
+    inputs: { input: 200 },
+    inputFallbacks: { input: { status: 200 } },
+    runInput: { orderNo: 'A001' }
+  })
+  // input 恒为工作流入参，不回落上游端口
+  assert.equal(resolveTemplate('{{input}}', ctx), JSON.stringify({ orderNo: 'A001' }))
+  // run 是端口值 → 上游完整输出兜底（不越级回退到入参）
+  assert.equal(resolveTemplate('{{run}}', ctx), '200')
+  assert.equal(resolveTemplate('{{run.status}}', ctx), '200')
+  assert.equal(resolveTemplate('{{run.orderNo}}', ctx), '{{run.orderNo}}')
 })
 
 /* ---------------- 环境变量 ---------------- */

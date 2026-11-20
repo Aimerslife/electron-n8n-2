@@ -13,7 +13,15 @@ export const CH = {
     /** 选择数据文件（M7 数据源表单） */
     pickFile: 'app:pickFile',
     revealPath: 'app:revealPath',
-    quit: 'app:quit'
+    quit: 'app:quit',
+    /** 打开独立 AI 聊天窗口（单例；已存在则聚焦）。状态变化走 EVENT_CH.chatWindowChanged */
+    openChatWindow: 'app:openChatWindow',
+    /** 关闭独立 AI 聊天窗口（独立窗口内「回到主窗口」按钮） */
+    closeChatWindow: 'app:closeChatWindow',
+    /** 查询独立聊天窗口是否开着（渲染层 reload 后恢复图标隐藏态） */
+    chatWindowState: 'app:chatWindowState',
+    /** 独立窗口请求主窗口导航（如去设置页）：聚焦主窗口并推送 EVENT_CH.appNavigate */
+    revealMainWindow: 'app:revealMainWindow'
   },
   window: {
     minimize: 'window:minimize',
@@ -31,6 +39,17 @@ export const CH = {
     reset: 'setting:reset',
     export: 'setting:export',
     import: 'setting:import'
+  },
+  // 全局变量（应用级环境变量）：加密存储，渲染层只见变量名清单
+  env: {
+    list: 'env:list',
+    set: 'env:set',
+    rename: 'env:rename'
+  },
+  // MCP 服务器（把工作流暴露为外部 AI 客户端可调用的工具）
+  mcp: {
+    /** 导出 stdio 连接配置为标准 mcpServers JSON 文件（供 Claude Desktop / Cursor 等导入） */
+    exportConfig: 'mcp:exportConfig'
   },
   workflow: {
     list: 'workflow:list',
@@ -63,6 +82,7 @@ export const CH = {
     validate: 'project:validate',
     publish: 'project:publish',
     duplicate: 'project:duplicate',
+    armSchedule: 'project:armSchedule',
     export: 'project:export',
     import: 'project:import'
   },
@@ -107,6 +127,29 @@ export const CH = {
     /** 删除单条缓存（编辑器缓存记录的 × 按钮）；下次运行必然直连 */
     cacheRemove: 'http:cacheRemove'
   },
+  ai: {
+    /** 自然语言 → 工作流图（多轮对话；主进程负责 prompt 编排、解析与校验） */
+    generateWorkflow: 'ai:generateWorkflow',
+    /** 中止一次进行中的聊天生成（requestId 对应 generateWorkflow 调用） */
+    stop: 'ai:stop',
+    /** 聊天输入框「增强提示词」：把简短想法扩写成完整工作流描述（纯文本） */
+    enhancePrompt: 'ai:enhancePrompt',
+    /** 编辑器内围绕当前画布的问答（纯文本回答） */
+    askContext: 'ai:askContext',
+    /** 结合最近一次失败运行与当前图的失败诊断（纯文本回答） */
+    diagnoseRun: 'ai:diagnoseRun',
+    /** 失败自愈：AI 产出修复后的完整草稿（渲染层 diff 预览 + 一键应用） */
+    repairWorkflow: 'ai:repairWorkflow',
+    /** AI 编排项目画布：关联项目模式下按指令产出修改后的完整画布（diff 预览 + 一键应用） */
+    modifyCanvas: 'ai:modifyCanvas',
+    /** 设置页「测试连接」：最小请求验证 baseUrl+key+model，回显服务端真实模型名 */
+    testConnection: 'ai:testConnection',
+    /** AI 聊天会话持久化（SQLite）：列表（瘦列）/ 单会话 / 整会话 upsert / 删除 */
+    chatSessionList: 'ai:chatSessionList',
+    chatSessionGet: 'ai:chatSessionGet',
+    chatSessionSave: 'ai:chatSessionSave',
+    chatSessionRemove: 'ai:chatSessionRemove'
+  },
   browser: {
     open: 'browser:open',
     close: 'browser:close',
@@ -146,5 +189,13 @@ export const EVENT_CH = {
   /** 调度器提示：错过计划、被并发挡住、运行未能启动 */
   scheduleNotice: 'schedule:notice',
   /** 浏览器内核下载进度（设置页 Playwright 区块） */
-  browserDownload: 'browser:download:event'
+  browserDownload: 'browser:download:event',
+  /** AI 聊天流式增量：思考过程（reasoning）与正文（content），按 requestId 归属 */
+  aiChatDelta: 'ai:chat:delta',
+  /** AI 模型故障转移：默认模型失败后自动切换备选模型时广播，渲染层全局 toast */
+  aiNotice: 'ai:notice',
+  /** 独立 AI 聊天窗口开关状态变化：主窗口据此隐藏/恢复 AppRail 的聊天入口 */
+  chatWindowChanged: 'chat-window:changed',
+  /** 主窗口导航请求：独立窗口里点「去设置」等跨页动作时，让主窗口跳路由并聚焦 */
+  appNavigate: 'app:navigate'
 } as const

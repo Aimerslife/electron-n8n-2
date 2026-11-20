@@ -2,19 +2,26 @@
 /**
  * 实例排期时序图（泳道时间轴 · 未来视图）。
  *
- * 不再回放历史日志：以每个实例（项目）的 cron 表达式为源，
- * 在选定的时间窗口（5 ~ 30 分钟）内计算「将要触发」的时间点，
- * 一个实例一条泳道，未来的每次触发画成一枚横条——
- * 不同泳道的横条水平重叠 = 到点后会同时抢跑。
+ * 以「正在运行的定时实例」为源：已发布 + 配置 cron + 已点亮（正式运行过一次）
+ * 才会被调度器推进 cron 队列；再叠加「当前确实有该项目的正式实例在跑
+ * （排队/运行/暂停）」这一条 —— 排期泳道只在运行时出现，空闲时空态提示
+ * 下一班触发时间，避免「泳道上有实例、运行面板却显示未运行」的观感矛盾。
+ * 每个实例一条泳道，未来的每次触发画成一枚横条——不同泳道的横条水平
+ * 重叠 = 到点后会同时抢跑。
  * 重叠时段以斜纹高亮，头部给出峰值并发数；下次触发用实心条突出。
  *
- * 点击横条 → 抛出 `open`，由父级决定跳转（当前是打开对应项目页）。
+ * 点击横条 → 内联展开「排期微调」面板（ScheduleAdjust）：拖动把手整体平移
+ * 该实例的 cron 触发相位，与其他实例错峰；面板内保留「打开项目」入口
+ * （仍抛出 `open` 由父级跳转）。泳道尾部的「停止自动运行」熄灭该实例的
+ * 调度开关（cron 不再自动触发）。
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { CronExpressionParser, type CronExpression } from 'cron-parser'
 import type { Project } from '@shared/types'
 import { api } from '@/lib/api'
+import { useRunStore } from '@/stores/run'
 import UiIcon from '@/ui/UiIcon.vue'
+import ScheduleAdjust from './ScheduleAdjust.vue'
 
 const emit = defineEmits<{
   open: [{ projectId: string }]
@@ -47,6 +54,8 @@ interface OccurrenceItem {
 interface Lane {
   projectId: string
   name: string
+  cronExpr: string
+  timezone: string | null
   items: OccurrenceItem[]
 }
 
@@ -57,6 +66,19 @@ const now = ref(Date.now())
 const windowMs = ref<number>(WINDOW_OPTIONS[WINDOW_OPTIONS.length - 1].ms)
 let clockTimer: number | undefined
 
+const runStore = useRunStore()
+
+/** 正在运行的正式实例（排队/运行/暂停）对应的项目：排期泳道只为它们显示 */
+const runningProjectIds = computed(() => {
+  const ids = new Set<string>()
+  for (const inst of runStore.instances) {
+    if (inst.isTest) continue
+    if (inst.status !== 'queued' && inst.status !== 'running' && inst.status !== 'paused') continue
+    if (inst.projectId) ids.add(inst.projectId)
+  }
+  return ids
+})
+
 const activeWindow = computed(
   () => WINDOW_OPTIONS.find((item) => item.ms === windowMs.value) ?? WINDOW_OPTIONS[WINDOW_OPTIONS.length - 1]
 )
@@ -65,7 +87,7 @@ function selectWindow(ms: number): void {
   windowMs.value = ms
 }
 
-/** 泳道 = 实例（已发布且配置了 cron 的项目），横条 = 窗口内将触发的时间点 */
+/** 泳道 = 已启用的定时实例（与调度器 isSchedulable 同口径），横条 = 窗口内将触发的时间点 */
 const lanes = computed<Lane[]>(() => {
   const start = now.value
   const end = start + windowMs.value
@@ -73,7 +95,12 @@ const lanes = computed<Lane[]>(() => {
 
   const out: Lane[] = []
   for (const project of projects.value) {
+    // 与调度器同口径：已发布 + cron + 已点亮才会被推进 cron 队列；
+    // 未点亮（没正式运行过 / 已手动停止）的项目不排期、也不会自动运行
     if (project.triggerType !== 'cron' || project.status !== 'published') continue
+    if (project.scheduleArmed !== true) continue
+    // 排期只在运行时显示：没有正在运行的实例就不画泳道（空闲态见 standbyNext）
+    if (!runningProjectIds.value.has(project.id)) continue
     const expr = project.cronExpr?.trim()
     if (!expr) continue
 
@@ -108,11 +135,32 @@ const lanes = computed<Lane[]>(() => {
         isNext: items.length === 0
       })
     }
-    if (items.length) out.push({ projectId: project.id, name: project.name, items })
+    if (items.length) {
+      out.push({
+        projectId: project.id,
+        name: project.name,
+        cronExpr: expr,
+        timezone: project.timezone ?? null,
+        items
+      })
+    }
   }
 
   // 下一次触发越早的实例排得越靠上
   return out.sort((a, b) => a.items[0].ts - b.items[0].ts)
+})
+
+/** 空闲时的下一班：有已启用的定时实例但都没在运行，提示最近一次自动触发的时间 */
+const standbyNext = computed(() => {
+  let best: { name: string; ts: number } | null = null
+  for (const project of projects.value) {
+    if (project.triggerType !== 'cron' || project.status !== 'published') continue
+    if (project.scheduleArmed !== true) continue
+    const ts = project.nextRunAt ? Date.parse(project.nextRunAt) : NaN
+    if (!Number.isFinite(ts) || ts < now.value) continue
+    if (!best || ts < best.ts) best = { name: project.name, ts }
+  }
+  return best
 })
 
 /** 交叉高亮带：不同实例的触发点在时间上重叠（并发 ≥2）的区间，画在每行轨道上 */
@@ -192,8 +240,47 @@ function formatClock(ts: number, withSeconds = false): string {
   return withSeconds ? `${hm}:${pad(date.getSeconds())}` : hm
 }
 
-function openLane(lane: Lane): void {
-  emit('open', { projectId: lane.projectId })
+/* ---------------- 排期微调面板 ---------------- */
+
+/** 正在微调的泳道 id（null = 全部收起）；再点同一条横条可收起 */
+const editingId = ref<string | null>(null)
+
+const editingLane = computed(() => lanes.value.find((lane) => lane.projectId === editingId.value) ?? null)
+
+/** 冲突对照：其余实例的窗口内触发时刻 */
+const editingOthers = computed(() => {
+  const lane = editingLane.value
+  if (!lane) return []
+  return lanes.value
+    .filter((item) => item.projectId !== lane.projectId)
+    .map((item) => ({ projectId: item.projectId, name: item.name, points: item.items.map((entry) => entry.ts) }))
+})
+
+const editingNominalMs = computed(() => (windowMs.value * BAR_PCT) / 100)
+
+function editLane(lane: Lane): void {
+  editingId.value = editingId.value === lane.projectId ? null : lane.projectId
+}
+
+/** 面板已写入新 cron 表达式：刷新泳道（新相位立即可见）并收起面板 */
+async function onScheduleApplied(): Promise<void> {
+  editingId.value = null
+  await loadProjects()
+}
+
+/** 熄灭中的泳道 id：按钮转圈防重复点击 */
+const disarming = ref<string | null>(null)
+
+/** 停止自动运行：熄灭调度开关，cron 不再触发该项目（不影响正在进行的运行） */
+async function disarm(lane: Lane): Promise<void> {
+  if (disarming.value) return
+  disarming.value = lane.projectId
+  try {
+    await api.project.armSchedule(lane.projectId, false)
+    await loadProjects()
+  } finally {
+    disarming.value = null
+  }
 }
 
 async function loadProjects(): Promise<void> {
@@ -216,6 +303,38 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (clockTimer) window.clearInterval(clockTimer)
+  if (syncTimer) window.clearTimeout(syncTimer)
+})
+
+/* ---------------- 状态同步：实例生命周期 / 页面激活 → 泳道 ---------------- */
+
+/** 上一次实例签名：运行中的采样广播（约 1.5s 一拍）不改签名，不触发无谓的 project.list */
+let instanceSig = ''
+let syncTimer: number | undefined
+let firstActivation = true
+
+function syncFromInstances(): void {
+  const sig = runStore.instances.map((item) => `${item.runId}:${item.status}`).join('|')
+  if (sig === instanceSig) return
+  instanceSig = sig
+  if (syncTimer) window.clearTimeout(syncTimer)
+  syncTimer = window.setTimeout(() => {
+    syncTimer = undefined
+    void loadProjects()
+  }, 400)
+}
+
+// 正式运行点亮 / 停止熄灭 scheduleArmed 都先反映为实例增删，泳道随之同口径刷新
+watch(() => runStore.instances, syncFromInstances)
+
+// KeepAlive 缓存的页面再次进入不触发 onMounted：激活时重拉一次，
+// 清掉缓存期间外部熄灭/点亮（画布改动、撤定时配置、泳道按钮）留下的过期排期
+onActivated(() => {
+  if (firstActivation) {
+    firstActivation = false
+    return
+  }
+  void loadProjects()
 })
 
 defineExpose({ reload: loadProjects })
@@ -227,10 +346,10 @@ defineExpose({ reload: loadProjects })
       <div class="min-w-0">
         <h3 class="m-0 text-[12.5px] font-500 text-[var(--text-primary)]">实例排期时序</h3>
         <p class="m-0 mt-[3px] text-[10.5px] text-[var(--text-tertiary)]">
-          未来{{ activeWindow.label }} · {{ lanes.length }} 个定时实例 · 峰值并发
+          未来{{ activeWindow.label }} · {{ lanes.length }} 个运行中的定时实例 · 峰值并发
           <b class="font-600" :class="peakConcurrency >= 2 ? 'text-[var(--state-warning)]' : ''">{{
             peakConcurrency }}</b>
-          · 点横条打开项目
+          · 点横条微调排期
         </p>
       </div>
 
@@ -267,23 +386,47 @@ defineExpose({ reload: loadProjects })
 
     <!-- 时序主体：一行一个实例，横条 = 该实例将要触发的时间点；斜纹带 = 并发撞车时段 -->
     <div v-if="lanes.length" class="flex flex-col">
-      <div v-for="lane in lanes" :key="lane.projectId"
-        class="group flex items-center rounded-[var(--r-inner)] py-[3px] transition-colors hover:bg-[var(--surface-hover)]">
-        <div class="relative min-w-0 flex-1 rounded-[3px] bg-[var(--surface-chip)]" :style="{ height: `${rowHeight}px` }">
-          <span v-for="(band, index) in overlaps" :key="index" class="is-overlap absolute inset-y-0"
-            :style="{ left: `${band.leftPct}%`, width: `${band.widthPct}%` }" aria-hidden="true" />
-          <button v-for="item in lane.items" :key="item.ts" type="button"
-            class="absolute inset-y-0 rounded-[3px] transition-[filter] hover:brightness-110"
-            :class="item.isNext ? 'is-next' : 'is-plan'"
-            :style="{ left: `${item.leftPct}%`, width: `${item.widthPct}%` }"
-            :title="`${lane.name} · ${item.isNext ? '下次触发' : '计划触发'} · ${formatClock(item.ts, true)}`"
-            @click="openLane(lane)" />
+      <div v-for="lane in lanes" :key="lane.projectId" class="tl-row flex flex-col">
+        <div class="group flex items-center gap-[8px] rounded-[var(--r-inner)] py-[3px] transition-colors hover:bg-[var(--surface-hover)]">
+          <!-- 泳道标签：项目名 + 下次触发时刻，让「停止自动运行」有的放矢 -->
+          <span class="w-[128px] flex-none truncate text-[11px] text-[var(--text-secondary)]"
+            :title="`${lane.name} · 下次触发 ${formatClock(lane.items[0].ts, true)}`">{{ lane.name }}</span>
+          <div class="relative min-w-0 flex-1 rounded-[3px] bg-[var(--surface-chip)]" :style="{ height: `${rowHeight}px` }">
+            <span v-for="(band, index) in overlaps" :key="index" class="is-overlap absolute inset-y-0"
+              :style="{ left: `${band.leftPct}%`, width: `${band.widthPct}%` }" aria-hidden="true" />
+            <button v-for="item in lane.items" :key="item.ts" type="button"
+              class="absolute inset-y-0 rounded-[3px] transition-[filter] hover:brightness-110"
+              :class="item.isNext ? 'is-next' : 'is-plan'"
+              :style="{ left: `${item.leftPct}%`, width: `${item.widthPct}%` }"
+              :title="`${lane.name} · ${item.isNext ? '下次触发' : '计划触发'} · ${formatClock(item.ts, true)} · 点击微调排期`"
+              @click="editLane(lane)" />
+          </div>
+          <!-- 停止自动运行：熄灭该实例的调度开关（hover 显示，不影响点击横条） -->
+          <button type="button"
+            class="inline-flex h-[20px] flex-none items-center gap-[3px] rounded-[var(--r-field)] border border-[var(--border-default)] px-[7px] text-[10px] text-[var(--text-tertiary)] opacity-0 transition-all hover:border-[var(--state-danger)] hover:text-[var(--state-danger)] group-hover:opacity-100"
+            :disabled="disarming === lane.projectId"
+            :title="`停止 ${lane.name} 的自动运行（不再按 cron 自动触发）`"
+            @click.stop="disarm(lane)">
+            <UiIcon name="stop" size="9" />
+            {{ disarming === lane.projectId ? '停止中…' : '停止自动运行' }}
+          </button>
         </div>
+
+        <!-- 排期微调面板：拖动平移触发相位，与其他实例错峰 -->
+        <ScheduleAdjust v-if="editingId === lane.projectId && editingLane" :key="`adjust-${lane.projectId}`"
+          :project-id="editingLane.projectId" :name="editingLane.name" :cron-expr="editingLane.cronExpr"
+          :timezone="editingLane.timezone" :base-points="editingLane.items.map((item) => item.ts)"
+          :others="editingOthers" :window-ms="windowMs" :now-ms="now" :nominal-ms="editingNominalMs"
+          @applied="onScheduleApplied" @close="editingId = null" @open="(payload) => emit('open', payload)" />
       </div>
     </div>
 
-    <div v-else class="flex h-[120px] items-center justify-center text-[11px] text-[var(--text-tertiary)]">
-      {{ loading ? '加载中…' : '没有可排期的定时实例（仅展示已发布且配置了 cron 的项目）' }}
+    <div v-else class="flex h-[120px] items-center justify-center px-[24px] text-center text-[11px] text-[var(--text-tertiary)]">
+      {{ loading
+        ? '加载中…'
+        : standbyNext
+          ? `当前没有实例在运行 · ${standbyNext.name} 将在 ${formatClock(standbyNext.ts, true)} 自动触发`
+          : '没有已启用的定时实例（已发布 + cron + 正式运行过一次才会启用定时；纯待命的发布项目不会被自动触发）' }}
     </div>
   </section>
 </template>

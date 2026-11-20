@@ -249,6 +249,19 @@ function nodeToLines(node: WorkflowNode, index: number): string[] {
         `const ${sanitizeKey(node.name)}Items = (${expression}) as unknown[]`
       ]
     }
+    case 'flow.vars': {
+      /**
+       * 导出脚本里没有「运行变量表」：降级成空的局部对象 + 原配置注释。
+       * 不尝试把 payload 解析成真实对象 —— 值里全是 `{{...}}` 模板，导出后
+       * 必然要人工换成脚本里的变量，生成一个假精确的对象反而误导。
+       */
+      const preview = String(config.payload ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+      return [
+        label,
+        `// 设置变量：变量表只在运行时存在，导出脚本请改写为普通对象。原配置：${preview || '（空）'}`,
+        `const ${sanitizeKey(node.name)}Vars: Record<string, unknown> = {}`
+      ]
+    }
     case 'script.js': {
       const hasSource = String(config.dataSourceId ?? '').trim()
       return [
@@ -257,7 +270,7 @@ function nodeToLines(node: WorkflowNode, index: number): string[] {
         ...(hasSource
           ? [`// 该节点内置数据源读取（${hasSource}）：导出脚本不含读库逻辑，请自行补齐 source`]
           : []),
-        `data.${sanitizeKey(node.name)} = await (async (input: unknown) => {`,
+        `data.${sanitizeKey(node.name)} = await (async (run: unknown) => {`,
         ...indent(String(config.code ?? '').split('\n'), 2),
         `})(data.${sanitizeKey(node.name)})`
       ]
@@ -329,7 +342,7 @@ export function generatePlaywrightSource(
   /**
    * 环境变量在导出时**就地替换**：导出的脚本是给人在本机跑的，
    * 带着 `{{env.API_BASE}}` 出去只会多一步手工替换，而且容易被误解为脚本支持模板。
-   * 上游数据引用 `{{input.x}}` 保持原样（它依赖运行时数据，无法静态求值）。
+   * 数据引用 `{{run.x}}`（上游）/ `{{input.x}}`（工作流入参）保持原样（依赖运行时数据，无法静态求值）。
    */
   const env = activeEnvVars(workflow.environment)
   return lines

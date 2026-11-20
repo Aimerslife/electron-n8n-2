@@ -34,6 +34,11 @@ export interface ManualBridgeImpl {
   waitFor: (req: ManualWaitRequest & { nodeKey: string; nodeName: string }) => Promise<ManualResponse>
 }
 
+/**
+ * 引用语义（全工作流统一，v18 起不再按类型分轨）：
+ * `input` = 工作流入参（全局，含循环体），`run` = 本节点最近的数据
+ * （连线喂进来的上游输出 / 循环体的迭代项）。其余根（entry / out / vars / env）与此无关。
+ */
 export interface RunContext {
   runId: string
   workflowId: string | null
@@ -48,21 +53,56 @@ export interface RunContext {
    * 为什么需要它：项目画布的节点卡只有一个输出锚点，连线必然带上
    * `sourceHandle = 首端口`（如 http.request 的 `status`），于是 `inputs.input`
    * 被收窄成单个字段；但「上游数据」面板拍平并推荐拖拽的是上游**完整输出**
-   * （`{{input.body.data}}` 这类路径基于值树，与端口名无关）。
+   * （`{{run.body.data}}` 这类路径基于值树，与端口名无关）。
    * 若不做兜底，面板给的表达式在运行时必然取空 —— 界面与引擎语义打架。
    * 保守起见只做「主路径取不到才回退」，不改变任何原本能解析的引用。
    */
   inputFallbacks?: Record<string, unknown>
   /**
-   * 本次运行的输入（工作流首节点收到的那份数据）。
+   * 本次运行的入参（「外面传进来的数据」）。
    *
-   * 为什么需要它：数据沿链路只能「一跳」存活 —— 动作类节点（打开页面 / 点击）
-   * 只输出自己的结果，`browser.goto` 之后下游就再也看不到订单号这类字段了。
-   * 这里让 `{{input.xxx}}` 在整条工作流内都能解析到本次运行的输入，
-   * 而不是逼用户把同一份数据用假节点逐跳搬运。
-   * 优先级最低：节点自己的输入端口与上游完整输出都优先。
+   * 它就是模板里的 `{{input.xxx}}`（脚本沙盒里的 `input`），**整条工作流
+   * 全局可见，包括循环体**：连线收窄、循环迭代都只影响 `run`，不会改写这份数据。
+   * 顶层运行时等于该次运行的输入；嵌套工作流时由调用方（flow.workflow / 项目编排）
+   * 逐层转发；循环体子图沿用外层的值（见 RunGraphOptions.workflowInput）。
    */
   runInput?: unknown
+  /**
+   * 作用域变量环境：**本图内已执行节点的输出合并视图**（`run` 根的数据源之一）。
+   *
+   * 语义与编程语言的局部变量一致：
+   *  - 同一张图（工作流 / 循环体 / 画布）内，节点输出按执行顺序累积；
+   *  - 后执行的节点出现同名字段时**覆盖**先前的值（最近写入优先）；
+   *  - 循环体是独立作用域：外层 run 不进入体内，体内每轮迭代重新开始；
+   *  - `flow.branch` / `flow.loop` 只产出控制信号（true/false、done 汇总），不参与累积。
+   *
+   * 直接上游输出仍然优先于累积值（见 data-roots.ts 的 runView），
+   * 保证 `{{run.x}}` 取「最近一跳」的旧写法不受影响。
+   */
+  runScope?: Record<string, unknown>
+  /**
+   * 当前节点是否在**项目画布顶层图**上执行（画布运行=true；工作流内部、
+   * 循环体子图、嵌套子项目=false）。
+   *
+   * 用途：画布顶层节点的「全局数据」（input）是它自己收到的连线数据（完整上游输出），
+   * 而子图内节点的全局数据继承图级 workflowInput（不随迭代/收窄变化）。
+   * 见 executors/flow.ts 的 controlRoots 与 executors/workflow.ts 的 workflowInput。
+   */
+  topLevelCanvas?: boolean
+  /**
+   * 循环体内的「当前迭代项」（含引擎注入的 `__index`）。
+   *
+   * 只有循环体子图的节点才有值：模板里没有独立根（首节点用 `run` 就是它），
+   * 脚本沙盒里通过 `$item` 访问 —— 循环一次只处理一项，这是那一项的显式出口。
+   */
+  item?: unknown
+  /**
+   * 循环轮次（0 基）：脚本里的 `$index`。
+   *
+   * 为什么不只靠 `$item.__index`：那个字段只对**对象型**迭代项注入，字符串/数字
+   * 数组没法加属性 —— 而「当前第几项」与迭代项形态无关，轮次单独给。
+   */
+  itemIndex?: number
   logger: (message: string, payload?: unknown) => void
   signal: AbortSignal
   /** 等待暂停闸门（在节点边界挂起） */

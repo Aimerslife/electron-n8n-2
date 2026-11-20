@@ -1,0 +1,85 @@
+{
+  "nodes": [
+    {
+      "id": "http_request_5tkfwz2",
+      "type": "http.request",
+      "name": "HTTP 请求",
+      "config": {
+        "method": "POST",
+        "url": "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+        "headers": [],
+        "query": [],
+        "bodyType": "json",
+        "body": "{\n    \"app_id\": \"cli_aaebc40a9322dbe8\",\n    \"app_secret\": \"dAy6FpCjdC0bHFQ5okVbHbB6EJpOTQIW\"\n}",
+        "timeoutMs": 30000,
+        "followRedirect": true,
+        "proxy": "",
+        "failOnError": true,
+        "outputMappings": [
+          {
+            "key": "access_token",
+            "path": "$.access_token",
+            "label": ""
+          }
+        ],
+        "preRequestScript": "",
+        "postResponseScript": "",
+        "cacheEnabled": true,
+        "cacheTtlSec": 6000,
+        "cacheKey": "access_token",
+        "cacheVar": "access_token",
+        "saveToFile": false,
+        "saveFileName": ""
+      },
+      "inputs": [
+        {
+          "key": "input",
+          "label": "输入",
+          "dataType": "any"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "status",
+          "label": "状态码",
+          "dataType": "number"
+        },
+        {
+          "key": "body",
+          "label": "响应体",
+          "dataType": "any"
+        },
+        {
+          "key": "headers",
+          "label": "响应头",
+          "dataType": "object"
+        },
+        {
+          "key": "cookies",
+          "label": "Cookie",
+          "dataType": "array"
+        },
+        {
+          "key": "raw",
+          "label": "原始文本",
+          "dataType": "string"
+        },
+        {
+          "key": "file",
+          "label": "保存的文件",
+          "dataType": "file"
+        },
+        {
+          "key": "access_token",
+          "label": "access_token",
+          "dataType": "any"
+        }
+      ],
+      "position": {
+        "x": 60,
+        "y": 60
+      }
+    }
+  ],
+  "edges": []
+}

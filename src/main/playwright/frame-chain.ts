@@ -8,12 +8,17 @@
  * 关键：跨域 iframe 里读不到 `window.frameElement`，但 Playwright 协议层返回的
  * 元素句柄不受同源限制，因此一律走 `frame.frameElement()`。
  */
-import type { Frame } from 'playwright-core'
+import type { Frame, Page } from 'playwright-core'
 
 /**
  * 在父文档里为 iframe 元素生成选择器。
  *
- * 会被序列化进页面上下文执行，**不能引用外部变量**（forcePath 通过参数传入）。
+ * 会被序列化进页面上下文执行，**不能引用外部变量**（forcePath 通过参数传入），
+ * 也**不能声明任何具名内部函数 / 常量箭头函数**：构建器的 keepNames 会给它们套上
+ * `__name(...)`，而页面里没有这个 helper —— 函数一进页面就 ReferenceError，
+ * 表现为 frameSelectorOf 恒返回空串（iframe 拾取永远回填不了 frameSelector）。
+ * CSS.escape 的兜底因此写成内联表达式，不抽小函数。
+ *
  * 优先稳定 id / name，其次退化成 nth-of-type 路径。
  */
 function buildFrameSelector(el: unknown, forcePath: boolean): string {
@@ -25,13 +30,12 @@ function buildFrameSelector(el: unknown, forcePath: boolean): string {
     previousElementSibling: ElementLike | null
     parentElement: ElementLike | null
   }
-  const escape = (value: string): string => {
-    const css = (globalThis as unknown as { CSS?: { escape?: (input: string) => string } }).CSS
-    if (css && typeof css.escape === 'function') return css.escape(value)
-    return value.replace(/([^\w-])/g, '\\$1')
-  }
   const start = el as ElementLike
-  if (!forcePath && start.id && start.id.length <= 80) return `#${escape(start.id)}`
+  const css = (globalThis as unknown as { CSS?: { escape?: (input: string) => string } }).CSS
+  const canEscape = !!css && typeof css.escape === 'function'
+  if (!forcePath && start.id && start.id.length <= 80) {
+    return `#${canEscape ? css!.escape!(start.id) : start.id.replace(/([^\w-])/g, '\\$1')}`
+  }
   if (!forcePath) {
     const name = start.getAttribute('name')
     if (name) return `iframe[name="${name.replace(/"/g, '\\"')}"]`
@@ -40,7 +44,9 @@ function buildFrameSelector(el: unknown, forcePath: boolean): string {
   let current: ElementLike | null = start
   while (current && current.nodeType === 1 && parts.length < 8) {
     if (!forcePath && current !== start && current.id) {
-      parts.unshift(`#${escape(current.id)}`)
+      parts.unshift(
+        `#${canEscape ? css!.escape!(current.id) : current.id.replace(/([^\w-])/g, '\\$1')}`
+      )
       break
     }
     let index = 1
@@ -92,4 +98,32 @@ export async function frameChainOf(frame: Frame): Promise<string[]> {
     current = current.parentFrame()
   }
   return reversed.reverse()
+}
+
+/**
+ * 由 iframe 选择器链反查 frame（frameChainOf 的逆运算）。
+ *
+ * 拾取回传的 treePath 是「元素所在文档内」的局部路径：同一个 `div[1]` 在主文档和
+ * `#amzv-web` 里指向完全不同的节点。结构面板要能定位它，必须先按链还原出 frame，
+ * 再抓该 frame 自己的文档 —— 串行逐层下探，任何一层解析不出来就返回 null。
+ */
+export async function frameAtPath(page: Page, chain: string[]): Promise<Frame | null> {
+  if (!chain.length) return page.mainFrame()
+  let current: Frame = page.mainFrame()
+  for (const selector of chain) {
+    const handle = await current
+      .locator(selector)
+      .first()
+      .elementHandle()
+      .catch(() => null)
+    if (!handle) return null
+    try {
+      const next = await handle.contentFrame()
+      if (!next) return null
+      current = next
+    } finally {
+      await handle.dispose().catch(() => undefined)
+    }
+  }
+  return current
 }

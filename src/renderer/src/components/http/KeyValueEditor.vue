@@ -7,9 +7,15 @@
  * 键列可选下拉候选（keySuggestions，请求头传入常用 Header 清单）：
  * PrimeVue AutoComplete —— 输入按子串过滤，点右侧箭头看全量，仍可手输任意键名。
  * 未传 suggestions 的场景（Query 等）保持纯手输输入框，行为不变。
+ *
+ * 值列可选「展开编辑」（expandable）：行内展开多行编辑区，长模板表达式不再挤单行；
+ * 传入 varRefs（上游运行数据拍平出的引用路径）时，展开区给候选清单，
+ * 点击即在该值光标处插入 `{{路径}}` 引用——路径来自 expr-drop 的 flattenFields，
+ * 与上游数据面板拖出的表达式同源，运行时必然可解析。
  */
 import { ref } from 'vue'
 import type { KvRow } from '@shared/http-config'
+import type { UpstreamField } from '@/lib/expr-drop'
 import { useI18n } from 'vue-i18n'
 import AutoComplete from 'primevue/autocomplete'
 import UiInput from '@/ui/UiInput.vue'
@@ -24,6 +30,10 @@ const props = defineProps<{
   emptyHint?: string
   /** 键列下拉候选（如常用请求头）：不传 = 纯手输 */
   keySuggestions?: readonly string[]
+  /** 值列给「展开编辑」按钮（行内多行编辑区） */
+  expandable?: boolean
+  /** 展开区可点击插入的上游引用路径（flattenFields 产出）；不传 = 只有多行编辑没有候选 */
+  varRefs?: readonly UpstreamField[]
 }>()
 
 const { t } = useI18n()
@@ -101,67 +111,160 @@ function addRow(): void {
 }
 
 function removeRow(index: number): void {
+  if (expandedRows.value[index]) toggleExpand(index)
   update(props.modelValue.filter((_, i) => i !== index))
+}
+
+/* ---- 值列展开编辑 + 引用插入 ---- */
+
+/** 每行的展开状态（行数少，按索引存足够） */
+const expandedRows = ref<Record<number, boolean>>({})
+
+/** 展开行的多行编辑区 DOM（引用插入要定位光标） */
+const valueAreas = ref<Record<number, HTMLTextAreaElement | null>>({})
+
+function setValueArea(index: number, el: unknown): void {
+  if (el) valueAreas.value[index] = el as HTMLTextAreaElement
+  else delete valueAreas.value[index]
+}
+
+function toggleExpand(index: number): void {
+  const next = { ...expandedRows.value }
+  if (next[index]) {
+    delete next[index]
+    delete valueAreas.value[index]
+  } else {
+    next[index] = true
+  }
+  expandedRows.value = next
+}
+
+/** 模板里渲染字面引用文本（插值表达式内不能出现字面双花括号，走函数拼接） */
+function refText(path: string): string {
+  return `{{${path}}}`
+}
+
+/** 在展开区的光标处插入引用；没有 DOM（极端时序）就追加到值尾 */
+function insertVar(index: number, path: string): void {
+  const field = valueAreas.value[index]
+  const text = refText(path)
+  if (!field) {
+    patch(index, 'value', `${props.modelValue[index]?.value ?? ''}${text}`)
+    return
+  }
+  const start = field.selectionStart ?? field.value.length
+  const end = field.selectionEnd ?? start
+  field.setRangeText(text, start, end, 'end')
+  patch(index, 'value', field.value)
+  field.focus()
 }
 </script>
 
 <template>
   <div class="flex min-w-0 flex-col gap-[8px]">
     <div v-if="modelValue.length" class="flex flex-col gap-[6px]">
-      <div
-        v-for="(row, index) in modelValue"
-        :key="index"
-        class="grid grid-cols-[20px_minmax(0,1fr)_minmax(0,1.4fr)_24px] items-center gap-[6px]"
-        :class="row.enabled === false && 'opacity-50'"
-      >
-        <UiIconButton
-          :icon="row.enabled === false ? 'ban' : 'check'"
-          size="xs"
-          variant="ghost"
-          :title="row.enabled === false ? t('kv.enableRow') : t('kv.disableRow')"
-          @click="patch(index, 'enabled', row.enabled === false)"
-        />
-        <!-- 键列：传了候选 = AutoComplete（手输 + 下拉），否则纯手输 -->
+      <template v-for="(row, index) in modelValue" :key="index">
         <div
-          v-if="keySuggestions"
-          class="flex h-[var(--h-input-sm)] min-w-0 items-center gap-[2px] rounded-[var(--r-input)] border border-hairline bg-surface px-[8px] transition-[border-color,box-shadow] duration-[var(--t-fast)] hover:border-[var(--border-strong)] focus-within:border-[var(--ring-border)] focus-within:[box-shadow:0_0_0_3px_var(--ring-color)]"
+          class="items-center gap-[6px]"
+          :class="[
+            expandable
+              ? 'grid grid-cols-[20px_minmax(0,1fr)_minmax(0,1.4fr)_20px_24px]'
+              : 'grid grid-cols-[20px_minmax(0,1fr)_minmax(0,1.4fr)_24px]',
+            row.enabled === false && 'opacity-50'
+          ]"
         >
-          <AutoComplete
-            class="min-w-0 flex-1"
-            dropdown
-            fluid
-            :model-value="row.key"
-            :suggestions="keyFiltered"
-            :placeholder="keyText"
-            :input-props="{ spellcheck: false }"
-            :pt="autoCompletePt"
-            @complete="searchKeys"
-            @update:model-value="patch(index, 'key', String($event ?? ''))"
+          <UiIconButton
+              :icon="row.enabled === false ? 'ban' : 'check'"
+              size="xs"
+              variant="ghost"
+              :title="row.enabled === false ? t('kv.enableRow') : t('kv.disableRow')"
+              @click="patch(index, 'enabled', row.enabled === false)"
+            />
+            <!-- 键列：传了候选 = AutoComplete（手输 + 下拉），否则纯手输 -->
+            <div
+              v-if="keySuggestions"
+              class="flex h-[var(--h-input-sm)] min-w-0 items-center gap-[2px] rounded-[var(--r-input)] border border-hairline bg-surface px-[8px] transition-[border-color,box-shadow] duration-[var(--t-fast)] hover:border-[var(--border-strong)] focus-within:border-[var(--ring-border)] focus-within:[box-shadow:0_0_0_3px_var(--ring-color)]"
+            >
+              <AutoComplete
+                class="min-w-0 flex-1"
+                dropdown
+                fluid
+                :model-value="row.key"
+                :suggestions="keyFiltered"
+                :placeholder="keyText"
+                :input-props="{ spellcheck: false }"
+                :pt="autoCompletePt"
+                @complete="searchKeys"
+                @update:model-value="patch(index, 'key', String($event ?? ''))"
+              />
+            </div>
+            <UiInput
+              v-else
+              size="sm"
+              block
+              :placeholder="keyText"
+              :model-value="row.key"
+              @update:model-value="patch(index, 'key', $event)"
+            />
+            <UiInput
+              size="sm"
+              block
+              :placeholder="valueText"
+              :model-value="row.value"
+              @update:model-value="patch(index, 'value', $event)"
+            />
+          <UiIconButton
+            v-if="expandable"
+            :icon="expandedRows[index] ? 'chevron-up' : 'chevron-down'"
+            size="xs"
+            variant="ghost"
+            :title="expandedRows[index] ? t('kv.collapse') : t('kv.expandValue')"
+            @click="toggleExpand(index)"
+          />
+          <UiIconButton
+            icon="times"
+            size="sm"
+            variant="ghost"
+            :title="t('kv.deleteRow')"
+            @click="removeRow(index)"
           />
         </div>
-        <UiInput
-          v-else
-          size="sm"
-          block
-          :placeholder="keyText"
-          :model-value="row.key"
-          @update:model-value="patch(index, 'key', $event)"
-        />
-        <UiInput
-          size="sm"
-          block
-          :placeholder="valueText"
-          :model-value="row.value"
-          @update:model-value="patch(index, 'value', $event)"
-        />
-        <UiIconButton
-          icon="times"
-          size="sm"
-          variant="ghost"
-          :title="t('kv.deleteRow')"
-          @click="removeRow(index)"
-        />
-      </div>
+
+        <!-- 展开编辑区：多行编辑 + 上游引用候选（点击在光标处插入） -->
+        <div
+          v-if="expandable && expandedRows[index]"
+          class="flex flex-col gap-[6px] rounded-[var(--r-input)] border border-hairline bg-subtle px-[8px] py-[8px]"
+          :class="row.enabled === false && 'opacity-50'"
+        >
+          <textarea
+            :ref="(el) => setValueArea(index, el)"
+            :value="row.value"
+            rows="3"
+            spellcheck="false"
+            class="min-h-[72px] w-full resize-y rounded-[var(--r-input)] border border-hairline bg-surface px-[10px] py-[7px] font-[var(--font-mono)] text-[var(--fs-control-sm)] leading-[1.55] text-1 outline-none transition-[border-color,box-shadow] duration-[var(--t-fast)] placeholder:text-3 hover:border-[var(--border-strong)] focus:border-[var(--ring-border)] focus:[box-shadow:0_0_0_3px_var(--ring-color)]"
+            :placeholder="valueText"
+            @input="patch(index, 'value', ($event.target as HTMLTextAreaElement).value)"
+          />
+          <p class="m-0 text-[10px] leading-[1.5] text-3">
+            {{ varRefs?.length ? t('kv.varHint') : t('kv.varEmpty') }}
+          </p>
+          <div
+            v-if="varRefs?.length"
+            class="flex max-h-[92px] flex-wrap gap-[4px] overflow-y-auto"
+          >
+            <button
+              v-for="field in varRefs"
+              :key="field.path"
+              type="button"
+              class="max-w-full truncate rounded-[6px] border border-hairline bg-surface px-[7px] py-[3px] font-[var(--font-mono)] text-[10.5px] leading-[1.4] text-2 transition-colors hover:border-[var(--ring-border)] hover:text-1"
+              :title="field.preview"
+              @click="insertVar(index, field.path)"
+            >
+              {{ refText(field.path) }}
+            </button>
+          </div>
+        </div>
+      </template>
     </div>
 
     <p v-else class="m-0 py-[6px] text-[11px] text-3">{{ emptyText }}</p>

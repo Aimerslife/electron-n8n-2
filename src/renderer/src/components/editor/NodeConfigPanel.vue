@@ -8,11 +8,13 @@ import type { WorkflowNode } from '@shared/types'
 import { getNodeSpec, isCustomNodeType, type CustomNodeDef, type NodeFieldSpec } from '@shared/node-spec'
 import { useCustomNodesStore } from '@/stores/customNodes'
 import ExprRefPreview from '@/components/editor/ExprRefPreview.vue'
+import MonacoEditor from '@/components/common/MonacoEditor.vue'
 import UiField from '@/ui/UiField.vue'
 import UiInput from '@/ui/UiInput.vue'
 import UiSelect from '@/ui/UiSelect.vue'
 import UiToggle from '@/ui/UiToggle.vue'
 import UiButton from '@/ui/UiButton.vue'
+import UiDialog from '@/ui/UiDialog.vue'
 import UiBadge from '@/ui/UiBadge.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiMeter from '@/ui/UiMeter.vue'
@@ -28,7 +30,7 @@ const props = defineProps<{
   candidates: SelectorCandidate[]
   /** 是否已连接内嵌浏览器（决定「重新拾取」是否可用） */
   canPick: boolean
-  /** 编排上下文（?project=&node= 进入时才有）：字段值里 {{input.x}} 引用的预览数据源 */
+  /** 编排上下文（?project=&node= 进入时才有）：字段值里 {{run.x}} 引用的预览数据源 */
   exprProjectId?: string
   exprNodeKey?: string
   /** 所属工作流：无编排上下文时反查归属项目，独立编辑器也能预览 */
@@ -104,6 +106,37 @@ async function saveCustomScript(): Promise<void> {
     savingCustomScript.value = false
   }
 }
+
+/* ---------------- 脚本体：整段逻辑开独立 Monaco 界面 ---------------- */
+
+/**
+ * 面板里的 textarea 只够改两行，整段脚本交给 Monaco（对话框叠在编辑器上）。
+ * 应用只写回编辑缓冲并置脏，落库仍走「保存脚本」（与 CustomNodeManagerDialog 同模式）。
+ */
+const scriptStudioOpen = ref(false)
+const scriptDraft = ref('')
+
+function openScriptStudio(): void {
+  scriptDraft.value = customScript.value
+  scriptStudioOpen.value = true
+}
+
+function applyScriptDraft(): void {
+  customScript.value = scriptDraft.value
+  customScriptDirty.value = true
+  scriptStudioOpen.value = false
+}
+
+function cancelScriptStudio(): void {
+  scriptStudioOpen.value = false
+}
+
+/** 标题带上节点名：同时开着多个节点时知道自己改的是哪个 */
+const scriptStudioTitle = computed(() =>
+  customDef.value?.name
+    ? `${t('customNode.scriptEditorTitle')} · ${customDef.value.name}`
+    : t('customNode.scriptEditorTitle')
+)
 
 /** datasource 字段类型的下拉选项：来自数据源管理页的已存数据源 */
 const dataSourceOptions = ref<Array<{ value: string; label: string }>>([])
@@ -269,6 +302,18 @@ function resetAdvanced(): void {
         :label="t('editor.config.customScriptLabel')"
         :hint="t('editor.config.customScriptHint')"
       >
+        <!-- 整段脚本写起来还是整屏 Monaco 舒服；textarea 留给小改 -->
+        <template #action>
+          <UiButton
+            variant="bare"
+            size="sm"
+            icon="expand"
+            class="inline-flex shrink-0 items-center gap-[4px] whitespace-nowrap text-[11px] font-500 text-[var(--text-secondary)] transition-colors duration-[var(--t-fast)] hover:text-[var(--text-primary)]"
+            @click="openScriptStudio"
+          >
+            {{ t('editor.config.customScriptOpen') }}
+          </UiButton>
+        </template>
         <UiInput
           :model-value="customScript"
           multiline
@@ -391,7 +436,7 @@ function resetAdvanced(): void {
             :model-value="asString(field)"
             @update:model-value="setValue(field, $event)"
           />
-          <!-- 值里的 {{input.x}} 引用：下方小字显示实际数据，可复制 -->
+          <!-- 值里的 {{run.x}} 引用：下方小字显示实际数据，可复制 -->
           <ExprRefPreview
             :value="asString(field)"
             :workflow-id="exprWorkflowId"
@@ -513,6 +558,32 @@ function resetAdvanced(): void {
         </div>
       </section>
     </div>
+
+    <!-- 脚本体独立编辑界面：叠在编辑器之上，应用后回填面板缓冲，落库仍走「保存脚本」 -->
+    <UiDialog
+      :open="scriptStudioOpen"
+      :title="scriptStudioTitle"
+      :description="t('editor.config.customScriptHint')"
+      :width="1060"
+      @close="cancelScriptStudio"
+    >
+      <div
+        class="h-[min(72vh,660px)] min-h-0 overflow-hidden rounded-[var(--r-card)] border border-hairline"
+        @keydown.ctrl.s.prevent="applyScriptDraft"
+        @keydown.meta.s.prevent="applyScriptDraft"
+      >
+        <MonacoEditor v-model="scriptDraft" language="javascript" syntax="color" :minimap="false" />
+      </div>
+      <template #footer>
+        <div class="flex items-center justify-end gap-[8px]">
+          <span class="mr-auto text-[11px] text-3">{{ t('customNode.scriptShortcut') }}</span>
+          <UiButton variant="bare" size="md" @click="cancelScriptStudio">{{ t('common.cancel') }}</UiButton>
+          <UiButton variant="primary" size="md" @click="applyScriptDraft">
+            {{ t('customNode.scriptApply') }}
+          </UiButton>
+        </div>
+      </template>
+    </UiDialog>
   </div>
 
   <UiEmpty

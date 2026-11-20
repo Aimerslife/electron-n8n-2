@@ -7,6 +7,8 @@
  * 「发送」= 真正的测试运行：先落库草稿，再让引擎按同一套执行器跑一次。
  * 这样编辑器里看到的响应，与正式运行时的响应来自同一条代码路径 —— 不会出现
  * 「预览用一个实现、运行时用另一个实现」的经典漂移。
+ * 工作流被项目画布引用时，发送走「项目测试运行 + 执行到此为止」：先把前置节点
+ * 真正跑一遍拿到新鲜上游数据，再执行本节点；否则退回单工作流直跑。
  * 响应体从 run 记录的 context.nodeOutputs 取（未截断），而不是从事件流取
  * （事件里的 payload 为了不撑爆 IPC/DB 会被截到 2000 字符）。
  */
@@ -37,6 +39,7 @@ import {
 import { COMMON_HEADER_KEYS } from '@shared/http-config'
 import ContextBar from '@/components/shell/ContextBar.vue'
 import RenameWorkflowDialog from '@/components/workflow/RenameWorkflowDialog.vue'
+import AiAssistantPanel from '@/components/workflow/AiAssistantPanel.vue'
 import KeyValueEditor from '@/components/http/KeyValueEditor.vue'
 import HttpCachePanel from '@/components/http/HttpCachePanel.vue'
 import ExprRefPreview from '@/components/editor/ExprRefPreview.vue'
@@ -61,7 +64,7 @@ import { useUiStore } from '@/stores/ui'
 import { api } from '@/lib/api'
 import { deepClone } from '@/lib/clone'
 import { formatDuration } from '@/lib/format'
-import { findWorkflowContext, loadInputPort } from '@/lib/upstream-refs'
+import { findWorkflowContext, loadInputPort, resolveTemplatePreview } from '@/lib/upstream-refs'
 import { hasJsonPathDrag, readJsonPathDrag, suggestOutputKey } from '@/lib/jsonpath-drop'
 
 const props = defineProps<{ workflow: Workflow }>()
@@ -100,6 +103,7 @@ const nodeId = ref('')
 // 标题走本地状态：重命名后立即刷新，不等父容器重载工作流
 const title = ref(props.workflow.name)
 const renameOpen = ref(false)
+const aiOpen = ref(false)
 const dirty = ref(false)
 const saving = ref(false)
 const sending = ref(false)
@@ -117,6 +121,13 @@ const lastRunId = ref<string | null>(null)
 const mappingDropActive = ref(false)
 /** 输出映射滚动容器：拖拽新建后把新行滚进视野 */
 const mapBodyEl = ref<HTMLElement | null>(null)
+/** 上游运行数据（预览用）：与 send() 的测试输入同源，没有编排上下文时为 null */
+const upstreamSample = ref<{ input?: unknown; fallback?: unknown } | null>(null)
+
+/* ---- URL 展开编辑 ---- */
+
+const urlExpanded = ref(false)
+const urlArea = ref<HTMLTextAreaElement | null>(null)
 
 /* ---------------------------------------------------------------- */
 /* 载入与持久化                                                       */
@@ -199,6 +210,26 @@ async function persist(): Promise<void> {
   }
 }
 
+/**
+ * AI 应用新图：表单编辑器没有撤销栈，直接整图替换草稿并落库，再重新水合表单。
+ * 必须本地替换 props.workflow.draft——它是一次性加载的对象引用，store.saveGraph
+ * 更新的是 store.current，不会回流到这里；不同步会让后续 persist 用旧草稿当基底，
+ * 把 AI 的改动冲掉。先重置 config 再 init：init 是 Object.assign 合并水合，
+ * 不重置的话「AI 删掉的配置」会残留表单旧值。
+ */
+function applyAiGraph(next: WorkflowGraph): void {
+  const graph = deepClone(next)
+  // 表单只能呈现 http.request 节点；AI 返回里必须有，否则没有可编辑对象
+  if (!graph.nodes.some((item) => item.type === NODE_TYPE)) {
+    ui.toast(t('aiWorkflow.applyNoHttpNode'), 'danger')
+    return
+  }
+  props.workflow.draft = graph
+  config.value = deepClone(DEFAULT_HTTP_CONFIG)
+  init()
+  void store.saveGraph(props.workflow.id, props.workflow.draft)
+}
+
 let saveTimer: number | undefined
 
 watch(
@@ -259,9 +290,16 @@ watch(
     void nextTick(() => {
       envHydrating = false
     })
+    // 换工作流 = 换上游，引用候选与预览样本都得重新取
+    void loadUpstreamSample()
   }
 )
 init()
+// 挂载后再取上游样本：这里若在 setup 顶部直接调，resolveTestInput 会碰到后面
+// 才声明的 backProjectId / nodeCtxKey（TDZ 报错），候选永远为空。
+onMounted(() => {
+  void loadUpstreamSample()
+})
 
 /* ---------------------------------------------------------------- */
 /* 发送（测试运行）                                                    */
@@ -277,20 +315,113 @@ async function waitForRun(runId: string): Promise<LogDetailResult | null> {
   return null
 }
 
-async function resolveTestInput(): Promise<{
+/** 本工作流被哪个项目画布引用：projectId + 画布节点 key（循环体节点是 loop//inner 复合键） */
+type OrchestrationContext = { projectId: string; nodeKey: string }
+
+async function resolveOrchestrationContext(): Promise<OrchestrationContext | null> {
+  return backProjectId.value && nodeCtxKey.value
+    ? { projectId: backProjectId.value, nodeKey: nodeCtxKey.value }
+    : await findWorkflowContext(props.workflow.id)
+}
+
+async function resolveTestInput(context?: OrchestrationContext | null): Promise<{
   hasInput: boolean
   input?: unknown
   inputFallback?: unknown
 }> {
-  const context = backProjectId.value && nodeCtxKey.value
-    ? { projectId: backProjectId.value, nodeKey: nodeCtxKey.value }
-    : await findWorkflowContext(props.workflow.id)
-  if (!context) return { hasInput: false }
-  const result = await loadInputPort(context.projectId, context.nodeKey)
+  const ctx = context === undefined ? await resolveOrchestrationContext() : context
+  if (!ctx) return { hasInput: false }
+  const result = await loadInputPort(ctx.projectId, ctx.nodeKey)
   if (result.status !== 'ok') return { hasInput: false }
   // input 是连线收窄后的端口值；再带上上游完整输出作兜底，
-  // 让上游数据面板给出的 {{input.body.data}} 这类完整路径在测试运行时也能解析（与引擎一致）。
+  // 让上游数据面板给出的 {{run.body.data}} 这类完整路径在测试运行时也能解析（与引擎一致）。
   return { hasInput: true, input: result.input, inputFallback: result.fullOutput }
+}
+
+/** 记住上游样本（预览用）：输出映射的路径里可能引用它，解析不到就只能等运行时 */
+function applyUpstreamSample(testInput: {
+  hasInput: boolean
+  input?: unknown
+  inputFallback?: unknown
+}): void {
+  if (!testInput.hasInput) {
+    upstreamSample.value = null
+    return
+  }
+  upstreamSample.value = { input: testInput.input, fallback: testInput.inputFallback }
+}
+
+/** 独立加载一次上游样本：进编辑器就能给出插入候选与预览，不必先发送 */
+async function loadUpstreamSample(): Promise<void> {
+  try {
+    applyUpstreamSample(await resolveTestInput())
+  } catch {
+    // 取上游只是「锦上添花」：拿不到就让用户手写引用，不该影响编辑器可用性
+    upstreamSample.value = null
+  }
+}
+
+/** 把运行记录里的节点输出渲染进响应面板（primaryKey：项目运行按画布节点 key 取输出） */
+function applyRunResponse(detail: LogDetailResult | null, primaryKey: string): void {
+  if (!detail) {
+    ui.toast(t('editor.http.runTimeout'), 'warning', t('editor.http.runTimeoutHint'))
+    return
+  }
+
+  const outputs = (detail.record.context as { nodeOutputs?: Record<string, Record<string, unknown>> } | null)
+    ?.nodeOutputs
+  let out = outputs?.[primaryKey] ?? outputs?.[nodeId.value]
+  // 画布节点若把输出包了一层 result（仅空输出工作流），剥开再读
+  const nested = out?.result
+  if (nested && typeof nested === 'object' && ('status' in nested || 'raw' in nested || 'body' in nested)) {
+    out = nested as Record<string, unknown>
+  }
+
+  if (!out) {
+    response.value = {
+      status: 0,
+      durationMs: detail.record.durationMs ?? 0,
+      bytes: 0,
+      body: null,
+      raw: '',
+      headers: {},
+      cookies: [],
+      error: detail.record.error?.message ?? t('editor.http.noResult')
+    }
+    return
+  }
+
+  // 缓存命中（且设置了缓存变量）：输出里没有 body/raw，只有 { 缓存变量: 值 } ——
+  // 把整个输出当 body 展示，面板标注「缓存命中」，映射预览此时不可用（输出已是映射后的结果）
+  const cachedHit = !('body' in out) && !('raw' in out) && Object.keys(out).length > 0
+  if (cachedHit) {
+    response.value = {
+      status: 200,
+      durationMs: detail.record.durationMs ?? 0,
+      bytes: JSON.stringify(out).length,
+      body: out,
+      raw: '',
+      headers: {},
+      cookies: [],
+      cached: true
+    }
+    responseTab.value = 'pretty'
+    return
+  }
+
+  const raw = typeof out.raw === 'string' ? out.raw : ''
+  const body = out.body
+
+  response.value = {
+    status: Number(out.status ?? 0),
+    durationMs: detail.record.durationMs ?? 0,
+    bytes: raw.length,
+    body,
+    raw,
+    headers: (out.headers ?? {}) as Record<string, string | string[]>,
+    cookies: (out.cookies ?? []) as Array<Record<string, string>>
+  }
+  responseTab.value = isBranch(body) ? 'pretty' : 'raw'
 }
 
 async function send(): Promise<void> {
@@ -310,7 +441,35 @@ async function send(): Promise<void> {
       await persistEnvironment()
     }
 
-    const testInput = await resolveTestInput()
+    const context = await resolveOrchestrationContext()
+
+    // 编排上下文（画布引用了本工作流）→ 项目测试运行「执行到此为止」：
+    // 先真正跑一遍前置节点产出新鲜上游数据，再执行本节点；stopAtNodeKey 保证下游不跟着跑。
+    // 旧实现只单独跑这一个节点、拿上次运行的残留数据凑数 —— 前置链没跑过就拿不到上游数据。
+    if (context) {
+      try {
+        const projectRunId = await run.start({
+          projectId: context.projectId,
+          isTest: true,
+          trigger: 'manual',
+          stopAtNodeKey: context.nodeKey
+        })
+        lastRunId.value = projectRunId
+        applyRunResponse(await waitForRun(projectRunId), context.nodeKey)
+        return
+      } catch (error) {
+        // 画布校验不过 / 项目被删等启动失败：退回单工作流直跑，别让「发送」彻底不可用
+        ui.toast(
+          t('editor.http.projectRunFailed'),
+          'warning',
+          error instanceof Error ? error.message : String(error)
+        )
+      }
+    }
+
+    // 无编排上下文（或项目运行启动失败）：单工作流直跑，input 来自最近一次测试运行的上游
+    const testInput = await resolveTestInput(context)
+    applyUpstreamSample(testInput)
     const runId = await run.start({
       workflowId: props.workflow.id,
       isTest: true,
@@ -321,76 +480,15 @@ async function send(): Promise<void> {
     })
     lastRunId.value = runId
 
-    const detail = await waitForRun(runId)
-    if (!detail) {
-      ui.toast(t('editor.http.runTimeout'), 'warning', t('editor.http.runTimeoutHint'))
-      return
-    }
-
-    const outputs = (detail.record.context as { nodeOutputs?: Record<string, Record<string, unknown>> } | null)
-      ?.nodeOutputs
-    const out = outputs?.[nodeId.value]
-
-    if (!out) {
-      response.value = {
-        status: 0,
-        durationMs: detail.record.durationMs ?? 0,
-        bytes: 0,
-        body: null,
-        raw: '',
-        headers: {},
-        cookies: [],
-        error: detail.record.error?.message ?? t('editor.http.noResult')
-      }
-      return
-    }
-
-    // 缓存命中（且设置了缓存变量）：输出里没有 body/raw，只有 { 缓存变量: 值 } ——
-    // 把整个输出当 body 展示，面板标注「缓存命中」，映射预览此时不可用（输出已是映射后的结果）
-    const cachedHit = !('body' in out) && !('raw' in out) && Object.keys(out).length > 0
-    if (cachedHit) {
-      response.value = {
-        status: 200,
-        durationMs: detail.record.durationMs ?? 0,
-        bytes: JSON.stringify(out).length,
-        body: out,
-        raw: '',
-        headers: {},
-        cookies: [],
-        cached: true
-      }
-      responseTab.value = 'pretty'
-      return
-    }
-
-    const raw = typeof out.raw === 'string' ? out.raw : ''
-    const body = out.body
-
-    response.value = {
-      status: Number(out.status ?? 0),
-      durationMs: detail.record.durationMs ?? 0,
-      bytes: raw.length,
-      body,
-      raw,
-      headers: (out.headers ?? {}) as Record<string, string | string[]>,
-      cookies: (out.cookies ?? []) as Array<Record<string, string>>
-    }
-    responseTab.value = isBranch(body) ? 'pretty' : 'raw'
+    applyRunResponse(await waitForRun(runId), nodeId.value)
   } catch (error) {
     ui.toast(t('editor.http.sendFailed'), 'danger', error instanceof Error ? error.message : String(error))
   } finally {
     sending.value = false
     // 运行可能刚写入/续期了响应缓存：发送结束后刷新「缓存数据」栏
     void cachePanelRef.value?.refresh()
-  }
-}
-
-async function publish(): Promise<void> {
-  try {
-    const version = await api.workflow.publish(props.workflow.id)
-    ui.toast(t('editor.http.published', { version: version.version }), 'success')
-  } catch (error) {
-    ui.toast(t('editor.http.publishFailed'), 'danger', error instanceof Error ? error.message : String(error))
+    // 刚跑完一次测试：上游样本随之更新（前置节点的输出可能是全新的）
+    void loadUpstreamSample()
   }
 }
 
@@ -484,11 +582,15 @@ const headerEntries = computed(() =>
 
 /** 输出映射行的即时预览：编辑 JSONPath 时立即从最近一次响应体实时提取，无需重新发送 */
 type MappingPreview = {
-  state: 'none' | 'empty' | 'hit' | 'miss' | 'invalid'
+  /** runtime：路径里引用了当前还拿不到的上游值，发送时才解析，不能算语法错误 */
+  state: 'none' | 'empty' | 'hit' | 'miss' | 'invalid' | 'runtime'
   text: string
   /** 未截断的完整值（hover 提示用） */
   full: string
 }
+
+/** 整条路径就是一个引用（纯透传映射）：{{run.access_token}} / {{input.id}} */
+const PURE_TEMPLATE_PATH = /^\{\{\s*[a-zA-Z0-9_.]+\s*\}\}$/
 
 /** 与引擎 extractMappings（executors/http.ts）完全相同的提取语义：wrap + 单值解包 */
 function previewMapping(mapping: OutputMapping): MappingPreview {
@@ -496,8 +598,28 @@ function previewMapping(mapping: OutputMapping): MappingPreview {
   if (!response.value || response.value.error) return none
   // 缓存命中的输出已是「映射后的结果」（没有原始 body），对它再做 JSONPath 提取没有意义
   if (response.value.cached) return none
-  const path = mapping.path.trim()
-  if (!path) return { ...none, state: 'empty' }
+  const raw = mapping.path.trim()
+  if (!raw) return { ...none, state: 'empty' }
+  // 路径允许引用上游数据（{{run.index}} / {{input.id}}）：先按发送时的上游值解析成真实
+  // JSONPath 再提取；解析不到就标「运行时解析」—— 那不是写错，是此刻还没有值
+  const envVars = activeEnvVars(environment.value)
+  const { text: path, unresolved } = resolveTemplatePreview(raw, {
+    input: upstreamSample.value?.input,
+    fallback: upstreamSample.value?.fallback,
+    vars: envVars,
+    env: envVars
+  })
+  if (unresolved.length) return { ...none, state: 'runtime', text: unresolved.join('、') }
+  // 纯透传映射：整条路径就是一个引用（如 {{run.access_token}}），解析出的值直接作为
+  // 输出端口值，不走 JSONPath 提取（与引擎 extractMappings 的透传语义一致）——
+  // 引用值不是 JSONPath，拿它去 body 里匹配必然「未匹配」
+  if (PURE_TEMPLATE_PATH.test(raw)) {
+    return {
+      state: 'hit',
+      text: path.length > 60 ? `${path.slice(0, 60)}…` : path,
+      full: path
+    }
+  }
   try {
     const hits = JSONPath({
       path,
@@ -639,7 +761,7 @@ const nodeCtxKey = computed(() => {
   return typeof nodeKey === 'string' && nodeKey ? nodeKey : null
 })
 
-/** KV 表格里含 {{input.x}} 的值聚合给引用预览（组件只提取其中的表达式） */
+/** KV 表格里含 {{run.x}} 的值聚合给引用预览（组件只提取其中的表达式） */
 function kvExprText(rows: KvRow[]): string {
   return rows
     .map((row) => row.value)
@@ -687,6 +809,7 @@ const breadcrumb = computed<Crumb[]>(() => {
     <ContextBar :title="title" :breadcrumb="breadcrumb" compact>
       <template #title-actions>
         <UiIconButton icon="pencil" size="sm" :title="t('editor.common.rename')" @click="renameOpen = true" />
+        <UiIconButton icon="sparkles" size="sm" :title="t('aiWorkflow.title')" @click="aiOpen = true" />
       </template>
 
       <div class="flex items-center gap-[10px]">
@@ -701,9 +824,6 @@ const breadcrumb = computed<Crumb[]>(() => {
         </span>
       </div>
       <template #actions>
-        <UiButton variant="secondary" size="sm" icon="box" @click="publish">
-          {{ t('editor.common.publish') }}
-        </UiButton>
         <UiButton variant="primary" size="sm" icon="send" :loading="sending" @click="send">
           {{ t('editor.http.send') }}
         </UiButton>
@@ -719,24 +839,36 @@ const breadcrumb = computed<Crumb[]>(() => {
         </template>
 
         <div class="flex h-full min-h-0 flex-col gap-[12px] px-[14px] py-[12px]">
-          <div class="grid grid-cols-[108px_minmax(0,1fr)_auto] items-center gap-[8px]">
-            <UiSelect class="method" size="sm" :model-value="config.method" :options="methodOptions"
-              @update:model-value="config.method = $event" />
-            <UiInput size="sm" block mono placeholder="https://api.example.com/items" :model-value="config.url"
-              @update:model-value="config.url = $event" @enter="send" />
-            <UiButton variant="primary" size="sm" icon="bolt" :loading="sending" @click="send">
-              发送
-            </UiButton>
+          <div class="flex flex-col gap-[6px]">
+            <div class="grid grid-cols-[108px_minmax(0,1fr)_20px_auto] items-center gap-[8px]">
+              <UiSelect class="method" size="sm" :model-value="config.method" :options="methodOptions"
+                @update:model-value="config.method = $event" />
+              <UiInput size="sm" block mono placeholder="https://api.example.com/items" :model-value="config.url"
+                @update:model-value="config.url = $event" @enter="send" />
+              <UiIconButton :icon="urlExpanded ? 'chevron-up' : 'chevron-down'" size="xs" variant="ghost"
+                :title="urlExpanded ? t('kv.collapse') : t('kv.expandValue')" @click="urlExpanded = !urlExpanded" />
+              <UiButton variant="primary" size="sm" icon="bolt" :loading="sending" @click="send">
+                发送
+              </UiButton>
+            </div>
+            <!-- URL 展开编辑区：多行编辑（引用写法见右侧上游数据面板，可直接手写） -->
+            <div v-if="urlExpanded"
+              class="flex flex-col gap-[6px] rounded-[var(--r-input)] border border-hairline bg-subtle px-[8px] py-[8px]">
+              <textarea ref="urlArea" :value="config.url" rows="3" spellcheck="false"
+                class="min-h-[72px] w-full resize-y rounded-[var(--r-input)] border border-hairline bg-surface px-[10px] py-[7px] font-[var(--font-mono)] text-[var(--fs-control-sm)] leading-[1.55] text-1 outline-none transition-[border-color,box-shadow] duration-[var(--t-fast)] placeholder:text-3 hover:border-[var(--border-strong)] focus:border-[var(--ring-border)] focus:[box-shadow:0_0_0_3px_var(--ring-color)]"
+                placeholder="https://api.example.com/items"
+                @input="config.url = ($event.target as HTMLTextAreaElement).value" />
+            </div>
           </div>
           <UiSegmented v-model="requestTab" :items="requestTabs" block />
 
           <div class="flex-1 min-h-0 scroll-area">
             <KeyValueEditor v-if="requestTab === 'query'" v-model="config.query" key-placeholder="参数名"
-              value-placeholder="参数值" empty-hint="没有 Query 参数" />
+              value-placeholder="参数值" empty-hint="没有 Query 参数" expandable />
 
             <KeyValueEditor v-else-if="requestTab === 'headers'" v-model="config.headers" key-placeholder="Header 名"
               value-placeholder="Header 值" empty-hint="没有自定义请求头（默认已带 Accept 与 Content-Type）"
-              :key-suggestions="COMMON_HEADER_KEYS" />
+              :key-suggestions="COMMON_HEADER_KEYS" expandable />
 
             <template v-else-if="requestTab === 'body'">
               <div class="flex h-full min-h-0 flex-col gap-[12px]">
@@ -959,6 +1091,9 @@ const breadcrumb = computed<Crumb[]>(() => {
             <p class="-mt-[4px] text-[11px] leading-[1.5]" :class="mappingDropActive ? 'text-1' : 'text-3'">
               {{ mappingDropActive ? t('editor.http.mapDropActive') : t('editor.http.mapDropHint') }}
             </p>
+            <p class="-mt-[4px] text-[11px] leading-[1.5] text-3">
+              {{ t('editor.http.mapVarHint') }}
+            </p>
             <p v-if="previewStale" class="-mt-[4px] text-[11px] leading-[1.5] text-[var(--state-warning)]">
               {{ t('editor.http.mapStale') }}
             </p>
@@ -971,8 +1106,10 @@ const breadcrumb = computed<Crumb[]>(() => {
                 :data-index="index">
                 <UiInput size="sm" block :placeholder="t('editor.http.mappingKeyPlaceholder')"
                   :model-value="mapping.key" @update:model-value="mapping.key = $event" />
-                <UiInput size="sm" block mono placeholder="$.data.total" :model-value="mapping.path"
-                  @update:model-value="mapping.path = $event" />
+                <div class="map-path min-w-0">
+                  <UiInput size="sm" block mono placeholder="$.data.total" :model-value="mapping.path"
+                    @update:model-value="mapping.path = $event" />
+                </div>
                 <span
                   class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
                   <span v-if="preview.state === 'hit'" class="text-[var(--state-success-text)]" :title="preview.full">{{
@@ -982,6 +1119,10 @@ const breadcrumb = computed<Crumb[]>(() => {
                   </UiBadge>
                   <UiBadge v-else-if="preview.state === 'invalid'" tone="danger" size="sm">
                     {{ t('editor.http.mappingInvalid') }}
+                  </UiBadge>
+                  <UiBadge v-else-if="preview.state === 'runtime'" tone="neutral" size="sm"
+                    :title="preview.text ? t('editor.http.mappingRuntimeUnresolved', { names: preview.text }) : ''">
+                    {{ t('editor.http.mappingRuntime') }}
                   </UiBadge>
                   <span v-else-if="preview.state === 'none'" class="text-3">
                     {{ t('editor.http.mappingPreviewPending') }}
@@ -1001,5 +1142,17 @@ const breadcrumb = computed<Crumb[]>(() => {
 
     <RenameWorkflowDialog :open="renameOpen" :workflow="workflow" @update:open="renameOpen = $event"
       @renamed="title = $event" />
+
+    <!-- AI 助手（问答/修改/诊断）：修改走 applyAiGraph 整图替换草稿并落库 -->
+    <AiAssistantPanel
+      :open="aiOpen"
+      mode="editor"
+      :workflow-id="workflow.id"
+      :workflow-type="workflow.type"
+      :workflow-name="workflow.name"
+      :get-graph="() => deepClone(workflow.draft)"
+      @close="aiOpen = false"
+      @apply="applyAiGraph"
+    />
   </div>
 </template>

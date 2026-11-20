@@ -20,9 +20,12 @@ import UiStatusDot from '@/ui/UiStatusDot.vue'
 import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
 import JsonTree from '@/components/common/JsonTree.vue'
+import JsonTableDialog from '@/components/common/JsonTableDialog.vue'
 import UiIcon from '@/ui/UiIcon.vue'
+import UiIconButton from '@/ui/UiIconButton.vue'
 import UiInlineError from '@/ui/UiInlineError.vue'
 import { useI18n } from 'vue-i18n'
+import { unwrapJsonForDisplay } from '@/lib/preview'
 
 type RunUiStatus = 'idle' | 'running' | 'success' | 'failed' | 'stopped'
 
@@ -75,6 +78,8 @@ const STATUS_LABEL = computed<Record<NodeStatus, string>>(() => ({
 
 const selectedKey = ref<string | null>(null)
 const mode = ref<'json' | 'table' | 'file'>('json')
+/** 表格弹窗：面板里的表格只有 260px 高，放大查看走弹窗 */
+const tableOpen = ref(false)
 const expandedStep = ref<string | null>(null)
 /**
  * 表格里被展开查看完整数据的行（数据视图的「表格」模式）。
@@ -88,6 +93,9 @@ const selected = computed(
 
 const output = computed<unknown>(() => selected.value?.output ?? null)
 
+/** 展示用输出：JSON 文本串与深层截断预览串解包成对象（只影响显示，不改运行数据） */
+const displayOutput = computed<unknown>(() => unwrapJsonForDisplay(output.value))
+
 /** 内层步骤明细（编排节点执行器旁挂在输出里的 `__steps`） */
 const innerSteps = computed<Array<Record<string, unknown>>>(() => {
   const value = output.value
@@ -98,7 +106,7 @@ const innerSteps = computed<Array<Record<string, unknown>>>(() => {
 
 /** 把输出里的数组摊成表格：取第一个「对象数组」 */
 const tableRows = computed<Array<Record<string, unknown>> | null>(() => {
-  const value = output.value
+  const value = displayOutput.value
   const pick = (candidate: unknown): Array<Record<string, unknown>> | null => {
     if (!Array.isArray(candidate) || !candidate.length) return null
     if (typeof candidate[0] !== 'object' || candidate[0] === null) return null
@@ -142,8 +150,10 @@ function looksLikePath(value: unknown): boolean {
 function cellText(value: unknown): string {
   if (value === null || value === undefined) return '—'
   if (typeof value === 'object') {
-    const json = JSON.stringify(value)
-    return json.length > 80 ? `${json.slice(0, 80)}…` : json
+    // 显示层截断，仅用于预览；悬停 title 与复制拿到的都是完整串。
+    // 字符串形式的 JSON 先解包再展示，避免单元格出现一整段 {\"a\":1} 转义文本
+    const json = JSON.stringify(unwrapJsonForDisplay(value))
+    return json.length > 300 ? `${json.slice(0, 300)}…` : json
   }
   return String(value)
 }
@@ -158,7 +168,7 @@ function summaryOf(step: StepRunState): string {
   if (Array.isArray(value)) return t('project.output.arraySummary', { count: value.length })
   if (typeof value === 'object') {
     const keys = Object.keys(value as Record<string, unknown>).filter((key) => key !== '__steps')
-    const json = JSON.stringify(value)
+    const json = JSON.stringify(unwrapJsonForDisplay(value))
     return t('project.output.objectSummary', {
       count: keys.length,
       preview: json.length > 60 ? ` · ${json.slice(0, 60)}…` : ''
@@ -288,6 +298,13 @@ async function reveal(path: string): Promise<void> {
                 { value: 'file', label: t('project.output.viewFile'), disabled: !filePaths.length }
               ]"
             />
+            <UiIconButton
+              v-if="tableRows"
+              icon="grid-2"
+              size="sm"
+              :title="t('common.jsonTable.tableView')"
+              @click="tableOpen = true"
+            />
           </div>
 
           <!-- 工作流内部步骤：编排节点内部到底发生了什么 -->
@@ -315,14 +332,14 @@ async function reveal(path: string): Promise<void> {
                 />
               </UiButton>
               <div v-if="expandedStep === inner.key" class="max-h-[220px] overflow-auto bg-[var(--surface-sunken)] px-[10px] pb-[10px] pt-[6px]">
-                <JsonTree :data="inner.output" :expand-depth="2" />
+                <JsonTree :data="unwrapJsonForDisplay(inner.output)" :expand-depth="2" />
               </div>
             </div>
           </div>
 
           <div>
             <div v-if="mode === 'json'" class="max-h-[320px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[10px]">
-              <JsonTree v-if="output !== null" :data="output" :expand-depth="2" />
+              <JsonTree v-if="output !== null" :data="displayOutput" :expand-depth="2" />
               <p v-else class="m-0 text-[11px] text-3">{{ t('project.output.noOutput') }}</p>
             </div>
 
@@ -340,7 +357,7 @@ async function reveal(path: string): Promise<void> {
                 <Column v-for="column in tableColumns" :key="column" :field="column" :header="column">
                   <template #body="{ data }">
                     <span
-                      class="block max-w-[260px] overflow-hidden text-ellipsis whitespace-nowrap"
+                      class="block overflow-hidden line-clamp-3 break-all"
                       :class="data[column] !== null && typeof data[column] === 'object' && 'font-[var(--font-mono)] text-3'"
                       :title="cellText(data[column])"
                     >
@@ -379,5 +396,12 @@ async function reveal(path: string): Promise<void> {
         <UiEmpty v-else compact icon="bullseye" :title="t('project.output.selectStep')" />
       </div>
     </div>
+
+    <JsonTableDialog
+      :open="tableOpen"
+      :data="output"
+      :title="selected?.name ?? ''"
+      @close="tableOpen = false"
+    />
   </section>
 </template>

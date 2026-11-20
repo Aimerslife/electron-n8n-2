@@ -160,14 +160,23 @@ export function registerBrowserIpc(): void {
 
   handle(
     CH.browser.htmlTree,
-    ({ sessionId, maxBytes }) => browserPool.require(sessionId).htmlTree(maxBytes),
+    ({ sessionId, maxBytes, framePath }) =>
+      browserPool.require(sessionId).htmlTree(maxBytes, framePath),
     zBrowserHtmlTree
   )
 
   handle(
     CH.browser.highlight,
-    async ({ sessionId, selector, mode, scroll }) => {
-      await browserPool.require(sessionId).highlight(selector, mode ?? 'hover', scroll ?? false)
+    async ({ sessionId, selector, mode, scroll, treePath, framePath }) => {
+      await browserPool
+        .require(sessionId)
+        .highlight(
+          selector,
+          mode ?? 'hover',
+          scroll ?? false,
+          treePath ?? null,
+          framePath ?? []
+        )
     },
     zBrowserHighlight
   )

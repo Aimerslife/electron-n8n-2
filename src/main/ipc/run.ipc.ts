@@ -19,6 +19,7 @@ import { runService } from '../services/run.service'
 import { runDao } from '../store/dao/run.dao'
 import { workflowService } from '../services/workflow.service'
 import { getSettings } from '../services/config.service'
+import { truncateForLogSafe } from '../engine/log-truncate'
 
 /** 截图预览的体积上限：超过它说明文件不对（截图 PNG 通常在几百 KB） */
 const MAX_SCREENSHOT_BYTES = 12 * 1024 * 1024
@@ -101,29 +102,11 @@ function stamp(): string {
 export function registerRunIpc(): void {
   handle(CH.run.start, (payload) => runService.start(payload), zStartRun)
 
-  handle(
-    CH.run.stop,
-    ({ runId }) => {
-      runService.stop(runId)
-    },
-    zRunIdPayload
-  )
+  handle(CH.run.stop, ({ runId }) => runService.stop(runId), zRunIdPayload)
 
-  handle(
-    CH.run.pause,
-    ({ runId }) => {
-      runService.pause(runId)
-    },
-    zRunIdPayload
-  )
+  handle(CH.run.pause, ({ runId }) => runService.pause(runId), zRunIdPayload)
 
-  handle(
-    CH.run.resume,
-    ({ runId }) => {
-      runService.resume(runId)
-    },
-    zRunIdPayload
-  )
+  handle(CH.run.resume, ({ runId }) => runService.resume(runId), zRunIdPayload)
 
   // 人工介入响应（manual.confirm 挂起后的确认 / 拒绝）
   handle(
@@ -169,7 +152,17 @@ export function registerRunIpc(): void {
     ({ runId }) => {
       const record = runDao.get(runId)
       if (!record) return null
-      return { record, events: runDao.events(runId) }
+      // 存量巨条目防护：历史版本裸存的 context 单条实测 23MB，整体走 IPC 序列化
+      // 会卡主进程数百 ms。新写入已在 run.service 截断，这里是老数据兜底
+      //（叶子截断保结构，「本次产出/上游数据」面板的拖引用不受影响）。
+      // record.context 与 events[].payload 都是面板/试运行的功能数据源，不打码。
+      if (record.context) {
+        record.context = truncateForLogSafe(record.context) as Record<string, unknown>
+      }
+      const events = runDao
+        .events(runId)
+        .map((e) => (e.payload ? { ...e, payload: truncateForLogSafe(e.payload) } : e))
+      return { record, events }
     },
     zRunIdPayload
   )

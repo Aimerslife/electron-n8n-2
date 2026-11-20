@@ -24,7 +24,8 @@ import { Agent, ProxyAgent, interceptors, request, type Dispatcher } from 'undic
 import { JSONPath } from 'jsonpath-plus'
 import type { NodeExecutor, NodeOutput, RunContext } from '../registry'
 import { runInSandbox } from '../sandbox'
-import { hasTemplate, resolveTemplate, unresolvedTemplates } from '../template'
+import { scriptRoots } from '../data-roots'
+import { hasTemplate, lookup, resolveTemplate, unresolvedTemplates } from '../template'
 import { httpCacheDao } from '../../store/dao/http-cache.dao'
 import { nowIso } from '../../utils/id'
 import { getSettings } from '../../services/config.service'
@@ -33,7 +34,8 @@ import {
   defaultContentType,
   effectiveRows,
   readHttpConfigOf,
-  type HttpRequestConfig
+  type HttpRequestConfig,
+  type OutputMapping
 } from '@shared/http-config'
 
 /** raw 只服务于界面展示，没必要把几 MB 的 HTML 写进 SQLite */
@@ -81,17 +83,21 @@ function isHttpUrl(url: string): boolean {
  * 响应缓存键：显式存储 key 优先；
  * 否则按「方法 + URL + 请求体 + 输出映射/响应后脚本」自动生成——
  * 同一请求改了映射或脚本相当于换了数据形态，不该复用旧缓存。
+ *
+ * mappings 传「模板已解析」的那一份：路径里可以引用上游数据（{{input.index}}），
+ * 不同上游值解析出的路径不同，输出自然也不同，必须体现在 key 里。
  */
 function cacheKeyOf(
   config: HttpRequestConfig,
   method: string,
   url: string,
-  body: string | null
+  body: string | null,
+  mappings: OutputMapping[] = config.outputMappings
 ): string {
   const custom = config.cacheKey.trim()
   if (custom) return `key:${custom}`
   const shape = JSON.stringify({
-    mappings: config.outputMappings.map((m) => `${m.key}:${m.path}`),
+    mappings: mappings.map((m) => `${m.key}:${m.path}`),
     postScript: config.postResponseScript,
     cacheVar: config.cacheVar
   })
@@ -234,13 +240,33 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 function extractMappings(
-  config: HttpRequestConfig,
-  json: unknown
+  mappings: Array<OutputMapping & { passthrough?: string }>,
+  json: unknown,
+  ctx: RunContext
 ): { mapped: Record<string, unknown>; errors: string[] } {
   const mapped: Record<string, unknown> = {}
   const errors: string[] = []
-  for (const mapping of config.outputMappings) {
+  for (const mapping of mappings) {
     if (!mapping.key.trim() || !mapping.path.trim()) continue
+    // 路径里的上游引用（{{input.index}}）要先解析成真实路径：留占位符时 JSONPath
+    // 只会报「语法非法」，那句告警对用户毫无指向性，这里直接说清是哪个引用没值
+    const left = unresolvedTemplates(mapping.path)
+    if (left.length) {
+      errors.push(
+        `${mapping.key}：上游引用 ${[...new Set(left)].map((name) => `{{${name}}}`).join('、')} 未解析，已跳过`
+      )
+      continue
+    }
+    // 纯透传映射：解析出的原值直接作为输出（对象/数组保留类型，不走 JSONPath 提取）
+    if (mapping.passthrough) {
+      const value = lookup(mapping.passthrough, ctx)
+      if (value === undefined || value === null) {
+        errors.push(`${mapping.key}：{{${mapping.passthrough}}} 没有解析到值，已跳过`)
+      } else {
+        mapped[mapping.key] = value
+      }
+      continue
+    }
     try {
       const matches = JSONPath({ path: mapping.path, json: json as object, wrap: true }) as unknown[]
       if (!matches.length) {
@@ -287,7 +313,7 @@ export const httpExecutor: NodeExecutor = {
   validate(node) {
     const config = readHttpConfigOf(node)
     const issues: string[] = []
-    // 带 {{input.x}} 占位的值要等运行时替换，这里不做格式检查（替换后由 run 再校验）
+    // 带 {{run.x}} 占位的值要等运行时替换，这里不做格式检查（替换后由 run 再校验）
     if (!hasTemplate(config.url) && !isHttpUrl(config.url)) {
       issues.push('URL 必须是以 http:// 或 https:// 开头的完整地址')
     }
@@ -318,7 +344,7 @@ export const httpExecutor: NodeExecutor = {
   async run(ctx, node) {
     const config = readHttpConfigOf(node)
 
-    // 文本配置先做模板替换（{{input.x}} / {{vars.x}}）：编排上游数据从这里进入请求
+    // 文本配置先做模板替换（{{run.x}} / {{vars.x}}）：编排上游数据从这里进入请求
     const resolvedQuery = effectiveRows(config.query).map((row) => ({
       ...row,
       value: resolveTemplate(row.value, ctx)
@@ -340,6 +366,26 @@ export const httpExecutor: NodeExecutor = {
     const resolvedSaveName = config.saveToFile
       ? resolveTemplate(config.saveFileName, ctx).trim()
       : ''
+    /**
+     * 输出映射的 JSONPath 同样支持模板：上游数据可以参与拼路径，例如
+     * `$.items[{{input.index}}].id`、`$.users[?(@.id=={{run.userId}})]`。
+     *
+     * 整条路径就是一个引用（如 `{{run.access_token}}`）是透传语义：解析出的
+     * 原值直接作为输出端口值，不再做 JSONPath 提取 —— 引用值不是路径，拿它
+     * 去 body 里匹配必然「没有匹配到任何值」。
+     *
+     * 这里刻意「只解析、不拦错」：引用没值时按原样留着，由 extractMappings
+     * 逐条给告警并跳过该映射 —— 请求本身仍然有效，不该因为一条映射配置
+     * 让整趟运行失败（与「变量未解析就拒绝发送」的请求字段语义不同）。
+     */
+    const resolvedMappings = config.outputMappings.map((mapping) => {
+      const pure = mapping.path.trim().match(/^\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}$/)
+      return {
+        ...mapping,
+        path: resolveTemplate(mapping.path, ctx),
+        passthrough: pure ? pure[1] : undefined
+      }
+    })
     const unresolved = [
       ...unresolvedTemplates(url),
       ...resolvedQuery.flatMap((row) => unresolvedTemplates(row.value)),
@@ -373,16 +419,19 @@ export const httpExecutor: NodeExecutor = {
      * 契约：input.request 是当前请求的快照，return 的对象按键覆盖（headers 为合并）。
      */
     if (config.preRequestScript.trim()) {
+      // 请求快照统一落在 run（本节点最近的数据）上，见 data-roots.ts
+      const roots = scriptRoots(ctx, {
+        request: {
+          method,
+          url,
+          headers,
+          body: typeof built.body === 'string' ? built.body : null
+        }
+      })
       const pre = await runInSandbox({
         code: config.preRequestScript,
-        input: {
-          request: {
-            method,
-            url,
-            headers,
-            body: typeof built.body === 'string' ? built.body : null
-          }
-        },
+        input: roots.input,
+        run: roots.run,
         timeoutMs: SCRIPT_TIMEOUT_MS,
         onLog: (level, message) => ctx.logger(`[请求前脚本] ${message}`, { level })
       })
@@ -419,7 +468,7 @@ export const httpExecutor: NodeExecutor = {
       ctx.logger('「保存到文件」与响应缓存互斥，本次直连不查/不写缓存')
     }
     if (config.cacheEnabled && !config.saveToFile) {
-      cacheKey = cacheKeyOf(config, method, url, typeof built.body === 'string' ? built.body : null)
+      cacheKey = cacheKeyOf(config, method, url, typeof built.body === 'string' ? built.body : null, resolvedMappings)
       const cached = httpCacheDao.getValid(cacheKey)
       if (cached) {
         ctx.logger(`← 命中响应缓存（存储 key：${cacheKey}），直接输出缓存数据`)
@@ -548,7 +597,7 @@ export const httpExecutor: NodeExecutor = {
     }
     const { mapped, errors } = savedFile
       ? { mapped: {}, errors: [] as string[] }
-      : extractMappings(config, body)
+      : extractMappings(resolvedMappings, body, ctx)
     for (const message of errors) ctx.logger(`输出映射告警：${message}`)
 
     if (savedFile) {
@@ -597,9 +646,12 @@ export const httpExecutor: NodeExecutor = {
      * 常见用法：把 `{ code, data }` 拆平成下游直接可用的字段。
      */
     if (config.postResponseScript.trim()) {
+      // 响应快照统一落在 run（本节点最近的数据）上，见 data-roots.ts
+      const roots = scriptRoots(ctx, { response: output })
       const post = await runInSandbox({
         code: config.postResponseScript,
-        input: { response: output },
+        input: roots.input,
+        run: roots.run,
         timeoutMs: SCRIPT_TIMEOUT_MS,
         onLog: (level, message) => ctx.logger(`[响应后脚本] ${message}`, { level })
       })

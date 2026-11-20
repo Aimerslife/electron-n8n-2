@@ -19,6 +19,7 @@ import UiInput from '@/ui/UiInput.vue'
 import UiSelect from '@/ui/UiSelect.vue'
 import UiToggle from '@/ui/UiToggle.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import MonacoEditor from '@/components/common/MonacoEditor.vue'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
@@ -54,13 +55,40 @@ const KIND_OPTIONS = [
   { value: 'boolean', label: () => t('customNode.kindBoolean') }
 ] as Array<{ value: CustomNodeFieldDef['kind']; label: string | (() => string) }>
 
-const SCRIPT_TEMPLATE = '// 可用：input（上游数据）、params（节点参数）\nreturn input;'
+const SCRIPT_TEMPLATE = '// 可用：run（上游数据，最近一跳）、input（工作流入参，全局含循环体）、params（节点参数）\nreturn run;'
 
 const mode = ref<'list' | 'edit'>('list')
 const editing = ref<CustomNodeDef | null>(null)
 const busy = ref(false)
 const confirmRemove = ref<CustomNodeDef | null>(null)
 const removeBusy = ref(false)
+
+/* 独立脚本编辑界面：对话框里的 textarea 只够改两行，整段逻辑交给 Monaco
+ * （language / syntax / minimap 与数据加工流的 script.js 节点一致） */
+const scriptStudioOpen = ref(false)
+const scriptDraft = ref('')
+
+function openScriptStudio(): void {
+  scriptDraft.value = editing.value?.script ?? ''
+  scriptStudioOpen.value = true
+}
+
+/** 应用只是写回节点定义，落库仍走对话框底部的「保存」 */
+function applyScriptDraft(): void {
+  if (editing.value) editing.value.script = scriptDraft.value
+  scriptStudioOpen.value = false
+}
+
+function cancelScriptStudio(): void {
+  scriptStudioOpen.value = false
+}
+
+/** 标题带上节点名：同时开着多个节点时知道自己改的是哪个 */
+const scriptStudioTitle = computed(() =>
+  editing.value?.name
+    ? `${t('customNode.scriptEditorTitle')} · ${editing.value.name}`
+    : t('customNode.scriptEditorTitle')
+)
 
 watch(
   () => props.open,
@@ -161,6 +189,7 @@ async function doRemove(): Promise<void> {
 function close(): void {
   mode.value = 'list'
   editing.value = null
+  scriptStudioOpen.value = false
   emit('close')
 }
 
@@ -226,20 +255,23 @@ function fieldLabel(option: { label: string | (() => string) }): string {
       </UiField>
 
       <UiField :label="t('customNode.supportedLabel')">
-        <div class="flex items-center gap-[14px]">
+        <div class="flex flex-wrap items-center gap-[14px]">
           <UiToggle
             :model-value="supportedChecked('page')"
             :label="t('customNode.typePage')"
+            show-label
             @update:model-value="(v: boolean) => toggleSupported('page', v)"
           />
           <UiToggle
             :model-value="supportedChecked('http')"
             :label="t('customNode.typeHttp')"
+            show-label
             @update:model-value="(v: boolean) => toggleSupported('http', v)"
           />
           <UiToggle
             :model-value="supportedChecked('script')"
             :label="t('customNode.typeScript')"
+            show-label
             @update:model-value="(v: boolean) => toggleSupported('script', v)"
           />
         </div>
@@ -247,64 +279,82 @@ function fieldLabel(option: { label: string | (() => string) }): string {
 
       <!-- 参数表单声明 -->
       <UiField :label="t('customNode.fieldsLabel')" :hint="t('customNode.fieldsHint')">
-        <div class="flex flex-col gap-[8px]">
-          <div
-            v-for="(field, index) in editing.fields"
-            :key="index"
-            class="grid grid-cols-[1fr_1fr_auto] items-end gap-[6px] rounded-[var(--r-card)] border border-hairline bg-surface p-[8px]"
-          >
-            <div class="flex flex-col gap-[6px]">
-              <UiInput v-model="field.key" size="sm" mono :placeholder="t('customNode.fieldKey')" />
-              <UiInput v-model="field.label" size="sm" :placeholder="t('customNode.fieldLabel')" />
-            </div>
-            <div class="flex flex-col gap-[6px]">
-              <UiSelect
-                :model-value="field.kind"
-                size="sm"
-                :options="KIND_OPTIONS.map((o) => ({ value: o.value, label: fieldLabel(o) }))"
-                @update:model-value="(v: string) => (field.kind = v as CustomNodeFieldDef['kind'])"
-              />
-              <UiInput
-                v-if="field.kind === 'text' || field.kind === 'textarea'"
-                v-model="field.defaultValue as string | undefined"
-                size="sm"
-                :placeholder="t('customNode.fieldDefault')"
-              />
-              <UiInput
-                v-else-if="field.kind === 'number'"
-                :model-value="field.defaultValue as number | undefined"
-                size="sm"
-                type="number"
-                :placeholder="t('customNode.fieldDefault')"
-                @update:model-value="(v: string) => (field.defaultValue = v === '' ? undefined : Number(v))"
-              />
-              <div v-else class="flex h-[32px] items-center">
-                <UiToggle
-                  :model-value="field.defaultValue === true"
-                  :label="t('customNode.fieldDefault')"
-                  @update:model-value="(v: boolean) => (field.defaultValue = v)"
+        <div class="flex flex-col gap-[16px]">
+          <div v-for="(field, index) in editing.fields" :key="index" class="relative">
+            <div
+              class="grid grid-cols-[1fr_1fr] items-stretch gap-[6px] rounded-[var(--r-card)] border border-hairline bg-surface p-[8px]"
+            >
+              <div class="flex flex-col gap-[6px]">
+                <UiInput v-model="field.key" size="sm" mono :placeholder="t('customNode.fieldKey')" />
+                <UiInput v-model="field.label" size="sm" :placeholder="t('customNode.fieldLabel')" />
+              </div>
+              <div class="flex flex-col gap-[6px]">
+                <UiSelect
+                  :model-value="field.kind"
+                  size="sm"
+                  :options="KIND_OPTIONS.map((o) => ({ value: o.value, label: fieldLabel(o) }))"
+                  @update:model-value="(v: string) => (field.kind = v as CustomNodeFieldDef['kind'])"
                 />
+                <UiInput
+                  v-if="field.kind === 'text' || field.kind === 'textarea'"
+                  v-model="field.defaultValue as string | undefined"
+                  size="sm"
+                  :placeholder="t('customNode.fieldDefault')"
+                />
+                <UiInput
+                  v-else-if="field.kind === 'number'"
+                  :model-value="field.defaultValue as number | undefined"
+                  size="sm"
+                  type="number"
+                  :placeholder="t('customNode.fieldDefault')"
+                  @update:model-value="(v: string) => (field.defaultValue = v === '' ? undefined : Number(v))"
+                />
+                <div v-else class="flex h-[32px] items-center">
+                  <UiToggle
+                    :model-value="field.defaultValue === true"
+                    :label="t('customNode.fieldDefault')"
+                    show-label
+                    @update:model-value="(v: boolean) => (field.defaultValue = v)"
+                  />
+                </div>
               </div>
             </div>
-            <div class="flex flex-col items-end gap-[6px] pb-[2px]">
-              <UiToggle v-model="field.required" size="sm" :label="t('customNode.fieldRequired')" />
-              <UiIconButton
-                icon="times-circle"
-                size="sm"
-                variant="ghost"
-                :title="t('common.delete')"
-                @click="removeField(index)"
-              />
-            </div>
+            <!-- 删除按钮浮在卡片外右上角：.p-button 自带 position:relative，须用内联样式压过 -->
+            <UiIconButton
+              class="rounded-full border border-hairline"
+              :style="{ position: 'absolute', top: '-9px', right: '-9px', background: 'var(--surface-panel)' }"
+              icon="times-circle"
+              size="sm"
+              variant="ghost"
+              :title="t('common.delete')"
+              @click="removeField(index)"
+            />
           </div>
-          <UiButton variant="bare" size="sm" icon="file-plus" class="self-start" @click="addField">
+          <UiButton
+            variant="bare"
+            size="sm"
+            icon="file-plus"
+            class="inline-flex items-center gap-[6px] self-start"
+            @click="addField"
+          >
             {{ t('customNode.addField') }}
           </UiButton>
         </div>
       </UiField>
 
-      <!-- 脚本体 -->
+      <!-- 脚本体：小改直接写，整段逻辑开独立 Monaco 界面 -->
       <UiField :label="t('customNode.scriptLabel')" :hint="t('customNode.scriptHint')">
+        <template #action>
+          <UiButton
+            variant="bare"
+            size="sm"
+            icon="expand"
+            class="inline-flex shrink-0 items-center gap-[4px] whitespace-nowrap text-[11px] font-500 text-[var(--text-secondary)] transition-colors duration-[var(--t-fast)] hover:text-[var(--text-primary)]"
+            @click="openScriptStudio"
+          >
+            {{ t('customNode.scriptEditor') }}
+          </UiButton>
+        </template>
         <UiInput v-model="editing.script" multiline :rows="10" mono block fill />
       </UiField>
 
@@ -346,4 +396,30 @@ function fieldLabel(option: { label: string | (() => string) }): string {
     @confirm="doRemove"
     @cancel="confirmRemove = null"
   />
+
+  <!-- 独立脚本编辑界面：叠在编辑对话框之上，确认后写回节点定义 -->
+  <UiDialog
+    :open="scriptStudioOpen"
+    :title="scriptStudioTitle"
+    :description="t('customNode.scriptHint')"
+    :width="1060"
+    @close="cancelScriptStudio"
+  >
+    <div
+      class="h-[min(72vh,660px)] min-h-0 overflow-hidden rounded-[var(--r-card)] border border-hairline"
+      @keydown.ctrl.s.prevent="applyScriptDraft"
+      @keydown.meta.s.prevent="applyScriptDraft"
+    >
+      <MonacoEditor v-model="scriptDraft" language="javascript" syntax="color" :minimap="false" />
+    </div>
+    <template #footer>
+      <div class="flex items-center justify-end gap-[8px]">
+        <span class="mr-auto text-[11px] text-3">{{ t('customNode.scriptShortcut') }}</span>
+        <UiButton variant="bare" size="md" @click="cancelScriptStudio">{{ t('common.cancel') }}</UiButton>
+        <UiButton variant="primary" size="md" @click="applyScriptDraft">
+          {{ t('customNode.scriptApply') }}
+        </UiButton>
+      </div>
+    </template>
+  </UiDialog>
 </template>

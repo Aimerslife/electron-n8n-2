@@ -1,4 +1,5 @@
 import type { Database } from 'better-sqlite3'
+import { dropEntryRoot, dropOutRoot, migrateCustomNodeDef, migrateProjectCanvas, migrateWorkflowGraph } from './expr-migration'
 
 /**
  * 版本化迁移：以 SQLite 内置 `user_version` 作为迁移游标，
@@ -8,6 +9,25 @@ export interface Migration {
   version: number
   name: string
   up: (db: Database) => void
+}
+
+/**
+ * JSON 列的原地改写：解析 → 变换 → 序列化。
+ * 坏数据不阻断迁移（返回 null 表示跳过该行，编辑器读的时候有 safeParse 兜底）。
+ */
+function rewriteJsonColumn(
+  raw: unknown,
+  transform: (value: Record<string, unknown>) => void
+): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object') return null
+    transform(parsed)
+    return JSON.stringify(parsed)
+  } catch {
+    return null
+  }
 }
 
 export const migrations: Migration[] = [
@@ -273,6 +293,271 @@ export const migrations: Migration[] = [
       db.exec(`ALTER TABLE credential ADD COLUMN login_url TEXT`)
       // 0 = 关闭（默认）：自动填表登录要显式开启，避免误触站点风控
       db.exec(`ALTER TABLE credential ADD COLUMN auto_login INTEGER NOT NULL DEFAULT 0`)
+    }
+  },
+  {
+    version: 16,
+    name: 'input-run-reference-swap',
+    up(db) {
+      /**
+       * 引用语义 v2：`input` 从「本节点上游数据」改成「工作流入参（全局，含循环体）」，
+       * `run` 从「运行入参」改成「本节点最近的数据」。根名语义整体对调，
+       * 存量配置必须逐条改名，否则老工作流会静默取空（undefined 不报错，最难查）。
+       * 文本变换见 expr-migration.ts（纯函数，有单测）。
+       */
+      const rewrite = (raw: unknown, fn: (value: Record<string, unknown>) => void): string | null => {
+        if (typeof raw !== 'string' || !raw.trim()) return null
+        try {
+          const parsed = JSON.parse(raw) as Record<string, unknown>
+          if (!parsed || typeof parsed !== 'object') return null
+          fn(parsed)
+          return JSON.stringify(parsed)
+        } catch {
+          // 坏数据不阻断迁移：跳过该行，保持原样（编辑器有 safeParse 兜底）
+          return null
+        }
+      }
+
+      const drafts = db.prepare('SELECT id, draft_json AS json FROM workflow').all() as Array<{
+        id: string
+        json: string
+      }>
+      const updateDraft = db.prepare('UPDATE workflow SET draft_json = ? WHERE id = ?')
+      for (const row of drafts) {
+        const next = rewrite(row.json, (graph) => void migrateWorkflowGraph(graph))
+        if (next) updateDraft.run(next, row.id)
+      }
+
+      const versions = db.prepare('SELECT id, snapshot_json AS json FROM workflow_version').all() as Array<{
+        id: string
+        json: string
+      }>
+      const updateVersion = db.prepare('UPDATE workflow_version SET snapshot_json = ? WHERE id = ?')
+      for (const row of versions) {
+        const next = rewrite(row.json, (graph) => void migrateWorkflowGraph(graph))
+        if (next) updateVersion.run(next, row.id)
+      }
+
+      const defs = db.prepare('SELECT id, def_json AS json FROM custom_node').all() as Array<{
+        id: string
+        json: string
+      }>
+      const updateDef = db.prepare('UPDATE custom_node SET def_json = ? WHERE id = ?')
+      for (const row of defs) {
+        const next = rewrite(row.json, (def) => void migrateCustomNodeDef(def))
+        if (next) updateDef.run(next, row.id)
+      }
+
+      const projects = db
+        .prepare('SELECT id, canvas_json AS json FROM project WHERE canvas_json IS NOT NULL')
+        .all() as Array<{ id: string; json: string }>
+      const updateProject = db.prepare('UPDATE project SET canvas_json = ? WHERE id = ?')
+      for (const row of projects) {
+        const next = rewrite(row.json, (canvas) => void migrateProjectCanvas(canvas))
+        if (next) updateProject.run(next, row.id)
+      }
+    }
+  },
+  {
+    version: 17,
+    name: 'input-run-swap-page-scope-only',
+    up(db) {
+      /**
+       * v16 把所有工作流都换成了 page 语义，但新语义只适用于**页面工作流**：
+       * 数据加工流（script）与请求流（http）继续沿用 classic（input=最近数据、run=运行入参）。
+       * 这里把非页面工作流的草稿/发布快照、以及项目编排画布**换回去**（同一套纯函数，对称可逆）。
+       *
+       * 自定义节点脚本不在此处回滚：它们是页面工作流里的"数据加工"环节，
+       * 归属最近一次页面语义（脚本里的 input 已被换成 run）。
+       */
+      const swap = (transform: (value: Record<string, unknown>) => void) => {
+        const drafts = db
+          .prepare("SELECT id, draft_json AS json FROM workflow WHERE type <> 'page'")
+          .all() as Array<{ id: string; json: string }>
+        const updateDraft = db.prepare('UPDATE workflow SET draft_json = ? WHERE id = ?')
+        for (const row of drafts) {
+          const next = rewriteJsonColumn(row.json, transform)
+          if (next) updateDraft.run(next, row.id)
+        }
+
+        const versions = db
+          .prepare(
+            `SELECT v.id, v.snapshot_json AS json FROM workflow_version v
+             JOIN workflow w ON w.id = v.workflow_id
+             WHERE w.type <> 'page'`
+          )
+          .all() as Array<{ id: string; json: string }>
+        const updateVersion = db.prepare('UPDATE workflow_version SET snapshot_json = ? WHERE id = ?')
+        for (const row of versions) {
+          const next = rewriteJsonColumn(row.json, transform)
+          if (next) updateVersion.run(next, row.id)
+        }
+      }
+
+      swap((graph) => void migrateWorkflowGraph(graph))
+      // 项目画布的控制节点表达式（items / expression）走 migrateProjectCanvas
+      const projects = db
+        .prepare('SELECT id, canvas_json AS json FROM project WHERE canvas_json IS NOT NULL')
+        .all() as Array<{ id: string; json: string }>
+      const updateProject = db.prepare('UPDATE project SET canvas_json = ? WHERE id = ?')
+      for (const row of projects) {
+        // 上面那轮只处理了 workflow 结构的文本；画布控制节点需要专用迁移（幂等，二次交换即还原）
+        const next = rewriteJsonColumn(row.json, (canvas) => void migrateProjectCanvas(canvas))
+        if (next) updateProject.run(next, row.id)
+      }
+    }
+  },
+  {
+    version: 18,
+    name: 'unify-ref-semantics',
+    up(db) {
+      /**
+       * 引用语义全局统一（v18 起不再按工作流类型分轨）：所有工作流一律
+       * `input` = 工作流入参（全局，含循环体）、`run` = 本节点最近的数据、
+       * `$item` = 循环体当前迭代项。v17 把非页面工作流换回了 classic 语义，
+       * 这里把同一批数据（非 page 工作流的草稿/快照 + 项目画布）再互换一次，
+       * 与页面工作流对齐（同一套纯函数，对称可逆）。
+       *
+       * 脚本代码里的裸标识符 input ↔ run 由 swapCodeRoots 一并互换（同 v16 口径），
+       * 存量数据加工流脚本按旧语义写的引用改名后语义保持不变。
+       */
+      const swap = (transform: (value: Record<string, unknown>) => void) => {
+        const drafts = db
+          .prepare("SELECT id, draft_json AS json FROM workflow WHERE type <> 'page'")
+          .all() as Array<{ id: string; json: string }>
+        const updateDraft = db.prepare('UPDATE workflow SET draft_json = ? WHERE id = ?')
+        for (const row of drafts) {
+          const next = rewriteJsonColumn(row.json, transform)
+          if (next) updateDraft.run(next, row.id)
+        }
+
+        const versions = db
+          .prepare(
+            `SELECT v.id, v.snapshot_json AS json FROM workflow_version v
+             JOIN workflow w ON w.id = v.workflow_id
+             WHERE w.type <> 'page'`
+          )
+          .all() as Array<{ id: string; json: string }>
+        const updateVersion = db.prepare('UPDATE workflow_version SET snapshot_json = ? WHERE id = ?')
+        for (const row of versions) {
+          const next = rewriteJsonColumn(row.json, transform)
+          if (next) updateVersion.run(next, row.id)
+        }
+      }
+
+      swap((graph) => void migrateWorkflowGraph(graph))
+      // 项目画布的控制节点表达式（items / expression）走 migrateProjectCanvas
+      const projects = db
+        .prepare('SELECT id, canvas_json AS json FROM project WHERE canvas_json IS NOT NULL')
+        .all() as Array<{ id: string; json: string }>
+      const updateProject = db.prepare('UPDATE project SET canvas_json = ? WHERE id = ?')
+      for (const row of projects) {
+        const next = rewriteJsonColumn(row.json, (canvas) => void migrateProjectCanvas(canvas))
+        if (next) updateProject.run(next, row.id)
+      }
+    }
+  },
+  {
+    version: 19,
+    name: 'drop-entry-root',
+    up(db) {
+      /**
+       * 删除 `entry` 根（循环入口快照）：循环体内取整份数据统一用 `input`
+       * （全局数据：画布顶层 = 循环节点的完整上游输出，工作流内 = 图级入参）。
+       * 存量模板 `{{entry.*}}` 统一改写为 `{{input.*}}`，见 expr-migration.ts 的
+       * dropEntryRoot（纯函数）。沙盒代码里的裸 entry 标识符无法安全自动改写，
+       * 保持原样 —— 运行时会报「entry is not defined」，按行号改成 `input` 即可。
+       * 项目画布节点没有模板字段，无需处理。
+       */
+      const drafts = db.prepare('SELECT id, draft_json AS json FROM workflow').all() as Array<{
+        id: string
+        json: string
+      }>
+      const updateDraft = db.prepare('UPDATE workflow SET draft_json = ? WHERE id = ?')
+      for (const row of drafts) {
+        const next = rewriteJsonColumn(row.json, (graph) => void dropEntryRoot(graph))
+        if (next) updateDraft.run(next, row.id)
+      }
+
+      const versions = db
+        .prepare('SELECT id, snapshot_json AS json FROM workflow_version')
+        .all() as Array<{ id: string; json: string }>
+      const updateVersion = db.prepare('UPDATE workflow_version SET snapshot_json = ? WHERE id = ?')
+      for (const row of versions) {
+        const next = rewriteJsonColumn(row.json, (graph) => void dropEntryRoot(graph))
+        if (next) updateVersion.run(next, row.id)
+      }
+    }
+  },
+  {
+    version: 20,
+    name: 'drop-out-root',
+    up(db) {
+      /**
+       * 删除 `out` 根（按节点 key 跨节点引用输出）：跨节点取数统一用 `run`
+       * 作用域变量 —— 引擎把每个成功节点的输出按「端口键 + 字段铺平」合并进
+       * run（同名后写覆盖），本图内任意后续节点（含循环体内）都直接可读。
+       * 存量模板 `{{out.<节点key>.<rest>}}` 改写为 `{{run.<rest>}}`，见
+       * expr-migration.ts 的 dropOutRoot（纯函数）。项目画布节点没有模板字段，
+       * 无需处理。
+       */
+      const drafts = db.prepare('SELECT id, draft_json AS json FROM workflow').all() as Array<{
+        id: string
+        json: string
+      }>
+      const updateDraft = db.prepare('UPDATE workflow SET draft_json = ? WHERE id = ?')
+      for (const row of drafts) {
+        const next = rewriteJsonColumn(row.json, (graph) => void dropOutRoot(graph))
+        if (next) updateDraft.run(next, row.id)
+      }
+
+      const versions = db
+        .prepare('SELECT id, snapshot_json AS json FROM workflow_version')
+        .all() as Array<{ id: string; json: string }>
+      const updateVersion = db.prepare('UPDATE workflow_version SET snapshot_json = ? WHERE id = ?')
+      for (const row of versions) {
+        const next = rewriteJsonColumn(row.json, (graph) => void dropOutRoot(graph))
+        if (next) updateVersion.run(next, row.id)
+      }
+    }
+  },
+  {
+    version: 21,
+    name: 'workflow-card-spec',
+    up(db) {
+      // 工作流卡片（业务说明书）：抽象步骤 + 参考文档，AI 生成工作流后回填修正。
+      // 卡片与工作流 1:1，存量工作流 NULL = 没有 AI 卡片，读取侧原样透传。
+      db.exec(`ALTER TABLE workflow ADD COLUMN card_json TEXT`)
+    }
+  },
+  {
+    version: 22,
+    name: 'ai-chat-sessions',
+    up(db) {
+      // AI 聊天会话（历史任务）从 localStorage 迁到 SQLite：随工作区走、容量不受限。
+      // turns 由渲染层序列化后原样落库，主进程不感知轮次结构；
+      // 列表查询走瘦列（单会话 JSON 可达 MB 级，列表页不需要正文）。
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS ai_session (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL DEFAULT 0,
+          turns_json TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_session_updated ON ai_session(updated_at DESC);
+      `)
+    }
+  },
+  {
+    version: 23,
+    name: 'run-record-started-index',
+    up(db) {
+      // started_at 前导索引：日志中心「全部状态」页的 ORDER BY started_at DESC
+      // 之前无索引可用（已有索引均为 (条件列, started_at) 复合，缺前导时
+      // SQLite 无法用于全局排序），导致全表排序；仪表盘逐日统计、运行统计、
+      // prune 按天清理的 started_at 范围扫描同样受益。纯新增索引，写入开销可忽略。
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_run_record_started ON run_record(started_at)`)
     }
   }
 ]

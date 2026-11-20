@@ -1,6 +1,7 @@
 import { CUSTOM_NODE_RESERVED_KEYS, isCustomNodeType } from '@shared/node-spec'
 import type { NodeExecutor } from '../registry'
 import { runInSandbox } from '../sandbox'
+import { scriptRoots } from '../data-roots'
 import { getCustomNodeDef } from '../../services/custom-node.service'
 
 /**
@@ -44,11 +45,14 @@ export const customNodeExecutor: NodeExecutor = {
     )
 
     ctx.logger(`执行自定义节点「${def.name}」`)
+    // 两种引用模式的 input / run 分配见 data-roots.ts
+    const roots = scriptRoots(ctx)
     const result = await runInSandbox({
       code: def.script,
-      input: ctx.inputs.input ?? null,
-      // 循环体上下文：body 内非首节点的 input 是上游输出，脚本经 $item 拿迭代数据
-      item: ctx.runInput ?? null,
+      input: roots.input,
+      run: roots.run,
+      item: roots.item,
+      index: roots.index ?? undefined,
       params,
       timeoutMs: Number(node.config.timeoutMs) > 0 ? Number(node.config.timeoutMs) : def.timeoutMs,
       memoryMb: Number(node.config.memoryMb) >= 0 && node.config.memoryMb !== undefined ? Number(node.config.memoryMb) : def.memoryMb,

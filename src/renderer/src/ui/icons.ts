@@ -38,6 +38,8 @@ import CheckCircle from '@primeicons/vue/check-circle'
 import Circle from '@primeicons/vue/circle'
 import CheckSquare from '@primeicons/vue/check-square'
 import ChevronDown from '@primeicons/vue/chevron-down'
+import ChevronUp from '@primeicons/vue/chevron-up'
+import ExternalLink from '@primeicons/vue/external-link'
 import ChevronLeft from '@primeicons/vue/chevron-left'
 import ChevronRight from '@primeicons/vue/chevron-right'
 import Clipboard from '@primeicons/vue/clipboard'
@@ -117,6 +119,7 @@ import Verified from '@primeicons/vue/verified'
 import WavePulse from '@primeicons/vue/wave-pulse'
 import WindowMaximize from '@primeicons/vue/window-maximize'
 import Image from '@primeicons/vue/image'
+import Paperclip from '@primeicons/vue/paperclip'
 import Sparkles from '@primeicons/vue/sparkles';
 
 export const ICONS = {
@@ -146,6 +149,8 @@ export const ICONS = {
   'chevron-left': ChevronLeft,
   'chevron-right': ChevronRight,
   'chevron-down': ChevronDown,
+  'chevron-up': ChevronUp,
+  'external-link': ExternalLink,
   'sort-alt': SortAlt,
   expand: Expand,
   'ellipsis-h': EllipsisH,
@@ -188,6 +193,7 @@ export const ICONS = {
 
   /* ---- 文件与内容 ---- */
   file: File,
+  paperclip: Paperclip,
   'file-edit': FileEdit,
   'file-plus': FilePlus,
   folder: Folder,

@@ -17,11 +17,17 @@ import type {
   WorkflowNode
 } from '@shared/types'
 import { registry, type ManualBridgeImpl, type NodeOutput, type RunContext } from './registry'
+import { truncateForLogSafe } from './log-truncate'
 import { isCustomNodeType } from '@shared/node-spec'
+import { HARD_TIMEOUT_MS } from './html2png-core'
+import { SPAWN_BUFFER_MS } from './sandbox'
 import { customNodeExecutor } from './executors/custom'
+import { pruneGraphToAncestors, resolveStopNodeKey } from './prune'
 import {
   captureFailureScreenshot,
   captureNodeShot,
+  drainPopupsToLogger,
+  popupDiagnostics,
   preserveRunBrowser,
   releaseRunBrowser
 } from './executors/browser'
@@ -60,6 +66,10 @@ export interface RunGraphOptions {
    *  - fail-fast：失败即停，立即取消调度循环，尚未开始的节点保持 skipped，运行记为 failed
    */
   failurePolicy?: 'continue-independent' | 'fail-fast'
+  /**
+   * 首节点（无入边）收到的数据，也就是本节点的「最近数据」（`run`）。
+   * 循环体子图里由 iterateLoop 换成当前迭代项。
+   */
   initialInput?: unknown
   /**
    * `initialInput` 被收窄时的兜底来源（上游完整输出）。
@@ -68,10 +78,51 @@ export interface RunGraphOptions {
    */
   initialInputFallback?: unknown
   /**
+   * 工作流入参（`{{input.xxx}}` / 脚本里的 `input`）：整条工作流全局可见，含循环体。
+   * 由调用方显式转发时优先（嵌套工作流 = 外层喂进来的数据）；未传则回退
+   * `initialInput`（顶层运行，入参即工作流入参）。循环体子图**必须**沿用外层的值，
+   * 否则 `input` 会被迭代项顶掉。
+   */
+  workflowInput?: unknown
+  /**
+   * 本次 runGraph 是否是**项目画布顶层图**（画布运行=true）。
+   * 顶层画布节点的「全局数据」= 它自己收到的连线数据（完整上游输出），
+   * 控制节点 / 嵌套工作流节点据此把 input 根指向连线数据（见 RunContext.topLevelCanvas）。
+   */
+  topLevelCanvas?: boolean
+  /**
+   * 「执行到此为止」的原始目标（用户点「执行到此」的那个节点）。
+   *
+   * 顶层图由 run.service 先裁剪一次；目标落在循环体内部时，顶层裁剪只能退到
+   * 所属循环节点（见 prune.resolveStopNodeKey），循环执行器要据此再裁一层子图 ——
+   * 否则「执行到此」把体内目标后面的节点也跑了（用户可见的错误行为）。
+   */
+  stopAtNodeKey?: string
+  /**
+   * 作用域变量（run）的初始值：循环体子图传当前迭代项 —— 体内 run 从它开始累积，
+   * 外层 run 不进入体内；每轮迭代重新开始（新的子图 runGraph = 新的作用域）。
+   */
+  runSeed?: unknown
+  /**
+   * 循环体内的当前迭代项（脚本 `$item`）：只有 iterateLoop 传给循环体子图。
+   * 与 initialInput 分开传，是因为非首节点的 initialInput 是上游输出、拿不到迭代项。
+   */
+  iteratedItem?: unknown
+  /** 循环轮次（0 基，脚本 `$index`）：标量数组也能取到「当前第几项」 */
+  iteratedIndex?: number
+  /**
    * 复用外层运行变量。
    * 循环体子图必须复用它：内嵌浏览器会话就挂在 vars 上，每次迭代重开浏览器既慢又丢登录态。
    */
   sharedVars?: Record<string, unknown>
+  /**
+   * 父图变量快照（子工作流只读带入，不回写）。
+   *
+   * 为什么拷贝而不是复用 sharedVars：浏览器会话挂在 vars 对象身份上
+   * （SESSION_VAR、互斥锁都以 runVars 为键），共享引用会连带改会话生命周期；
+   * 子工作流要的只是「看到前面设置的变量」。varsSnapshot 优先级低于 sharedVars。
+   */
+  varsSnapshot?: Record<string, unknown>
   /** 子图跑完不回收浏览器（循环体每轮结束时由外层统一回收） */
   keepBrowserSession?: boolean
   /** 外部控制句柄：由运行服务注入，用于暂停 / 停止 */
@@ -290,10 +341,27 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
     : internalAbort.signal
   const failurePolicy = options.failurePolicy ?? 'continue-independent'
   let firstError: RunError | null = null
-  /** 运行级共享变量：跨节点复用（例如整条流程共用一个内嵌浏览器会话） */
-  const runVars: Record<string, unknown> = options.sharedVars ?? {}
+  /**
+   * 运行级共享变量：跨节点复用（例如整条流程共用一个内嵌浏览器会话）。
+   * varsSnapshot 是拷贝进来的父图变量（子工作流只读带入，见 RunGraphOptions）：
+   * 剥掉 __ 前缀的引擎旁挂键（浏览器会话等），不改变子工作流自己的会话语义。
+   */
+  const runVars: Record<string, unknown> =
+    options.sharedVars ??
+    (options.varsSnapshot
+      ? Object.fromEntries(
+          Object.entries(options.varsSnapshot).filter(([key]) => !key.startsWith('__'))
+        )
+      : {})
   /** 分支类节点执行后声明「本次命中了哪些输出端口」，用于剪掉未命中的分支 */
   const activePortsByNode = new Map<string, string[]>()
+  /**
+   * 分支节点的「数据直通」：条件分支只负责判断，上游数据要原样流向下游。
+   * 分支执行器把收到的完整上游旁挂在 __upstream，这里摘下暂存，
+   * 下游端口的完整输出兜底（inputFallbacks）用它替代分支自己的输出 ——
+   * 否则会被出口键包一层（{true: …}），下游 input.* 引用全部取空。
+   */
+  const passthroughByNode = new Map<string, unknown>()
   /**
    * 已被分支剪掉的边：它们仍要「放行」入度（否则汇合点会永远等一个不会来的输入），
    * 但不能再把数据送进汇合点 —— 否则汇合节点会拿到被跳过分支的输出。
@@ -361,6 +429,15 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
     }
   }
 
+  /**
+   * 作用域变量环境（`run` 的累积视图）：本图内已执行节点的输出按顺序合并，
+   * 同名后写覆盖。循环体子图从迭代项开始（runSeed），与外层隔离。
+   */
+  const runScope: Record<string, unknown> =
+    options.runSeed && typeof options.runSeed === 'object' && !Array.isArray(options.runSeed)
+      ? { ...(options.runSeed as Record<string, unknown>) }
+      : {}
+
   const remaining = new Map<string, number>()
   nodes.forEach((node) => remaining.set(node.id, indegree.get(node.id) ?? 0))
 
@@ -394,7 +471,7 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       // 汇合点上可能有「未命中分支」的入边：只放行入度，不传数据
       if (deadEdges.has(edge)) continue
       const upstream = nodeOutputs[edge.source] ?? {}
-      // 未指定源端口时传递上游完整输出，支持 {{input.body.data}} 这类引用；
+      // 未指定源端口时传递上游完整输出，支持 {{run.body.data}} 这类引用；
       // 显式选择源端口时仍只传递该端口的值。
       const value = edge.sourceHandle && edge.sourceHandle in upstream
         ? upstream[edge.sourceHandle]
@@ -407,8 +484,12 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         inputs[inKey] = value
       }
       // 收窄后仍保留完整输出：画布单锚点连线必然带上首端口 sourceHandle，
-      // 收窄会让「上游数据」面板给出的 {{input.body.data}} 取空。
-      inputFallbacks[inKey] = upstream
+      // 收窄会让「上游数据」面板给出的 {{run.body.data}} 取空。
+      // 分支节点（只判断不加工）的完整输出 = 它收到的上游数据（数据直通），
+      // 下游拿到的兜底与「绕过分支直连」完全一致。
+      inputFallbacks[inKey] = passthroughByNode.has(edge.source)
+        ? passthroughByNode.get(edge.source)
+        : upstream
     }
 
     emit({
@@ -416,7 +497,11 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       nodeKey: node.id,
       nodeName: node.name,
       status: 'running',
-      payload: { inputs }
+      // 叶子截断而非整体 summarize：保住字段结构，「本节点收取」面板的拖引用
+      // 依赖 flattenFields 拍平的路径；上游大输出直接裸存是 payload_json 膨胀的主因。
+      // 不打码：这份 inputs 快照是用户拖引用、写脚本的依据（token 等短值原样保留，
+      // 打码会让用户照着假值写脚本）—— 凭据明文本就存在本地库，非日志新增暴露面。
+      payload: { inputs: truncateForLogSafe(inputs) }
     })
 
     if (!executor) {
@@ -446,8 +531,15 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       vars: runVars,
       inputs,
       inputFallbacks,
-      // 运行级输入兜底：让 `{{input.xxx}}` 在本工作流任意节点都取得到（见 RunContext.runInput）
-      runInput: options.initialInput,
+      // 工作流入参：`{{input.xxx}}` 全局可见（循环体沿用外层，见 RunGraphOptions.workflowInput）
+      runInput: options.workflowInput ?? options.initialInput,
+      // 顶层画布标记：控制节点 / 嵌套节点据此决定「全局数据」取连线数据还是图级入参
+      topLevelCanvas: options.topLevelCanvas === true,
+      // 作用域变量快照：本图内此前已执行节点的输出（run 的局部变量语义）
+      runScope: { ...runScope },
+      // 循环体迭代项：脚本 `$item`（体外为 undefined → 沙盒里是 null）
+      item: options.iteratedItem,
+      itemIndex: options.iteratedIndex,
       logger: (message, payload) => options.onNodeLog(node.id, node.name, message, payload),
       signal,
       waitIfPaused: () => pauseGate.wait(),
@@ -528,8 +620,43 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
 
       if (!items.length) return empty
 
-      const bodyNodes = hasCfgBody ? cfgNodes : nodes.filter((n) => body.has(n.id))
-      const bodyEdges = hasCfgBody ? (cfgBody.edges ?? []) : edges.filter((e) => body.has(e.source) && body.has(e.target))
+      const rawBodyNodes = hasCfgBody ? cfgNodes : nodes.filter((n) => body.has(n.id))
+      const rawBodyEdges = hasCfgBody
+        ? (cfgBody.edges ?? [])
+        : edges.filter((e) => body.has(e.source) && body.has(e.target))
+
+      /**
+       * 「执行到此为止」的目标在循环体内部时，体内子图也要裁到「目标 + 其上游」。
+       *
+       * 顶层图那次裁剪（run.service → pruneGraphToAncestors）对体内节点只能退到
+       * 所属循环节点（体内节点不在顶层图里），循环体于是会整体执行 —— 表现为
+       * 「点了执行到此，目标节点后面的体内节点还继续跑」。
+       *
+       * 嵌套循环各自裁自己的子图：这一层只处理直接包含目标的子图，原目标继续
+       * 透传给子图，由内层循环再解析（resolveStopNodeKey 会把更深的目标归到内层循环）。
+       */
+      const bodyGraph: WorkflowGraph = (() => {
+        const full = { nodes: rawBodyNodes, edges: rawBodyEdges } as WorkflowGraph
+        if (!options.stopAtNodeKey) return full
+        // 项目画布的体内节点用复合键 `循环key//内部key`：先剥掉本循环的前缀，
+        // 剩余部分继续下传（嵌套时内层再剥），才能落到体内图真实的节点 id 上。
+        const prefix = `${node.id}//`
+        const stopKey = options.stopAtNodeKey.startsWith(prefix)
+          ? options.stopAtNodeKey.slice(prefix.length)
+          : options.stopAtNodeKey
+        const resolved = resolveStopNodeKey(full, stopKey)
+        // 目标不在本层（可能在更外层或无关分支）：本层不做裁剪
+        if (!rawBodyNodes.some((n) => n.id === resolved)) return full
+        return pruneGraphToAncestors(full, stopKey)
+      })()
+      /** 下传给子图的原目标：剥掉本层前缀后的剩余部分（嵌套循环继续解析） */
+      const childStopKey = options.stopAtNodeKey
+        ? options.stopAtNodeKey.startsWith(`${node.id}//`)
+          ? options.stopAtNodeKey.slice(node.id.length + 2)
+          : options.stopAtNodeKey
+        : undefined
+      const bodyNodes = bodyGraph.nodes
+      const bodyEdges = bodyGraph.edges
       const terminalIds = bodyNodes
         .filter((n) => !bodyEdges.some((e) => e.source === n.id))
         .map((n) => n.id)
@@ -542,7 +669,7 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         await pauseGate.wait()
 
         // 对象型迭代项注入 __index（双下划线 = 引擎旁挂约定，编辑器预览会剥除）：
-        // 循环体内 browser 节点可用 {{input.__index}} 做按序定位（左右两块的行号联动），
+        // 循环体内 browser 节点可用 {{run.__index}} 做按序定位（左右两块的行号联动），
         // script 节点经 $item 同样能读到它。数组 / 标量项无法安全加字段，保持原样。
         const raw = items[index]
         const item =
@@ -554,7 +681,9 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
           workflowId: options.workflowId,
           projectId: options.projectId,
           workflowName: options.workflowName,
-          graph: { nodes: bodyNodes, edges: bodyEdges },
+          graph: bodyGraph,
+          // 「执行到此」的目标继续下传（已剥掉本层前缀）：嵌套循环据此裁各自的子图
+          stopAtNodeKey: childStopKey,
           workspaceDir: options.workspaceDir,
           downloadDir: options.downloadDir,
           defaultTimeoutMs: options.defaultTimeoutMs,
@@ -563,6 +692,20 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
           maxPages: options.maxPages,
           // 循环体子图沿用同一套默认重试，否则「项目级重试」在循环里会静默失效
           defaultRetry: options.defaultRetry,
+          /**
+           * 工作流入参透传：循环体里 `{{input.*}}` 仍是外围那份数据，不被迭代项顶掉。
+           * 顶层画布上循环节点的「外围那份数据」就是它收到的连线数据（完整上游输出）；
+           * 工作流内部的循环沿用图级 workflowInput。
+           */
+          workflowInput: ctx.topLevelCanvas
+            ? (ctx.inputFallbacks?.input ?? ctx.inputs.input ?? ctx.runInput)
+            : ctx.runInput,
+          // 迭代项单独给：非首节点拿不到 initialInput，脚本 $item 靠它
+          iteratedItem: item,
+          // 轮次单独给：$item.__index 只对对象项注入，标量数组靠 $index
+          iteratedIndex: index,
+          // 作用域变量从迭代项开始：体内 run 局部共享，且每轮重置、看不到外层
+          runSeed: item,
           // 弹窗策略同理：浏览器会话一旦按默认策略开出来，循环体里就没法再改
           popupPolicy: options.popupPolicy,
           env: options.env,
@@ -600,6 +743,14 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         for (const id of bodyNodes.map((n) => n.id)) {
           const status = last.nodeStatuses[id]
           if (status) nodeStatuses[id] = status
+          /**
+           * 内部节点输出用「循环节点//内部节点」复合键留痕（取最后一轮）：
+           * 编辑器要靠它展示「前面节点的数据」，并解析循环体内节点里
+           * {{run.x}} / 输入面板的预览（见 renderer lib/upstream-refs）。
+           * 不加前缀的话这些数据根本不会进运行记录，循环体内永远只能看到循环入口的数据。
+           */
+          const output = last.nodeOutputs[id]
+          if (output !== undefined) nodeOutputs[`${node.id}//${id}`] = output
         }
       }
 
@@ -676,7 +827,34 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         // `__active` 是给引擎的控制信号，不能混进下游数据里
         const activePorts = takeActivePorts(result)
         if (activePorts) activePortsByNode.set(node.id, activePorts)
+        // `__upstream` 同理：分支的「数据直通」由引擎接管，不留在输出里
+        takePassthrough(result, node.id, passthroughByNode)
         nodeOutputs[node.id] = result
+        // 作用域变量：成功节点的输出合并进 run（同名后写覆盖，像局部变量重新赋值）。
+        // 分支 / 循环只产出控制信号（true/false、done 汇总），不参与变量累积。
+        //
+        // 合并粒度：端口键 + 对象端口值的字段铺平。
+        // script 节点输出是 `{ result: 脚本返回值 }`、http 节点是 `{ status, body }` ——
+        // 只按顶层键合并的话，脚本 `return { a: 1 }` 在 run 里就是 `run.result.a`，
+        // 与「像局部变量一样直接 run.a」的直觉不符；铺平后 `run.a` 直接可用，
+        // 同时保留 `run.result`（端口键）不破坏按端口引用的写法。
+        if (
+          result &&
+          typeof result === 'object' &&
+          !Array.isArray(result) &&
+          node.type !== 'flow.branch' &&
+          node.type !== 'flow.loop'
+        ) {
+          for (const [key, value] of Object.entries(result as Record<string, unknown>)) {
+            if (key.startsWith('__')) continue
+            runScope[key] = value
+            if (value && typeof value === 'object' && !Array.isArray(value)) {
+              for (const [field, fieldValue] of Object.entries(value as Record<string, unknown>)) {
+                if (!field.startsWith('__')) runScope[field] = fieldValue
+              }
+            }
+          }
+        }
         nodeStatuses[node.id] = 'success'
         emit({
           type: 'node:success',
@@ -687,6 +865,13 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
           payload: summarize(result)
         })
         await shootNode(node, 'success', Date.now() - nodeStarted)
+        // 浏览器节点结束后消费「本节点期间被自动关闭的浮层」：
+        // 只在节点开始前消费会漏掉最后一个节点（例如等待期间弹窗被关掉）的记录
+        if (node.type.startsWith('browser.')) {
+          await drainPopupsToLogger(runVars, (message, detail) =>
+            options.onNodeLog(node.id, node.name, message, detail)
+          )
+        }
         lastError = null
         break
       } catch (error) {
@@ -747,8 +932,23 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         (firstError ? undefined : ((await captureFailureScreenshot(runVars, options.downloadDir)) ?? undefined))
 
       if (!firstError) {
+        /**
+         * 浏览器节点失败时补一条浮层线索：守卫只关「有明确关闭语义」的浮层，
+         * 业务弹窗（确定 / 同意 / 带输入框）会被刻意跳过 —— 报错里只有
+         * 「元素不可见 / 超时」，看不出是被弹窗挡住的。把仍在页面上的浮层
+         * （class + 文案）写进错误消息，用户才知道该把哪个弹窗加进自定义选择器。
+         */
+        let message = lastError.message
+        if (node.type.startsWith('browser.')) {
+          // 先把本节点期间已被自动关闭的浮层记进日志，再诊断「仍挡路的」
+          await drainPopupsToLogger(runVars, (text, detail) =>
+            options.onNodeLog(node.id, node.name, text, detail)
+          )
+          const hint = await popupDiagnostics(runVars)
+          if (hint) message += `\n可能遮挡流程的浮层：${hint}`
+        }
         firstError = {
-          message: lastError.message,
+          message,
           stack: lastError.stack,
           nodeKey: node.id,
           nodeName: node.name,
@@ -1062,6 +1262,22 @@ function takeActivePorts(output: NodeOutput): string[] | null {
   return raw.filter((item): item is string => typeof item === 'string')
 }
 
+/**
+ * 摘走分支执行器旁挂的 `__upstream`（分支收到的完整上游），暂存到 passthroughByNode。
+ * 与 `__active` 同一套机制：引擎旁挂键不能顺着连线流进下游数据/输出面板。
+ */
+function takePassthrough(
+  output: NodeOutput,
+  nodeId: string,
+  passthroughByNode: Map<string, unknown>
+): void {
+  // 执行器可能返回原始值（如布尔信号），in 操作符对非对象会抛错
+  if (!output || typeof output !== 'object' || !('__upstream' in output)) return
+  const value = output.__upstream
+  delete output.__upstream
+  passthroughByNode.set(nodeId, value ?? null)
+}
+
 /** 被执行器挂上来的失败截图路径（嵌套执行时会从内层运行带上来） */
 function readScreenshotPath(error: Error): string | undefined {
   const value = (error as Error & { screenshotPath?: unknown }).screenshotPath
@@ -1074,7 +1290,15 @@ function readScreenshotPath(error: Error): string | undefined {
  * 两者预算相等时，`Promise.race` 与节点内部的 `setTimeout` 会在同一刻到点，
  * 谁先赢是调度噪声 —— 结果是「明明内部有更精确的报错，却统一变成节点超时」。
  */
-const NODE_TIMEOUT_GRACE_MS = 1000
+/**
+ * 节点内部预算之外的兜底余量。
+ *
+ * 必须大于沙盒子进程的启动缓冲（SPAWN_BUFFER_MS = 2000）：沙盒总闸 =
+ * config.timeoutMs + 2000，若这里的余量更小，runner 的 race 会先判死，
+ * 用户看到的是干巴巴的「节点执行超时」，而不是沙盒给出的
+ * 「脚本执行超过 Nms 被中止」—— 后者才指向真正可调的配置项。
+ */
+const NODE_TIMEOUT_GRACE_MS = 3000
 
 /**
  * 节点级超时预算。
@@ -1092,7 +1316,19 @@ function nodeTimeoutBudget(node: WorkflowNode): number | undefined {
   if (Number.isFinite(explicit) && explicit > 0) return explicit
   const configured = Number(node.config.timeoutMs)
   if (!Number.isFinite(configured) || configured <= 0) return undefined
-  return configured + NODE_TIMEOUT_GRACE_MS
+  // 沙盒脚本节点（script.js / 自定义节点）的脚本可以 await html2png()：渲染期间
+  // 沙盒总闸放宽到 HARD_TIMEOUT_MS + SPAWN_BUFFER_MS（见 sandbox.handleCall），
+  // 外层 race 必须不早于这个上限 —— 否则大图还没渲染完就被判「节点执行超时」，
+  // 沙盒给出的具体错误（渲染超时 / 脚本超时）永远冒不出来。
+  const ceiling = isSandboxScriptNode(node.type)
+    ? configured + HARD_TIMEOUT_MS + SPAWN_BUFFER_MS
+    : configured
+  return ceiling + NODE_TIMEOUT_GRACE_MS
+}
+
+/** 脚本在带 downloadDir 的沙盒里执行（可 await html2png）的节点类型 */
+function isSandboxScriptNode(type: string): boolean {
+  return type === 'script.js' || isCustomNodeType(type)
 }
 
 /**

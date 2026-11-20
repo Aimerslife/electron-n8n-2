@@ -1,0 +1,1255 @@
+/**
+ * AI 工作流生成服务：自然语言 → 合法工作流图。
+ *
+ * 与选择器修复（ai.service）同一套信任模型：模型输出一律不直接落库，
+ * 必须经过本服务的规范化与校验 ——
+ *  1. 节点用 createNodeFromSpec 补全端口与默认配置（模型只描述「想要什么」，形状由 spec 保证）；
+ *  2. 连线复用 port.ts 的 checkConnection（any 互通 / object-array 同族 / 其余同型）+ 环检测；
+ *  3. 校验失败把错误清单喂回模型重试一次（MAX_ATTEMPTS），两轮仍失败则把问题清单抛给用户。
+ * 因此渲染层拿到结果即可直接 saveGraph，无需二次校验。
+ */
+import type {
+  AiAskContextPayload,
+  AiCanvasModifyResult,
+  AiChatReply,
+  AiChatUsage,
+  AiDiagnosePayload,
+  AiEnhancePayload,
+  AiGenerateWorkflowPayload,
+  AiModifyCanvasPayload,
+  AiRepairPayload,
+  AiWorkflowResult,
+  AiWorkflowTurn
+} from '@shared/api'
+import { createNodeFromSpec, getNodeSpec } from '@shared/node-spec'
+import type { NodeFieldSpec } from '@shared/node-spec'
+import {
+  checkConnection,
+  controlPorts,
+  deriveWorkflowPorts,
+  findCyclicNodes
+} from '@shared/port'
+import { zWorkflowType } from '@shared/schemas'
+import type {
+  ProjectCanvas,
+  ProjectCanvasNode,
+  WorkflowCardStep,
+  WorkflowEdge,
+  WorkflowGraph,
+  WorkflowNode,
+  WorkflowType
+} from '@shared/types'
+import { BrowserWindow } from 'electron'
+import { EVENT_CH } from '@shared/channels'
+import { runDao } from '../store/dao/run.dao'
+import { projectDao } from '../store/dao/project.dao'
+import { workflowDao } from '../store/dao/workflow.dao'
+import { buildProjectKnowledgeText } from './ai-knowledge'
+import {
+  aiConfigured,
+  broadcastAiNotice,
+  chatCompletion,
+  type ChatDelta,
+  type ChatMessage
+} from './ai.service'
+import { turnToChatMessage } from './ai-vision'
+import { SYSTEM_PROMPT } from './ai-prompt'
+import { listGlobalEnvVars } from './env-vars.service'
+
+/** 第一次输出不合规格时，把错误清单喂回去重试的次数 */
+const MAX_ATTEMPTS = 2
+/** 生成是长输出任务（一张完整图 + 说明），给足超时 */
+/** 整个请求（含流式读取）的硬上限；推理型模型深度思考+长输出动辄超过 2 分钟，放宽到 5 分钟 */
+const CHAT_TIMEOUT_MS = 300_000
+/** 单节点 config 的字段值过长视为模型失控输出（正常配置不会写几百 KB） */
+const MAX_CONFIG_JSON_LENGTH = 20_000
+
+type NormalizeResult = { ok: true; value: AiWorkflowResult } | { ok: false; errors: string[] }
+
+/** 进行中的聊天生成：requestId → controller，停止按钮据此中止 */
+const activeChats = new Map<string, AbortController>()
+
+function broadcastAiDelta(payload: unknown): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(EVENT_CH.aiChatDelta, payload)
+  }
+}
+
+/** 停止按钮入口：中止对应生成。false = 该调用不存在或已结束 */
+export function stopChatGeneration(requestId: string): boolean {
+  const controller = activeChats.get(requestId)
+  if (!controller) return false
+  controller.abort()
+  return true
+}
+
+/**
+ * config 精简序列化：给模型看「现有配置」时截断超长字段值（整段代码、base64），
+ * 空值直接略过 —— 模型需要知道用户已配置了什么才能保留它们做增量修改，
+ * 但不需要为此烧掉几千 token。
+ */
+function compactConfig(config: Record<string, unknown>, maxChars = 600): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(config)) {
+    if (value === undefined || value === null || value === '') continue
+    let text: string
+    if (typeof value === 'string') text = value
+    else {
+      try {
+        text = JSON.stringify(value)
+      } catch {
+        continue
+      }
+    }
+    if (text.length > maxChars) text = `${text.slice(0, maxChars)}…（截断，原长 ${text.length} 字符）`
+    out[key] = text
+  }
+  return out
+}
+
+/** 把画布现有链路渲染成一段 user 上下文（放在历史之前，模型可做增量生成） */
+function renderGraphContext(graph: NonNullable<AiGenerateWorkflowPayload['currentGraph']>): string {
+  const nodeLines = graph.nodes.map((n) => {
+    const config = n.config && Object.keys(n.config).length ? ` config=${JSON.stringify(compactConfig(n.config))}` : ''
+    return `- id=${n.id} type=${n.type} name=${n.name}${config}`
+  })
+  const edgeLines = graph.edges.map((e) => `- ${e.source} → ${e.target}`)
+  return [
+    '【参考：当前画布上已有的链路】',
+    ...(nodeLines.length ? ['节点：', ...nodeLines] : []),
+    ...(edgeLines.length ? ['连线：', ...edgeLines] : []),
+    '用户接下来会说想怎么调整；你的输出仍必须是完整图（保留没被要求修改的节点与配置原样输出）。'
+  ].join('\n')
+}
+
+/* ------------------------------------------------------------------ */
+/* 模型输出解析                                                          */
+/* ------------------------------------------------------------------ */
+
+/** 剥 code fence → 直接 parse → 首尾大括号截取兜底 */
+function extractJson(content: string): Record<string, unknown> {
+  const fenced = content.match(/```(?:json)?\s*([\s\S]*?)```/)
+  const body = (fenced ? fenced[1] : content).trim()
+  const tryParse = (text: string): Record<string, unknown> | undefined => {
+    try {
+      const parsed = JSON.parse(text) as unknown
+      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const direct = tryParse(body)
+  if (direct) return direct
+  const start = body.indexOf('{')
+  const end = body.lastIndexOf('}')
+  if (start >= 0 && end > start) {
+    const sliced = tryParse(body.slice(start, end + 1))
+    if (sliced) return sliced
+  }
+  throw new Error('模型输出不是合法 JSON 对象')
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * 抽象步骤抽取（弱校验）：steps 是给用户看的卡片内容，模型写得再差也只是「卡片不好看」，
+ * 不应该因为它不合法而拒绝整张图 —— 非法项静默丢弃，整体缺失时从节点名兜底生成。
+ */
+function extractCardSteps(raw: Record<string, unknown>, nodes: WorkflowNode[]): WorkflowCardStep[] {
+  const out: WorkflowCardStep[] = []
+  const rawSteps = Array.isArray(raw.steps) ? raw.steps : []
+  for (const item of rawSteps.slice(0, 30)) {
+    if (!isPlainObject(item)) continue
+    const title = typeof item.title === 'string' ? item.title.trim().slice(0, 120) : ''
+    if (!title) continue
+    const detail =
+      typeof item.detail === 'string' && item.detail.trim() ? item.detail.trim().slice(0, 2_000) : undefined
+    out.push({ id: `step-${out.length + 1}`, title, ...(detail ? { detail } : {}) })
+  }
+  if (out.length) return out
+  return nodes.slice(0, 30).map((node, index) => ({ id: `step-${index + 1}`, title: node.name }))
+}
+
+/** 深合并：模型给的 config 覆盖 defaultConfig（嵌套对象如 headers 逐键合并而不是整体替换） */
+function deepMerge(
+  base: Record<string, unknown>,
+  patch: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base }
+  for (const [key, value] of Object.entries(patch)) {
+    const target = out[key]
+    out[key] = isPlainObject(value) && isPlainObject(target) ? deepMerge(target, value) : value
+  }
+  return out
+}
+
+/* ------------------------------------------------------------------ */
+/* 规范化 + 校验                                                         */
+/* ------------------------------------------------------------------ */
+
+/** 下标引用解析：模型可能给数字或数字字符串 */
+function parseIndex(value: unknown, length: number): number | null {
+  const index = typeof value === 'number' ? value : Number(String(value ?? '').trim())
+  if (!Number.isInteger(index) || index < 0 || index >= length) return null
+  return index
+}
+
+/**
+ * 文本类字段兜底：模型偶尔把 text / textarea 字段输出成对象或数字（http 的 body 最典型），
+ * 落库前统一序列化为字符串，避免执行器 String() 隐式 toString 成 "[object Object]"。
+ */
+function normalizeTextFields(fields: NodeFieldSpec[], config: Record<string, unknown>): void {
+  const textKinds = new Set(['text', 'textarea', 'code'])
+  for (const field of fields) {
+    if (!textKinds.has(field.kind)) continue
+    const value = config[field.key]
+    if (value === undefined || value === null || typeof value === 'string') continue
+    try {
+      config[field.key] = JSON.stringify(value)
+    } catch {
+      config[field.key] = String(value)
+    }
+  }
+}
+
+/**
+ * 模型原始输出 → 合法图。任何一步不符合都收集成错误清单（喂回模型可读懂的中文），
+ * 绝不部分成功 —— 一张「半合法」的图落到画布上比明确报错更伤用户。
+ */
+function normalizeWorkflow(raw: Record<string, unknown>): NormalizeResult {
+  const errors: string[] = []
+
+  const typeParse = zWorkflowType.safeParse(raw.type)
+  if (!typeParse.success) {
+    errors.push('type 必须是 "page" / "http" / "script" 之一')
+    return { ok: false, errors }
+  }
+  const workflowType: WorkflowType = typeParse.data
+
+  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 60) : ''
+  if (!name) errors.push('缺少工作流名称 name（20 字内中文）')
+  const summary = typeof raw.summary === 'string' && raw.summary.trim() ? raw.summary.trim() : ''
+  if (!summary) errors.push('缺少实现思路说明 summary')
+
+  if (!Array.isArray(raw.nodes) || raw.nodes.length === 0) {
+    errors.push('nodes 不能为空（至少要有一个节点）')
+    return { ok: false, errors }
+  }
+  if (raw.nodes.length > 50) {
+    errors.push(`nodes 数量过多（${raw.nodes.length}），一次生成不应超过 50 个节点`)
+    return { ok: false, errors }
+  }
+
+  const nodes: WorkflowNode[] = []
+  raw.nodes.forEach((item, index) => {
+    if (!isPlainObject(item)) {
+      errors.push(`nodes[${index}] 不是对象`)
+      return
+    }
+    const nodeType = String(item.type ?? '')
+    const spec = getNodeSpec(nodeType)
+    if (!spec) {
+      errors.push(`nodes[${index}].type "${nodeType}" 不在可用节点清单里`)
+      return
+    }
+    if (!spec.supportedIn.includes(workflowType)) {
+      errors.push(
+        `nodes[${index}] 类型为 "${nodeType}" 的节点不适用于 ${workflowType} 型工作流（适用：${spec.supportedIn.join('/')}）`
+      )
+      return
+    }
+    const base = createNodeFromSpec(nodeType, { x: 0, y: 0 })
+    const config =
+      isPlainObject(item.config) && Object.keys(item.config).length
+        ? deepMerge(base.config, item.config)
+        : base.config
+    normalizeTextFields(spec.fields, config)
+    if (JSON.stringify(config).length > MAX_CONFIG_JSON_LENGTH) {
+      errors.push(`nodes[${index}]（${nodeType}）的 config 过大，请精简字段值`)
+      return
+    }
+    nodes.push({
+      ...base,
+      name: typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 40) : spec.label,
+      config
+    })
+  })
+  if (nodes.length !== raw.nodes.length) return { ok: false, errors }
+  if (!nodes.length) {
+    errors.push('没有可用的合法节点')
+    return { ok: false, errors }
+  }
+
+  // 连线：下标 → 端口解析 → 兼容校验 → 环检测
+  const edges: WorkflowEdge[] = []
+  const rawEdges = Array.isArray(raw.edges) ? raw.edges : []
+  rawEdges.forEach((item, index) => {
+    if (!isPlainObject(item)) {
+      errors.push(`edges[${index}] 不是对象`)
+      return
+    }
+    const source = parseIndex(item.source, nodes.length)
+    const target = parseIndex(item.target, nodes.length)
+    if (source === null || target === null) {
+      errors.push(`edges[${index}].source/target 必须是 nodes 数组的有效下标（0..${nodes.length - 1}）`)
+      return
+    }
+    const sourceNode = nodes[source]
+    const targetNode = nodes[target]
+    const sourceHandle =
+      typeof item.sourceHandle === 'string' && item.sourceHandle ? item.sourceHandle : sourceNode.outputs[0]?.key
+    const targetHandle =
+      typeof item.targetHandle === 'string' && item.targetHandle ? item.targetHandle : targetNode.inputs[0]?.key
+    if (!sourceHandle || !sourceNode.outputs.some((p) => p.key === sourceHandle)) {
+      errors.push(
+        `edges[${index}] 的 sourceHandle "${String(item.sourceHandle)}" 不存在（${sourceNode.type} 的出口：${sourceNode.outputs.map((p) => p.key).join('、') || '无'}）`
+      )
+      return
+    }
+    if (!targetHandle || !targetNode.inputs.some((p) => p.key === targetHandle)) {
+      errors.push(
+        `edges[${index}] 的 targetHandle "${String(item.targetHandle)}" 不存在（${targetNode.type} 的入口：${targetNode.inputs.map((p) => p.key).join('、') || '无'}）`
+      )
+      return
+    }
+    const check = checkConnection(
+      { source: sourceNode.id, target: targetNode.id, sourceHandle, targetHandle },
+      edges,
+      (nodeKey, portKey) =>
+        nodeKey === sourceNode.id ? sourceNode.outputs.find((p) => p.key === portKey) : undefined,
+      (nodeKey, portKey) =>
+        nodeKey === targetNode.id ? targetNode.inputs.find((p) => p.key === portKey) : undefined
+    )
+    if (!check.ok) {
+      errors.push(`edges[${index}]：${check.reason}`)
+      return
+    }
+    edges.push({ id: `e${index}_${sourceNode.id.slice(0, 6)}`, source: sourceNode.id, sourceHandle, target: targetNode.id, targetHandle })
+  })
+  if (errors.length) return { ok: false, errors }
+
+  const cyclic = findCyclicNodes(edges, nodes.map((n) => n.id))
+  if (cyclic.length) {
+    const names = cyclic
+      .map((id) => nodes.find((n) => n.id === id)?.name ?? id)
+      .slice(0, 5)
+      .join('、')
+    errors.push(`连线构成环（涉及：${names}），请去掉多余的回边`)
+    return { ok: false, errors }
+  }
+
+  autoLayout(nodes, edges)
+  return {
+    ok: true,
+    value: {
+      name: name || '未命名工作流',
+      type: workflowType,
+      summary: summary || '（模型未给出说明）',
+      graph: { nodes, edges } satisfies WorkflowGraph,
+      steps: extractCardSteps(raw, nodes)
+    }
+  }
+}
+
+/**
+ * 自动布局：按最长路径深度分列（x），同列内按出现顺序排布（y）。
+ * 模型不输出 position —— 机器排布永远比模型手写的坐标整齐。
+ */
+function autoLayout(nodes: WorkflowNode[], edges: WorkflowEdge[]): void {
+  const depth = new Map<string, number>()
+  const hasIncoming = new Set(edges.map((e) => e.target))
+  for (const node of nodes) if (!hasIncoming.has(node.id)) depth.set(node.id, 0)
+  for (let round = 0; round < nodes.length; round++) {
+    let changed = false
+    for (const edge of edges) {
+      const sourceDepth = depth.get(edge.source)
+      if (sourceDepth === undefined) continue
+      const next = sourceDepth + 1
+      if ((depth.get(edge.target) ?? -1) < next) {
+        depth.set(edge.target, next)
+        changed = true
+      }
+    }
+    if (!changed) break
+  }
+  const byLayer = new Map<number, WorkflowNode[]>()
+  for (const node of nodes) {
+    const layer = depth.get(node.id) ?? 0
+    if (!byLayer.has(layer)) byLayer.set(layer, [])
+    byLayer.get(layer)!.push(node)
+  }
+  for (const [layer, list] of byLayer) {
+    list.forEach((node, index) => {
+      node.position = { x: 80 + layer * 300, y: 60 + index * 150 }
+    })
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 主流程：多轮对话 → 生成 → 校验重试                                     */
+/* ------------------------------------------------------------------ */
+
+export async function generateWorkflowFromChat(payload: AiGenerateWorkflowPayload): Promise<AiChatReply> {
+  if (!aiConfigured()) {
+    throw new Error('尚未配置 AI 服务：请到「设置 → AI 服务」填写 Base URL、模型与 API 密钥')
+  }
+  const requestId = payload.requestId
+  const controller = requestId ? new AbortController() : undefined
+  if (requestId && controller) activeChats.set(requestId, controller)
+  // 流式增量（思考过程 + 正文）按 requestId 广播给渲染层；无 requestId 的旧调用保持静默
+  const onDelta = requestId
+    ? (delta: ChatDelta) => broadcastAiDelta({ requestId, ...delta })
+    : undefined
+  // 用量统计：本次回复可能经历多轮校验重试，逐轮累计 tokens 与总耗时
+  const startedAt = Date.now()
+  let promptTokens = 0
+  let completionTokens = 0
+  let cachedTokens = 0
+  try {
+    const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }]
+    // 历史紧跟 system：OpenAI 兼容服务的前缀缓存按请求序列逐字节匹配，
+    // 稳定内容（提示词 + 历史）必须排在最前，动态注入才能不截断命中。
+    for (const turn of payload.history as AiWorkflowTurn[]) {
+      messages.push(turnToChatMessage(turn))
+    }
+    // 动态上下文压到序列尾部：草稿快照几乎每轮都变，若插在历史之前，
+    // 变化点之后的全部历史缓存都会 miss（长对话正是成本大头）。
+    // env 键名相对稳定放前面，草稿放最后。
+    const envKeys = listGlobalEnvVars()
+    if (envKeys.length) {
+      messages.push({
+        role: 'user',
+        content: `【可用的全局变量】${envKeys.join('、')}（值保密不可见）。生成的 config 需要用到这些变量时，写 {{env.变量名}} 引用；没有对应的变量就使用用户描述里的明文值，不要编造变量名。`
+      })
+    }
+    // 项目知识：与 env 同属稳定段（结构变化远低于对话轮次），紧随其后利于前缀缓存。
+    // 让 AI 知道用户的项目画布与工作流库全貌 —— 例如「把新流程挂到我的亚马逊项目后面」才落得了地。
+    const knowledge = projectKnowledgeBlock()
+    if (knowledge) {
+      messages.push({ role: 'user', content: knowledge })
+    }
+    if (payload.currentGraph?.nodes.length) {
+      messages.push({ role: 'user', content: renderGraphContext(payload.currentGraph) })
+    }
+
+    let lastErrors: string[] = []
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      // 校验重试的第二轮开始：通知渲染层清空上一轮的正文预览（否则两轮 JSON 混流），
+      // 并广播重试通知——正文突然清空对用户不可解释，得让他知道「上一轮有问题、正在带反馈重试」
+      if (attempt > 0) {
+        if (requestId) broadcastAiDelta({ requestId, contentReset: true })
+        broadcastAiNotice({ kind: 'retry', attempt: attempt + 1, ts: new Date().toISOString() })
+      }
+      const { content, usage } = await chatCompletion(messages, {
+        temperature: 0.2,
+        timeoutMs: CHAT_TIMEOUT_MS,
+        signal: controller?.signal,
+        onDelta,
+        ...(payload.model ? { model: payload.model } : {})
+      })
+      if (usage) {
+        promptTokens += usage.promptTokens ?? 0
+        completionTokens += usage.completionTokens ?? 0
+        cachedTokens += usage.cachedTokens ?? 0
+      }
+      let raw: Record<string, unknown>
+      try {
+        raw = extractJson(content)
+      } catch {
+        lastErrors = ['输出不是合法 JSON —— 请只输出一个 JSON 对象，不要夹带解释文字']
+        messages.push({ role: 'assistant', content: content.slice(0, 4_000) })
+        messages.push({
+          role: 'user',
+          content: `${lastErrors[0]}。请重新输出完整 JSON（所有字段：name/type/summary/nodes/edges）。`
+        })
+        continue
+      }
+      const normalized = normalizeWorkflow(raw)
+      if (normalized.ok) {
+        const usage: AiChatUsage = {
+          promptTokens,
+          completionTokens,
+          totalTokens: promptTokens + completionTokens,
+          // 有命中才带：中转不支持前缀缓存时保持缺省，避免渲染层误读 0
+          ...(cachedTokens > 0 ? { cachedTokens } : {}),
+          elapsedMs: Date.now() - startedAt
+        }
+        return { result: normalized.value, usage }
+      }
+      lastErrors = normalized.errors
+      messages.push({ role: 'assistant', content: content.slice(0, 4_000) })
+      messages.push({
+        role: 'user',
+        content: `你的输出有以下问题，请修正后重新输出完整 JSON（保持原有正确部分）：\n- ${lastErrors.join('\n- ')}`
+      })
+    }
+    throw new Error(`AI 生成的流程未通过校验，请换一种描述再试：\n- ${lastErrors.join('\n- ')}`)
+  } catch (error) {
+    // fetch 抛 AbortError（name 判定）有两个来源：停止按钮掐外部 signal、超时闸掐内部 signal，
+    // 用外部 controller 是否已 aborted 区分，给不同的用户话术而不是堆栈
+    if (error instanceof Error && error.name === 'AbortError') {
+      if (controller?.signal.aborted) throw new Error('已停止生成')
+      throw new Error(
+        `AI 请求超时（${Math.round(CHAT_TIMEOUT_MS / 1000)} 秒未完成）。推理型模型生成较慢时可重试一次，或到「设置 → AI 服务」切换更快的模型`
+      )
+    }
+    throw error
+  } finally {
+    if (requestId) activeChats.delete(requestId)
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 编辑器助手：画布问答 / 失败诊断                                        */
+/* ------------------------------------------------------------------ */
+
+const ASSISTANT_SYSTEM_PROMPT = [
+  '你是 FlowPilot 工作流配置助手。用户正在编辑器里查看一张工作流画布，围绕它提问或排查问题。',
+  '回答要求：',
+  '- 用中文；直接、可操作 —— 涉及配置修改时，明确指出哪个节点、哪个字段、应填什么值',
+  '- 纯文本输出：用短段落和「1. 2. 3.」编号列表；禁止 markdown 记号（**、#、``` 等）',
+  '- 数据在节点间流动：上游节点的输出字段用 {{run.字段}}（最近一跳）在下游 config 里引用；工作流入参用 {{input.字段}}（全局，循环体内也能用）；{{env.变量名}} 引用环境变量',
+  '- 与画布无关的通用自动化问题也正常回答，但优先结合当前画布给建议'
+].join('\n')
+
+/** 图 → 文本上下文（问答与诊断共用；config 截断，输出摘要另控）。入参用最小结构：draft 与 IPC payload 都能传 */
+function renderGraphForAssistant(
+  graph: {
+    nodes: Array<{ id?: string; type: string; name: string; config: Record<string, unknown> }>
+    edges: Array<{ source: string; target: string }>
+  },
+  title: string
+): string {
+  const lines: string[] = [`【${title}】${graph.nodes.length} 个节点`]
+  for (const node of graph.nodes) {
+    lines.push(
+      `- id=${node.id ?? '-'} type=${node.type} name=${node.name} config=${JSON.stringify(compactConfig(node.config))}`
+    )
+  }
+  for (const edge of graph.edges) lines.push(`连线：${edge.source} → ${edge.target}`)
+  return lines.join('\n')
+}
+
+const ENHANCER_SYSTEM_PROMPT = [
+  '你是 FlowPilot 的提示词优化助手。用户会用一两句简短的话描述想要的工作流，',
+  '你的任务是把这句话扩写成一段完整、明确的工作流描述，供后续的工作流生成助手使用。',
+  '要求：',
+  '- 忠实保留用户的原始意图与已有细节，不新增用户没有暗示的目标',
+  '- 补全关键要素：数据从哪里来（哪个系统/网址/文件）、要经过哪些处理步骤、结果保存或发送到哪里',
+  '- 步骤用「1. 2. 3.」编号列出，每步一句话，具体可执行；适合引用的字段（如订单号、状态）点明',
+  '- 用户已写明的细节保持原样，扩写围绕它们展开',
+  '- 用中文；纯文本输出，禁止 markdown 记号与代码围栏；不要任何开场白、解释或结尾寒暄，直接输出优化后的描述'
+].join('\n')
+
+/** 清洗 LLM 输出：去掉整段 markdown 代码围栏（部分模型给纯文本也习惯包 ```） */
+function stripCodeFence(text: string): string {
+  const trimmed = text.trim()
+  const fenced = trimmed.match(/^```[\w-]*\r?\n([\s\S]*?)\r?\n?```$/)
+  return (fenced ? fenced[1] : trimmed).trim()
+}
+
+/**
+ * 项目知识块：每次请求实时从 DB 组装（无缓存）——项目/工作流一变，下一轮对话即生效。
+ * 让 AI 看到「用户有哪些项目、画布怎么编排、库里有哪些可复用工作流」，而不是只盯当前草稿。
+ */
+function projectKnowledgeBlock(): string | null {
+  const text = buildProjectKnowledgeText({
+    projects: projectDao.all(),
+    workflows: workflowDao.summaries(),
+    draftOf: (id) => workflowDao.get(id)?.draft ?? null
+  })
+  return text || null
+}
+
+/** 聊天输入框「增强提示词」：把简短想法扩写成完整工作流描述，返回纯文本 */
+export async function enhancePrompt(payload: AiEnhancePayload): Promise<string> {
+  if (!aiConfigured()) {
+    throw new Error('尚未配置 AI 服务：请到「设置 → AI 服务」填写 Base URL、模型与 API 密钥')
+  }
+  const { content } = await chatCompletion(
+    [
+      { role: 'system', content: ENHANCER_SYSTEM_PROMPT },
+      { role: 'user', content: `【用户的原始描述】\n${payload.text}` }
+    ],
+    {
+      temperature: 0.4,
+      timeoutMs: CHAT_TIMEOUT_MS,
+      ...(payload.model ? { model: payload.model } : {})
+    }
+  )
+  const text = stripCodeFence(content)
+  if (!text) throw new Error('AI 返回了空内容，请重试')
+  return text
+}
+
+/** 编辑器内问答：围绕当前画布与选中节点的自由提问，返回纯文本 */
+export async function answerContextQuestion(payload: AiAskContextPayload): Promise<string> {
+  if (!aiConfigured()) {
+    throw new Error('尚未配置 AI 服务：请到「设置 → AI 服务」填写 Base URL、模型与 API 密钥')
+  }
+  const lines: string[] = [`【当前画布】${payload.workflowName}`, renderGraphForAssistant(payload.graph, '画布节点')]
+  // 项目知识：问答也基于全项目结构（「这个工作流在我的项目里是干嘛的」这类问题由此可答）
+  const knowledge = projectKnowledgeBlock()
+  if (knowledge) lines.push(knowledge)
+  if (payload.selectedNode) {
+    lines.push(
+      `【用户当前选中的节点】id=${payload.selectedNode.id} type=${payload.selectedNode.type} name=${payload.selectedNode.name} config=${JSON.stringify(compactConfig(payload.selectedNode.config))}`
+    )
+  }
+  lines.push(`【用户问题】${payload.question}`)
+  const { content } = await chatCompletion(
+    [
+      { role: 'system', content: ASSISTANT_SYSTEM_PROMPT },
+      { role: 'user', content: lines.join('\n') }
+    ],
+    {
+      temperature: 0.3,
+      timeoutMs: CHAT_TIMEOUT_MS,
+      // 跟随调用方（聊天页）所选模型；缺省回落设置默认
+      ...(payload.model?.trim() ? { model: payload.model.trim() } : {})
+    }
+  )
+  return content.trim()
+}
+
+/** 失败诊断与自愈共用的上下文：最近一次失败运行 + 事件行 + 输出摘要行 */
+interface FailureContext {
+  workflow: { name: string; type: string }
+  draft: WorkflowGraph
+  recordId: string
+  startedAt: string
+  status: string
+  durationMs: number | null
+  errorText: string
+  eventLines: string[]
+  outputLines: string[]
+}
+
+/** 找到该工作流最近一次失败/停止的运行，收集「事件 + 输出摘要」给模型看 */
+function collectFailureContext(workflowId: string, workflow: { name: string; type: string }, draft: WorkflowGraph): FailureContext {
+  const { items } = runDao.query({
+    workflowId,
+    onlyFailures: true,
+    limit: 1,
+    offset: 0
+  })
+  const record = items[0]
+  if (!record) throw new Error('这条工作流还没有失败或被停止的运行记录 —— 先跑一次遇到问题再来诊断')
+  // 列表查询已瘦掉 context_json，需要 nodeOutputs 时按 id 反查全量记录
+  const fullRecord = runDao.get(record.id) ?? record
+
+  // 节点事件：出错的与带消息的优先，只看最近 40 条（再早的与本轮失败关系不大）
+  const eventLines = runDao
+    .events(record.id)
+    .filter((event) => event.status === 'failed' || event.message)
+    .slice(-40)
+    .map(
+      (event) =>
+        `- [${event.ts.slice(11, 19)}] ${event.nodeName || event.nodeKey}（${event.nodeKey}）${event.event} ${event.status ?? ''}: ${String(event.message ?? '').slice(0, 300)}`
+    )
+
+  // 输出摘要：每个节点的最后一跳输出截 400 字符，让模型看到「数据到哪一步长什么样」
+  const outputs = (fullRecord.context?.nodeOutputs ?? {}) as Record<string, unknown>
+  const outputLines = Object.entries(outputs)
+    .slice(0, 30)
+    .map(([key, value]) => {
+      let text: string
+      try {
+        text = JSON.stringify(value)
+      } catch {
+        text = String(value)
+      }
+      if (text.length > 400) text = `${text.slice(0, 400)}…（截断）`
+      return `- ${key}: ${text}`
+    })
+
+  return {
+    workflow,
+    draft,
+    recordId: record.id,
+    startedAt: record.startedAt,
+    status: record.status,
+    durationMs: record.durationMs ?? null,
+    errorText: record.error ? JSON.stringify(record.error).slice(0, 1_500) : '',
+    eventLines,
+    outputLines
+  }
+}
+
+/** 失败上下文 → 模型可读的统一段落（诊断与自愈共用） */
+function failureContextLines(ctx: FailureContext): string[] {
+  return [
+    `【失败运行】${ctx.recordId} 于 ${ctx.startedAt}（${ctx.status}${ctx.durationMs ? `，${Math.round(ctx.durationMs / 1000)}s` : ''}）`,
+    `【运行错误】${ctx.errorText || '（无顶层错误信息，看下方节点事件）'}`,
+    ...(ctx.eventLines.length ? ['【节点事件】', ...ctx.eventLines] : []),
+    ...(ctx.outputLines.length ? ['【节点输出摘要】', ...ctx.outputLines] : [])
+  ]
+}
+
+/** 校验工作流存在且有画布，返回 {workflow, draft}；否则抛出给用户的错误 */
+function requireWorkflowDraft(workflowId: string): { workflow: { id: string; name: string; type: WorkflowType }; draft: WorkflowGraph } {
+  const workflow = workflowDao.get(workflowId)
+  if (!workflow) throw new Error('工作流不存在')
+  const draft = workflow.draft
+  if (!draft?.nodes?.length) throw new Error('这条工作流的画布是空的 —— 先添加节点再操作')
+  return { workflow: { id: workflow.id, name: workflow.name, type: workflow.type }, draft }
+}
+
+/**
+ * 失败诊断：找到该工作流最近一次失败/停止的运行，
+ * 把「当前图 + 运行错误 + 节点事件 + 输出摘要」交给模型定位原因。
+ */
+export async function diagnoseRun(payload: AiDiagnosePayload): Promise<string> {
+  if (!aiConfigured()) {
+    throw new Error('尚未配置 AI 服务：请到「设置 → AI 服务」填写 Base URL、模型与 API 密钥')
+  }
+  const { workflow, draft } = requireWorkflowDraft(payload.workflowId)
+  const ctx = collectFailureContext(payload.workflowId, workflow, draft)
+
+  const lines = [
+    `【工作流】${workflow.name}（${workflow.type} 型）`,
+    renderGraphForAssistant(draft, '当前画布'),
+    ...failureContextLines(ctx)
+  ]
+  // 项目知识：诊断时知道该工作流在项目里的位置与上下游，建议才不会脱离实际编排
+  const knowledge = projectKnowledgeBlock()
+  if (knowledge) lines.push(knowledge)
+  lines.push('请诊断这次失败。输出两部分：',
+    '1. 根因分析 —— 哪一步、什么条件下出错（引用节点名与字段值）',
+    '2. 修复建议 —— 逐条可操作的改法（节点、字段、应填的值）；如果信息不足以确定原因，列出最可能的假设与验证方法。'
+  )
+
+  const { content } = await chatCompletion(
+    [
+      { role: 'system', content: ASSISTANT_SYSTEM_PROMPT },
+      { role: 'user', content: lines.join('\n') }
+    ],
+    {
+      temperature: 0.2,
+      timeoutMs: CHAT_TIMEOUT_MS,
+      // 跟随聊天页所选模型；缺省回落设置默认
+      ...(payload.model?.trim() ? { model: payload.model.trim() } : {})
+    }
+  )
+  return content.trim()
+}
+
+/**
+ * 失败自愈：读最近一次失败运行 + 当前草稿，让模型按「工作流生成」同一份输出契约
+ * 产出修复后的完整 JSON 图；normalizeWorkflow 校验不过把问题清单喂回去重试
+ * （与 generateWorkflowFromChat 同款反馈循环）。渲染层负责 diff 预览与一键应用。
+ */
+export async function repairWorkflow(payload: AiRepairPayload): Promise<AiWorkflowResult> {
+  if (!aiConfigured()) {
+    throw new Error('尚未配置 AI 服务：请到「设置 → AI 服务」填写 Base URL、模型与 API 密钥')
+  }
+  const { workflow, draft } = requireWorkflowDraft(payload.workflowId)
+  const failure = collectFailureContext(payload.workflowId, workflow, draft)
+
+  const taskLines = [
+    `【任务】工作流「${workflow.name}」最近一次运行失败了。请修复它：输出修正后的完整工作流 JSON（不是分析文字）。`,
+    `【当前画布】${workflow.name}（${workflow.type} 型）`,
+    renderGraphForAssistant(draft, '当前画布'),
+    ...failureContextLines(failure)
+  ]
+  // 项目知识：自愈要「把上游输出结构变化映射正确」，得先看到上游是谁、输出什么
+  const knowledge = projectKnowledgeBlock()
+  if (knowledge) taskLines.push(knowledge)
+  taskLines.push('修复要求：',
+    '1. 只修与这次失败直接相关的节点/连线/配置；未受影响的节点（id、name、config、连线）原样保留。',
+    '2. 常见方向：修正选择器/URL/脚本里的错误引用、给缺少的字段补默认值、调整超时与等待、把上游输出结构变化映射正确。',
+    '3. 如果失败原因是外部数据/页面变化，优先把节点改得更宽容（如放宽等待条件），而不是删掉业务步骤。',
+    '4. name/type/summary 保持不变。输出格式与工作流生成完全一致（含 nodes/edges 全部字段）。'
+  )
+
+  let assistantSeed = ''
+  let issues: string[] = []
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const messages: ChatMessage[] = [
+      { role: 'system', content: SYSTEM_PROMPT },
+      ...(assistantSeed
+        ? [
+            { role: 'assistant' as const, content: assistantSeed.slice(0, 4000) },
+            {
+              role: 'user' as const,
+              content: `你上一轮的输出有以下问题，请修正后重新输出完整 JSON（保持原有正确部分）：\n- ${issues.join('\n- ')}`
+            }
+          ]
+        : []),
+      { role: 'user', content: taskLines.join('\n') }
+    ]
+    const { content } = await chatCompletion(messages, {
+      temperature: 0.2,
+      timeoutMs: CHAT_TIMEOUT_MS,
+      // 跟随聊天页所选模型；缺省回落设置默认
+      ...(payload.model?.trim() ? { model: payload.model.trim() } : {})
+    })
+    const parsed = extractJson(content)
+    if (!parsed) {
+      assistantSeed = content
+      issues = ['输出不是合法 JSON（应是一个工作流对象，可被 ```json 包裹）']
+      continue
+    }
+    const normalized = normalizeWorkflow(parsed)
+    if (!normalized.ok) {
+      assistantSeed = content
+      issues = normalized.errors
+      continue
+    }
+    return normalized.value
+  }
+  throw new Error(`AI 修复输出未能通过校验（${MAX_ATTEMPTS} 轮）：\n- ${issues.join('\n- ')}`)
+}
+
+// ============ AI 编排项目画布（关联项目模式） ============
+
+/**
+ * 关联项目模式下，AI 以「修改后的完整画布」应答用户指令。
+ * 与工作流生成同一信任模型：模型输出一律先 normalize + 校验（引用存在性 / 端口匹配 / 无环），
+ * 失败把问题清单喂回重试；渲染层拿到的画布可直接 project.saveCanvas。
+ * 子项目引用节点（kind=project）AI 不可见也不可改——normalize 时按 base 自动保留。
+ */
+
+/** 库内「可引入画布」的工作流清单上限（画布内已引用的不受此限，防 prompt 超长） */
+const MAX_CANVAS_CATALOGUE = 60
+/** 画布节点/边数量上限（防失控输出） */
+const MAX_CANVAS_NODES = 80
+const MAX_CANVAS_EDGES = 200
+/** 表达式/名称字段的长度上限 */
+const MAX_CANVAS_EXPR_LENGTH = 500
+
+/** AI 视角的画布节点（position 可缺省由系统补，control.body 与顶层同构） */
+interface AiCanvasNodeRaw {
+  nodeKey: unknown
+  kind: unknown
+  workflowId?: unknown
+  control?: {
+    type?: unknown
+    name?: unknown
+    items?: unknown
+    expression?: unknown
+    maxIterations?: unknown
+    continueOnError?: unknown
+    body?: { nodes?: unknown; edges?: unknown } | null
+  } | null
+  position?: { x?: unknown; y?: unknown } | null
+}
+
+function cloneCanvas(canvas: ProjectCanvas | null | undefined): ProjectCanvas {
+  return JSON.parse(JSON.stringify(canvas ?? { nodes: [], edges: [] })) as ProjectCanvas
+}
+
+/** 画布内引用的全部工作流 id（顶层 + 各循环体递归） */
+function collectCanvasWorkflowIds(canvas: ProjectCanvas, into = new Set<string>()): Set<string> {
+  for (const node of canvas.nodes ?? []) {
+    if (node.kind === 'workflow' && node.workflowId) into.add(node.workflowId)
+    if (node.kind === 'control' && node.control?.body) collectCanvasWorkflowIds(node.control.body, into)
+  }
+  return into
+}
+
+/** 工作流级输出端口 key 清单（deriveWorkflowPorts 兜底恒非空） */
+function workflowOutputKeys(workflowId: string): string[] | null {
+  const wf = workflowDao.get(workflowId)
+  if (!wf) return null
+  return deriveWorkflowPorts(wf).outputs.map((port) => port.key)
+}
+
+/** 控制节点输入/输出端口 key */
+function controlPortKeys(type: 'for' | 'if'): { inputs: string[]; outputs: string[] } {
+  const ports = controlPorts(type)
+  return {
+    inputs: ports.inputs.map((port) => port.key),
+    outputs: ports.outputs.map((port) => port.key)
+  }
+}
+
+/** normalize 一层画布（顶层或循环体）；baseLayer 用于回填与自动保留 project 节点 */
+function normalizeCanvasLayer(
+  rawNodes: unknown,
+  rawEdges: unknown,
+  baseLayer: ProjectCanvas | null,
+  depth: number,
+  pathLabel: string,
+  workflowCache: Map<string, string[]>
+):
+  | { ok: true; nodes: ProjectCanvasNode[]; edges: WorkflowEdge[] }
+  | { ok: false; errors: string[] } {
+  const errors: string[] = []
+  if (!Array.isArray(rawNodes)) {
+    return { ok: false, errors: [`${pathLabel}nodes 必须是数组`] }
+  }
+  if (!Array.isArray(rawEdges)) {
+    return { ok: false, errors: [`${pathLabel}edges 必须是数组`] }
+  }
+  if (rawNodes.length > MAX_CANVAS_NODES) {
+    return { ok: false, errors: [`${pathLabel}节点数超过上限（${MAX_CANVAS_NODES}）`] }
+  }
+  if (rawEdges.length > MAX_CANVAS_EDGES) {
+    return { ok: false, errors: [`${pathLabel}连线数超过上限（${MAX_CANVAS_EDGES}）`] }
+  }
+
+  const baseByKey = new Map<string, ProjectCanvasNode>()
+  for (const node of baseLayer?.nodes ?? []) baseByKey.set(node.nodeKey, node)
+
+  const nodes: ProjectCanvasNode[] = []
+  const seenKeys = new Set<string>()
+  const outputKeysByNode = new Map<string, string[]>()
+
+  rawNodes.forEach((raw, index) => {
+    const item = (raw ?? {}) as AiCanvasNodeRaw
+    const label = `${pathLabel}nodes[${index}]`
+    const nodeKey = typeof item.nodeKey === 'string' ? item.nodeKey.trim() : ''
+    if (!nodeKey || nodeKey.length > 64) {
+      errors.push(`${label} 的 nodeKey 缺失或过长`)
+      return
+    }
+    if (seenKeys.has(nodeKey)) {
+      errors.push(`${label} 的 nodeKey「${nodeKey}」重复`)
+      return
+    }
+
+    // 子项目引用节点：AI 不处理，原样用 base（缺失时后面统一补回）
+    if (item.kind === 'project') {
+      const preserved = baseByKey.get(nodeKey)
+      if (preserved) {
+        seenKeys.add(nodeKey)
+        nodes.push(preserved)
+        outputKeysByNode.set(nodeKey, [])
+      }
+      return
+    }
+
+    const baseNode = baseByKey.get(nodeKey)
+    const position = {
+      x: typeof item.position?.x === 'number' && Number.isFinite(item.position.x) ? item.position.x : 80 + index * 300,
+      y: typeof item.position?.y === 'number' && Number.isFinite(item.position.y) ? item.position.y : 60
+    }
+
+    if (item.kind === 'workflow') {
+      const workflowId = typeof item.workflowId === 'string' ? item.workflowId.trim() : ''
+      if (!workflowId) {
+        errors.push(`${label}（${nodeKey}）是工作流引用节点，必须给 workflowId`)
+        return
+      }
+      let outputs = workflowCache.get(workflowId)
+      if (outputs === undefined) {
+        outputs = workflowOutputKeys(workflowId) ?? []
+        workflowCache.set(workflowId, outputs)
+      }
+      if (!outputs.length) {
+        errors.push(`${label} 的 workflowId「${workflowId}」不存在（必须从可用工作流清单原样复制）`)
+        return
+      }
+      seenKeys.add(nodeKey)
+      outputKeysByNode.set(nodeKey, outputs)
+      nodes.push({
+        nodeKey,
+        kind: 'workflow',
+        workflowId,
+        projectId: null,
+        // 版本引用是 AI 不可见字段：统一从 base 回填，防止模型编造/丢失
+        versionId: baseNode?.versionId ?? null,
+        control: null,
+        position
+      })
+      return
+    }
+
+    if (item.kind === 'control') {
+      const control = item.control ?? {}
+      const type = control.type
+      if (type !== 'for' && type !== 'if') {
+        errors.push(`${label}（${nodeKey}）控制节点 type 必须是 "for" 或 "if"`)
+        return
+      }
+      const name = typeof control.name === 'string' && control.name.trim() ? control.name.trim().slice(0, 60) : undefined
+      let config: NonNullable<ProjectCanvasNode['control']> = { type, ...(name ? { name } : {}) }
+
+      if (type === 'for') {
+        const items = typeof control.items === 'string' ? control.items.trim() : ''
+        if (!items || items.length > MAX_CANVAS_EXPR_LENGTH) {
+          errors.push(`${label}（${nodeKey}）循环节点必须给 items（引用表达式，如 input.result.order_list）`)
+          return
+        }
+        config.items = items
+        if (typeof control.maxIterations === 'number' && Number.isFinite(control.maxIterations) && control.maxIterations > 0) {
+          config.maxIterations = Math.min(Math.round(control.maxIterations), 100_000)
+        }
+        if (typeof control.continueOnError === 'boolean') config.continueOnError = control.continueOnError
+      } else {
+        const expression = typeof control.expression === 'string' ? control.expression.trim() : ''
+        if (!expression || expression.length > MAX_CANVAS_EXPR_LENGTH) {
+          errors.push(`${label}（${nodeKey}）条件节点必须给 expression（JS 表达式，如 input.status === 200）`)
+          return
+        }
+        config.expression = expression
+      }
+
+      if (control.body && typeof control.body === 'object') {
+        const bodyBase = baseNode?.control?.body ?? null
+        const body = normalizeCanvasLayer(
+          control.body.nodes,
+          control.body.edges,
+          bodyBase,
+          depth + 1,
+          `${pathLabel}${nodeKey}.body.`,
+          workflowCache
+        )
+        if (!body.ok) {
+          errors.push(...body.errors)
+          return
+        }
+        config.body = { nodes: body.nodes, edges: body.edges }
+      }
+
+      seenKeys.add(nodeKey)
+      outputKeysByNode.set(nodeKey, controlPortKeys(type).outputs)
+      nodes.push({
+        nodeKey,
+        kind: 'control',
+        workflowId: null,
+        projectId: null,
+        versionId: null,
+        control: config,
+        position
+      })
+      return
+    }
+
+    errors.push(`${label}（${nodeKey}）的 kind 必须是 "workflow" 或 "control"`)
+  })
+
+  // base 里的子项目引用节点 AI 不输出——原样补回（含相关连线）
+  const aiNodeKeys = new Set(nodes.map((node) => node.nodeKey))
+  for (const node of baseLayer?.nodes ?? []) {
+    if (node.kind !== 'project') continue
+    if (!aiNodeKeys.has(node.nodeKey)) {
+      nodes.push(node)
+      aiNodeKeys.add(node.nodeKey)
+      outputKeysByNode.set(node.nodeKey, [])
+    }
+  }
+  const baseProjectEdges = (baseLayer?.edges ?? []).filter(
+    (edge) =>
+      baseLayer?.nodes.some((node) => node.nodeKey === edge.source && node.kind === 'project') ||
+      baseLayer?.nodes.some((node) => node.nodeKey === edge.target && node.kind === 'project')
+  )
+
+  // ---- 连线 ----
+  const nodeByKey = new Map(nodes.map((node) => [node.nodeKey, node]))
+  const inputKeysOf = (node: ProjectCanvasNode): string[] => ['input']
+  const edgeIds = new Set<string>()
+  const edges: WorkflowEdge[] = []
+  rawEdges.forEach((raw, index) => {
+    const item = (raw ?? {}) as { source?: unknown; sourceHandle?: unknown; target?: unknown; targetHandle?: unknown; id?: unknown }
+    const label = `${pathLabel}edges[${index}]`
+    const source = typeof item.source === 'string' ? item.source.trim() : ''
+    const target = typeof item.target === 'string' ? item.target.trim() : ''
+    const sourceNode = nodeByKey.get(source)
+    const targetNode = nodeByKey.get(target)
+    if (!sourceNode || !targetNode) {
+      errors.push(`${label} 的 source/target「${source} → ${target}」不存在于本层节点`)
+      return
+    }
+    const sourceOutputs = outputKeysByNode.get(source) ?? []
+    const sourceHandle =
+      typeof item.sourceHandle === 'string' && item.sourceHandle.trim() ? item.sourceHandle.trim() : sourceOutputs[0] ?? 'result'
+    if (!sourceOutputs.includes(sourceHandle)) {
+      errors.push(
+        `${label}：节点「${source}」没有输出端口「${sourceHandle}」（可用：${sourceOutputs.join(' / ') || '无'}；循环节点用 done，条件节点用 true / false）`
+      )
+      return
+    }
+    const targetHandle = typeof item.targetHandle === 'string' && item.targetHandle.trim() ? item.targetHandle.trim() : 'input'
+    if (!inputKeysOf(targetNode).includes(targetHandle)) {
+      errors.push(`${label}：节点「${target}」没有输入端口「${targetHandle}」（画布节点的入边一律用 input）`)
+      return
+    }
+    let id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `edge-${source}-${target}`
+    let bump = 2
+    while (edgeIds.has(id)) id = `${id}-${bump++}`
+    edgeIds.add(id)
+    edges.push({ id, source, sourceHandle, target, targetHandle })
+  })
+  for (const edge of baseProjectEdges) {
+    if (!edgeIds.has(edge.id)) {
+      edges.push(edge)
+      edgeIds.add(edge.id)
+    }
+  }
+
+  const cyclic = findCyclicNodes(edges, nodes.map((node) => node.nodeKey))
+  if (cyclic.length) {
+    errors.push(`${pathLabel}存在环形连线，涉及节点：${cyclic.join('、')}（画布必须是单向流程）`)
+  }
+
+  if (errors.length) return { ok: false, errors }
+  return { ok: true, nodes, edges }
+}
+
+/** 画布清单条目（prompt 可读名反查用） */
+interface WorkflowSummaryLite {
+  id: string
+  name: string
+  type: string
+  goal: string | null
+}
+/** 工作流在画布 prompt 里的可读名（名称+类型+卡片目标） */
+function canvasWorkflowLabel(item: { name: string; type: string; goal: string | null }): string {
+  const goal = item.goal?.trim()
+  return goal ? `${item.name}（${item.type} 型 · 目标：${goal}）` : `${item.name}（${item.type} 型）`
+}
+
+/** 当前画布渲染成模型可读文本（含循环体递归） */
+function renderCanvasForPrompt(canvas: ProjectCanvas, labelOf: (workflowId: string) => string, indent = ''): string {
+  const lines: string[] = []
+  for (const node of canvas.nodes ?? []) {
+    if (node.kind === 'workflow' && node.workflowId) {
+      lines.push(`${indent}- ${node.nodeKey}：工作流「${labelOf(node.workflowId)}」`)
+    } else if (node.kind === 'project') {
+      lines.push(`${indent}- ${node.nodeKey}：子项目引用（系统自动保留，你不要输出它）`)
+    } else if (node.kind === 'control' && node.control) {
+      const head =
+        node.control.type === 'for'
+          ? `循环 for，items="${node.control.items ?? ''}"`
+          : `条件 if，expression="${node.control.expression ?? ''}"`
+      lines.push(`${indent}- ${node.nodeKey}：控制节点（${head}）`)
+      if (node.control.body) {
+        const body = renderCanvasForPrompt(node.control.body, labelOf, `${indent}    `)
+        if (body) lines.push(`${indent}  循环体：`)
+        if (body) lines.push(body)
+      }
+    }
+  }
+  for (const edge of canvas.edges ?? []) {
+    lines.push(`${indent}- 连线：${edge.source}.${edge.sourceHandle} → ${edge.target}.${edge.targetHandle}`)
+  }
+  return lines.join('\n')
+}
+
+/** 画布编排输出契约（与工作流生成 SYSTEM_PROMPT 平行的独立契约） */
+function canvasTaskPrompt(
+  project: { name: string },
+  canvas: ProjectCanvas,
+  catalogue: string,
+  labelOf: (workflowId: string) => string
+): string[] {
+  return [
+    '【任务】你是项目画布编排助手。用户会用自然语言描述编排意图，你输出「修改后的完整画布」JSON。画布上放着工作流引用节点、循环节点（for）、条件节点（if）和它们之间的连线。',
+    `【项目】${project.name}`,
+    '【当前画布】',
+    renderCanvasForPrompt(canvas, labelOf) || '（空画布，还没有任何节点）',
+    '【可用工作流清单】（workflowId 必须从这里原样复制）',
+    catalogue || '（空）',
+    '输出 JSON（可被 ```json 包裹），格式：',
+    '{',
+    '  "summary": "一句话向用户说明这次编排改了什么",',
+    '  "nodes": [',
+    '    { "nodeKey": "n1", "kind": "workflow", "workflowId": "<清单里的 id>", "position": { "x": 80, "y": 60 } },',
+    '    { "nodeKey": "n3", "kind": "control", "control": { "type": "for", "items": "input.result.order_list", "body": { "nodes": [], "edges": [] } }, "position": { "x": 380, "y": 60 } },',
+    '    { "nodeKey": "n4", "kind": "control", "control": { "type": "if", "expression": "input.status === 200" }, "position": { "x": 380, "y": 220 } }',
+    '  ],',
+    '  "edges": [',
+    '    { "source": "n1", "sourceHandle": "result", "target": "n2", "targetHandle": "input" },',
+    '    { "source": "n4", "sourceHandle": "true", "target": "n5", "targetHandle": "input" }',
+    '  ]',
+    '}',
+    '硬性规则：',
+    '1. 输出修改后的完整画布：未被指令影响的节点必须原样保留（nodeKey、workflowId、连线都不变），禁止漏掉。',
+    '2. workflowId 必须从清单原样复制，禁止编造、禁止用名称代替 id。',
+    '3. 子项目引用节点不要输出，系统自动保留。',
+    '4. nodeKey 全层唯一；新增节点用未占用的 n1/n2… 编号；循环体 body 内的 nodeKey 独立命名（b1/b2…）。',
+    '5. 连线：targetHandle 一律 "input"；sourceHandle = 上游输出端口 key——工作流的端口见清单，循环节点出边用 "done"，条件节点出边用 "true" 或 "false"（两个分支想走哪个就连哪个）。',
+    '6. 循环节点 control.type="for"：items 是数组引用表达式；画布顶层引用上游数据用 input.xxx（input=上游节点完整输出），循环体 body 内引用迭代项/循环内上游输出用 run.xxx。body 结构与顶层相同（nodes/edges），可以为空。',
+    '7. 条件节点 control.type="if"：expression 是 JS 表达式（如 input.status === 200、run.count > 0）。',
+    '8. 禁止成环；节点 position 按 x 递增 300 排一行，分支另起一行（y+160）。',
+    '9. summary 用中文一句话说明改动（这是给用户看的说明）。'
+  ]
+}
+
+/**
+ * AI 编排项目画布：读项目画布 + 组清单与契约 → 模型输出完整画布 JSON →
+ * normalize/校验（引用存在性、端口匹配、无环）→ 失败喂回重试（MAX_ATTEMPTS）。
+ * 返回的 canvas 已可直接 project.saveCanvas；summary 是给用户看的人话说明。
+ */
+export async function modifyProjectCanvas(payload: AiModifyCanvasPayload): Promise<AiCanvasModifyResult> {
+  if (!aiConfigured()) {
+    throw new Error('尚未配置 AI 服务：请到「设置 → AI 服务」填写 Base URL、模型与 API 密钥')
+  }
+  const project = projectDao.get(payload.projectId)
+  if (!project) throw new Error('项目不存在或已被删除')
+  const base = cloneCanvas(project.canvas)
+
+  // 清单：画布内已引用工作流（必须可连）+ 库内其他（截断）
+  const canvasRefs = [...collectCanvasWorkflowIds(base)]
+  const catalogue: WorkflowSummaryLite[] = []
+  for (const id of canvasRefs) {
+    const summary = workflowDao.summaries().find((item) => item.id === id)
+    if (summary) catalogue.push({ id, name: summary.name, type: summary.type, goal: summary.card?.goal ?? null })
+  }
+  const others = workflowDao
+    .summaries()
+    .filter((item) => !item.archived && !canvasRefs.includes(item.id))
+    .slice(0, Math.max(0, MAX_CANVAS_CATALOGUE - catalogue.length))
+  for (const item of others) {
+    catalogue.push({ id: item.id, name: item.name, type: item.type, goal: item.card?.goal ?? null })
+  }
+  const catalogueText = catalogue
+    .map((item) => `- ${item.id}｜${canvasWorkflowLabel(item)}`)
+    .join('\n')
+  const labelOf = (workflowId: string): string => {
+    const item = catalogue.find((entry) => entry.id === workflowId)
+    return item ? canvasWorkflowLabel(item) : workflowId
+  }
+
+  const workflowCache = new Map<string, string[]>()
+  const taskLines = canvasTaskPrompt(project, base, catalogueText, labelOf)
+  let assistantSeed = ''
+  let issues: string[] = []
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const messages: ChatMessage[] = [
+      ...(assistantSeed
+        ? [
+            { role: 'assistant' as const, content: assistantSeed.slice(0, 4000) },
+            {
+              role: 'user' as const,
+              content: `你上一轮的输出有以下问题，请修正后重新输出完整 JSON（保持原有正确部分）：\n- ${issues.join('\n- ')}`
+            }
+          ]
+        : []),
+      { role: 'user', content: taskLines.join('\n') },
+      { role: 'user', content: `【用户指令】${payload.instruction.trim()}` }
+    ]
+    const { content } = await chatCompletion(messages, {
+      temperature: 0.2,
+      timeoutMs: CHAT_TIMEOUT_MS,
+      // 跟随聊天页所选模型；缺省回落设置默认
+      ...(payload.model?.trim() ? { model: payload.model.trim() } : {})
+    })
+    const parsed = extractJson(content) as { summary?: unknown; nodes?: unknown; edges?: unknown } | null
+    if (!parsed) {
+      assistantSeed = content
+      issues = ['输出不是合法 JSON（应包含 summary/nodes/edges，可被 ```json 包裹）']
+      continue
+    }
+    const summary = typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim().slice(0, 2000) : ''
+    if (!summary) {
+      assistantSeed = content
+      issues = ['缺少 summary（用中文一句话向用户说明这次编排改了什么）']
+      continue
+    }
+    const layer = normalizeCanvasLayer(parsed.nodes, parsed.edges, base, 0, '', workflowCache)
+    if (!layer.ok) {
+      assistantSeed = content
+      issues = layer.errors
+      continue
+    }
+    return { summary, canvas: { nodes: layer.nodes, edges: layer.edges } }
+  }
+  throw new Error(`AI 编排输出未能通过校验（${MAX_ATTEMPTS} 轮）：\n- ${issues.join('\n- ')}`)
+}

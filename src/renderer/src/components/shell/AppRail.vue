@@ -26,6 +26,19 @@
       >
         <UiIcon :name="item.icon" size="14" />
       </button>
+
+      <!-- AI 聊天：独立页面入口（聊天独立到窗口后隐藏，独立窗口关闭时广播恢复） -->
+      <button
+        v-if="!ui.chatDetached"
+        class="flex h-[35px] w-[35px] cursor-pointer items-center justify-center border-0 rounded-[10px] bg-transparent text-[16px] text-body transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1 focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
+        :class="route.path.startsWith('/chat') && '!bg-[var(--surface-selected)] !text-[var(--text-primary)] hover:!bg-[var(--surface-selected)] hover:!text-[var(--text-primary)]'"
+        title="AI 聊天"
+        aria-label="AI 聊天"
+        type="button"
+        @click="goChat"
+      >
+        <UiIcon name="comment" size="14" />
+      </button>
     </div>
 
     <div class="mt-auto flex flex-col items-center gap-[8px]">
@@ -60,12 +73,14 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { cycleTheme, nextTheme } from '@/design/theme'
 import { useSettingsStore } from '@/stores/settings'
+import { useUiStore } from '@/stores/ui'
 import UiIcon from '@/ui/UiIcon.vue'
 import type { IconName } from '@/ui/icons'
 
 const route = useRoute()
 const router = useRouter()
 const settings = useSettingsStore()
+const ui = useUiStore()
 
 interface RailItem {
   key: string
@@ -105,5 +120,10 @@ function go(item: RailItem): void {
 /** 品牌方块 = 测试页（Lab）入口 */
 function openLab(): void {
   void router.push('/lab')
+}
+
+/** AI 聊天独立页 */
+function goChat(): void {
+  void router.push('/chat')
 }
 </script>

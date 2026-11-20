@@ -220,6 +220,10 @@ onMounted(async () => {
     language: props.language,
     theme: themeName(),
     readOnly: props.readonly,
+    // 0.52+ 默认用 EditContext API（native-edit-context div）替代隐藏 textarea 驱动输入，
+    // 实测有丢字符竞态：space 的 keydown 偶发被内部 preventDefault（无 keypress/beforeinput），
+    // 快速键入/连续编辑时真实键盘同样会中招。关掉回退经典 textarea 输入管线（行为同旧版）。
+    editContext: false,
     automaticLayout: true,
     minimap: { enabled: props.minimap },
     wordWrap: props.wordWrap ? 'on' : 'off',

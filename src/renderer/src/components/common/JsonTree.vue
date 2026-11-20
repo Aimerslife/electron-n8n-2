@@ -12,6 +12,7 @@ import UiIcon from '@/ui/UiIcon.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@/lib/api'
+import { unwrapJsonForDisplay } from '@/lib/preview'
 import {
   JSON_PATH_MIME,
   childJsonPath,
@@ -49,8 +50,22 @@ const props = withDefaults(
 
 const open = ref(props.depth < props.expandDepth)
 
-const type = computed<'object' | 'array' | 'string' | 'number' | 'boolean' | 'null'>(() => {
+/**
+ * 展示用数据：内容本身是 JSON 文本的字符串（脚本 stringify 结果、接口 body、
+ * 日志治理的深层截断预览串）解析成对象按分支渲染，转义（\"、\/）消失。
+ * 只影响显示；复制按钮拿的仍是完整原始值（primitive 不走这里）。
+ */
+const displayData = computed<unknown>(() => {
   const value = props.data
+  if (typeof value === 'string') {
+    const parsed = unwrapJsonForDisplay(value)
+    if (typeof parsed === 'object' && parsed !== null) return parsed
+  }
+  return value
+})
+
+const type = computed<'object' | 'array' | 'string' | 'number' | 'boolean' | 'null'>(() => {
+  const value = displayData.value
   if (value === null || value === undefined) return 'null'
   if (Array.isArray(value)) return 'array'
   if (typeof value === 'object') return 'object'
@@ -68,8 +83,9 @@ const TYPE_CLASS: Record<string, string> = {
 }
 
 const entries = computed<Array<[string, unknown]>>(() => {
-  if (type.value === 'array') return (props.data as unknown[]).map((item, index) => [String(index), item])
-  if (type.value === 'object') return Object.entries(props.data as Record<string, unknown>)
+  const value = displayData.value
+  if (type.value === 'array') return (value as unknown[]).map((item, index) => [String(index), item])
+  if (type.value === 'object') return Object.entries(value as Record<string, unknown>)
   return []
 })
 
@@ -113,8 +129,8 @@ const primitive = computed(() => {
 })
 
 /**
- * 长文本值（token / 长文案 / 内嵌 JSON 串）单行放不下，默认只能悬停看截断。
- * 让它可以点开成多行完整阅读，并提供一键复制 —— 这是排障时最常见的动作。
+ * 长文本值（token / 长文案 / 内嵌 JSON 串）放不下：默认最多显示三行，超出省略号；
+ * 点开成多行完整阅读，复制按钮拿的始终是完整原始值 —— 显示截断不影响复制内容。
  */
 const LONG_TEXT = 100
 
@@ -171,10 +187,14 @@ async function copyPrimitive(): Promise<void> {
       </template>
       <template v-else>
         <span
-          class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap select-text"
+          class="min-w-0 overflow-hidden select-text"
           :class="[
             TYPE_CLASS[type],
-            textOpen && 'flex-[1_1_auto] overflow-visible text-clip whitespace-pre-wrap break-all'
+            textOpen
+              ? 'flex-[1_1_auto] overflow-visible text-clip whitespace-pre-wrap break-all'
+              : isLongText
+                ? 'line-clamp-3 break-all'
+                : 'text-ellipsis whitespace-nowrap'
           ]"
           :title="isLongText ? (textOpen ? t('jsonTree.collapse') : t('jsonTree.expand')) : primitive"
         >{{ primitive }}</span>

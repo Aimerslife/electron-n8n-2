@@ -26,7 +26,7 @@ import type {
 } from '@shared/browser'
 import { PICKER_INIT_SCRIPT } from './picker-script'
 import { POPUP_GUARD_SCRIPT, drainPopupLog } from './popup-guard'
-import { frameChainOf } from './frame-chain'
+import { frameAtPath, frameChainOf, frameSelectorOf } from './frame-chain'
 import { resolveBrowserExecutable } from './resolve'
 import { listDescendants } from '../utils/proc'
 import { generateSelectors, selectorVariants, type PickedElementInfo } from './selector-gen'
@@ -814,10 +814,12 @@ export class BrowserSession {
        */
       if (this.picking) void this.applyPickingToFrame(frame, true)
       /**
-       * 新文档的守护脚本按「注入时注册的初值」启动：运行中被改过的开关/选择器
-       * 不会自己跟过去，导航后补一次同步（等文档可执行再推，否则 evaluate 会撞上空白页）。
+       * 新文档要确认守护脚本「真的在跑」：
+       *  - addInitScript 在个别 iframe（about:blank + document.write、动态插入的 srcdoc）
+       *    可能没有机会执行 —— 缺失时按 frame 补注入一次（脚本自身幂等，不会重复挂载）；
+       *  - 装好后把当前的开关/选择器推过去（改过的值不会自己跟到新文档）。
        */
-      setTimeout(() => void this.syncPopupGuard(), 120)
+      setTimeout(() => void this.ensurePopupGuard(frame).then(() => this.syncPopupGuard()), 120)
       if (frame !== this.page?.mainFrame()) return
       // 页面动了就排一次登录态快照：登录成功后无需再点「保存登录态」
       this.scheduleAutoSave()
@@ -975,8 +977,12 @@ export class BrowserSession {
             height: info.boundingBox.height
           },
           domPath: info.segments.map((s) => s.tag).join(' > '),
-          // 结构快照只抓主文档：iframe 内的 treePath 与它对不上，留着会把结构图定位到错节点
-          treePath: framePath.length ? '' : (info.treePath ?? ''),
+          /**
+           * treePath 是「元素所在文档内」的局部路径，iframe 内也照常回传：
+           * 渲染层会按 framePath 先把结构快照切到同一个 frame 再定位，
+           * 置空只会让「拾取 → 结构树联动」在 iframe 场景彻底失联。
+           */
+          treePath: info.treePath ?? '',
           candidates: generated.candidates,
           recommended: generated.recommended,
           confidence: generated.confidence,
@@ -1062,6 +1068,32 @@ export class BrowserSession {
     await this.syncPopupGuard()
   }
 
+  /**
+   * 确保某个 frame 里装了浮层守护。
+   *
+   * 为什么需要补注入：`context.addInitScript` 对新文档通常够用，但业务系统的 iframe
+   * 常是 `about:blank` + `document.write` 或动态插入的 srcdoc —— 这两种情况下脚本
+   * 可能在「空白文档」阶段执行过一次（flag 已置位），内容写入后 MutationObserver
+   * 挂在已被替换的 document 上，守卫形同虚设。补注入按「flag 不存在」判定，脚本幂等。
+   */
+  private async ensurePopupGuard(frame: Frame): Promise<void> {
+    if (this.closed) return
+    try {
+      const installed = await frame.evaluate(() =>
+        Boolean((globalThis as unknown as { __flowpilotPopupGuard?: boolean }).__flowpilotPopupGuard)
+      )
+      if (installed) return
+      const paused = !this.popupAutoDismiss || this.picking
+      await frame.evaluate(
+        `globalThis.__flowpilotPopupSelectors = ${JSON.stringify([...this.popupCloseSelectors])};\n` +
+          `globalThis.__flowpilotPopupPause = ${paused ? 'true' : 'false'};\n` +
+          POPUP_GUARD_SCRIPT
+      )
+    } catch {
+      // frame 已 detach / 跨域访问被拒：忽略，不影响运行
+    }
+  }
+
   /** 把「是否清扫 + 自定义选择器」推给每个 frame；detach 中的 frame 静默跳过 */
   private async syncPopupGuard(): Promise<void> {
     if (!this.page || this.closed) return
@@ -1110,10 +1142,18 @@ export class BrowserSession {
     this.emit({ sessionId: this.sessionId, type: 'popup', items })
   }
 
+  /**
+   * 结构图 → 页面：把某个节点对应的元素框出来（scroll=true 时顺带滚进视口）。
+   *
+   * treePath 是「该元素所在文档内」的局部路径，跨 iframe 时必须配合 framePath 还原出
+   * 目标 frame 再执行，否则同一个 `div[1]` 会打到主文档里完全不相干的节点。
+   */
   async highlight(
     selector: string | null,
     mode: 'hover' | 'pick' = 'hover',
-    scroll = false
+    scroll = false,
+    treePath: string | null = null,
+    framePath: string[] = []
   ): Promise<void> {
     if (!this.page) return
     if (mode === 'pick' && selector) {
@@ -1121,40 +1161,116 @@ export class BrowserSession {
       await this.setPicking(true)
       return
     }
-    await this.page
-      .evaluate((value) => {
-        const api = globalThis as unknown as {
-          __flowpilotSetHighlight?: (v: string | null, scroll?: boolean) => void
-        }
-        api.__flowpilotSetHighlight?.(value.selector, value.scroll)
-      }, { selector, scroll })
-      .catch(() => undefined)
+    const clear = (target: Page | Frame): Promise<unknown> =>
+      target
+        .evaluate((value) => {
+          const api = globalThis as unknown as {
+            __flowpilotSetHighlight?: (
+              v: string | null,
+              scroll?: boolean,
+              treePath?: string | null
+            ) => void
+          }
+          api.__flowpilotSetHighlight?.(value.selector, value.scroll, value.treePath)
+        }, { selector, scroll, treePath })
+        .catch(() => undefined)
+
+    // 清除高亮要清所有文档：框画在各 frame 自己的 document 里，
+    // 只清当前 frame 会让「切到 iframe 结构后再移开」在主文档留下一个残框
+    if (!selector && !treePath) {
+      for (const frame of this.page.frames()) await clear(frame)
+      return
+    }
+    // frame 解析失败（iframe 已被销毁等）时退回主文档，宁可在主文档试一次也不静默失败
+    const target = framePath.length
+      ? (await frameAtPath(this.page, framePath)) ?? this.page.mainFrame()
+      : this.page.mainFrame()
+    await clear(target)
   }
 
   /**
    * 渲染层点击浏览器画面后调用：只取该点元素的结构定位键，
    * 不生成选择器（不写节点配置），服务于「点击页面 → 定位结构图节点」。
+   *
+   * 必须逐层下探 iframe：点在企业系统那种「整页塞进 #app iframe」的站点上时，
+   * 只问主文档只会拿到那个 `<iframe>` 本身，结构图永远跟着 iframe 块走。
    */
   async elementAt(x: number, y: number): Promise<DomElementInfo | null> {
     if (!this.page) throw new Error('浏览器会话未就绪')
-    const info = await this.page
+    const hit = await this.elementAtInFrame(this.page.mainFrame(), x, y, [], 0, 0)
+    if (!hit) return null
+    const { info, framePath, originX, originY } = hit
+    return {
+      tag: info.tag,
+      id: info.id,
+      classes: info.classes,
+      text: info.text,
+      treePath: info.treePath ?? '',
+      // frame 内 rect 相对该 frame 的视口：换算回主文档坐标，浮出动作条才不会飘
+      boundingBox: {
+        x: info.boundingBox.x + originX,
+        y: info.boundingBox.y + originY,
+        width: info.boundingBox.width,
+        height: info.boundingBox.height
+      },
+      framePath
+    }
+  }
+
+  /**
+   * 坐标 → 元素（递归所有子 frame）。
+   *
+   * 坐标始终是**主文档坐标**：Playwright 的 frameElement().boundingBox() 也是主文档坐标，
+   * 所以逐层只需记住累加偏移，下发到具体 frame 时再减掉，嵌套也不会算重。
+   */
+  private async elementAtInFrame(
+    frame: Frame,
+    x: number,
+    y: number,
+    chain: string[],
+    originX: number,
+    originY: number
+  ): Promise<{
+    info: PickedElementInfo
+    framePath: string[]
+    originX: number
+    originY: number
+  } | null> {
+    // 子 frame 在视觉上盖在父文档之上：先问最内层，命中就不用再看父文档
+    for (const child of frame.childFrames()) {
+      const handle = await child.frameElement().catch(() => null)
+      if (!handle) continue
+      const box = await handle.boundingBox().catch(() => null)
+      await handle.dispose().catch(() => undefined)
+      if (!box) continue
+      if (x < box.x || y < box.y || x >= box.x + box.width || y >= box.y + box.height) continue
+      const selector = await frameSelectorOf(child).catch(() => '')
+      if (!selector) continue
+      const nested = await this.elementAtInFrame(
+        child,
+        x,
+        y,
+        [...chain, selector],
+        box.x,
+        box.y
+      )
+      if (nested) return nested
+    }
+
+    const info = await frame
       .evaluate((point) => {
         const api = globalThis as unknown as {
           __flowpilotElementAt?: (x: number, y: number) => unknown
         }
         return api.__flowpilotElementAt?.(point.x, point.y) ?? null
-      }, { x, y })
+      }, { x: x - originX, y: y - originY })
       .catch(() => null)
     if (!info) return null
     const described = info as PickedElementInfo
-    return {
-      tag: described.tag,
-      id: described.id,
-      classes: described.classes,
-      text: described.text,
-      treePath: described.treePath ?? '',
-      boundingBox: described.boundingBox
-    }
+    // 落在 iframe 内的空白处时只能拿到 html/body：这不是用户想定位的元素，
+    // 返回 null 让上层退回「父文档里的 iframe 元素」
+    if (chain.length && (described.tag === 'html' || described.tag === 'body')) return null
+    return { info: described, framePath: chain, originX, originY }
   }
 
   async navigate(url: string): Promise<{ url: string; title: string }> {
@@ -1190,14 +1306,27 @@ export class BrowserSession {
     return viewport
   }
 
-  async htmlTree(maxBytes = HTML_MAX_BYTES): Promise<{ html: string; truncated: boolean }> {
+  /**
+   * 抓结构快照。
+   *
+   * `framePath` 非空时抓的是 iframe 自己的文档：拾取回传的 treePath 是 frame 局部路径，
+   * 只有用同一份文档解析出来的结构树才能和它对上。跨界 iframe 也能抓，
+   * 因为走的是协议层的 Frame.content()。
+   */
+  async htmlTree(
+    maxBytes = HTML_MAX_BYTES,
+    framePath: string[] = []
+  ): Promise<{ html: string; truncated: boolean; framePath: string[]; url: string }> {
     if (!this.page) throw new Error('浏览器会话未就绪')
-    // 用 page.content() 而不是 evaluate：无需在页面里访问 DOM，也避免再声明一套 DOM 类型
-    const html = await this.page.content()
+    const frame = framePath.length ? await frameAtPath(this.page, framePath) : this.page.mainFrame()
+    if (!frame) throw new Error('目标 iframe 已失效，刷新页面后重试')
+    // 用 content() 而不是 evaluate：无需在页面里访问 DOM，也避免再声明一套 DOM 类型
+    const html = await frame.content()
+    const url = frame.url()
     if (html.length > maxBytes) {
-      return { html: html.slice(0, maxBytes), truncated: true }
+      return { html: html.slice(0, maxBytes), truncated: true, framePath, url }
     }
-    return { html, truncated: false }
+    return { html, truncated: false, framePath, url }
   }
 
   /**

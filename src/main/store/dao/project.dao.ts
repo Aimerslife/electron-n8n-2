@@ -80,7 +80,8 @@ function mapProject(row: ProjectRow): Project {
       row.failure_policy === 'fail-fast' ? 'fail-fast' : DEFAULT_FAILURE_POLICY,
     popupPolicy: normalizePopupPolicy(safeParse<unknown>(row.popup_json, null)),
     minIntervalMs: row.min_interval_ms ?? 0,
-    status: (row.status as ProjectStatus) ?? 'draft',
+    // 历史数据里的 'tested' 折叠为未发布：现在项目只有「未发布 / 已发布」，运行中由实例推导
+    status: row.status === 'published' ? 'published' : 'draft',
     lastTestRunId: row.last_test_run_id ?? null,
     nextRunAt: row.next_run_at ?? null,
     lastRunAt: row.last_run_at ?? null,

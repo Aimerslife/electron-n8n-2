@@ -94,7 +94,20 @@ export const projectRefExecutor: NodeExecutor = {
         env: {},
         concurrency: 1,
         initialInput: ctx.inputs.input,
+        /**
+         * 子项目的「工作流入参」= 外层喂给它的数据（与 initialInput 同源）。
+         * 完整上游输出优先：画布连线按 sourceHandle 收窄端口，而体内写
+         * `input.result.order_list` 期望按上游工作流的完整结构取路径；
+         * 子图内则继承图级数据（ctx.runInput），不随节点收窄变化。
+         */
+        workflowInput: ctx.topLevelCanvas
+          ? (ctx.inputFallbacks?.input ?? ctx.inputs.input)
+          : ctx.runInput,
+        // 子项目画布也是「一个画布」：其顶层节点同样按连线数据定义全局数据
+        topLevelCanvas: true,
         initialInputFallback: ctx.inputFallbacks?.input,
+        // 循环体内的子项目：迭代项继续下传（子项目里的工作流脚本 $item 可见）
+        iteratedItem: ctx.item,
         signal: ctx.signal,
         // 暂停的唯一入口是整次运行：wait 挂起 + onPause 立即打断一并转发（同 flow.workflow）
         pauseGate: { wait: ctx.waitIfPaused, onPause: ctx.onPauseRequest },

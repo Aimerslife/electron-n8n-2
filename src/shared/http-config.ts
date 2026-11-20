@@ -172,6 +172,20 @@ function readMappings(value: unknown): OutputMapping[] {
 }
 
 /**
+ * body 字段归一：AI 生成的工作流会把 JSON body 输出成嵌套对象（落库后仍是对象），
+ * 直接 String() 会隐式 toString 成 "[object Object]"；对象统一序列化为 JSON 文本。
+ */
+function stringifyBodyField(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (value === undefined || value === null) return ''
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return ''
+  }
+}
+
+/**
  * 把节点上的原始 config 归一化成 HttpRequestConfig。
  * 老工作流缺少新字段时全部落到默认值，因此执行器不需要到处写 `?? 默认值`。
  */
@@ -186,7 +200,7 @@ export function readHttpConfig(config: Record<string, unknown>): HttpRequestConf
     headers: readKvRows(config.headers),
     query: readKvRows(config.query),
     bodyType,
-    body: String(config.body ?? ''),
+    body: stringifyBodyField(config.body),
     timeoutMs: Number(config.timeoutMs ?? 0) || DEFAULT_HTTP_CONFIG.timeoutMs,
     followRedirect:
       config.followRedirect === undefined

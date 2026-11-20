@@ -237,6 +237,73 @@ export function flattenVisible(
   return out
 }
 
+/* ---------------- 元素识别色（结构图 / 列表共用同一套口径） ---------------- */
+
+/**
+ * 元素的「角色」：按标签语义归类，用来给结构树上的每个元素上不同颜色。
+ *
+ * 结构图动辄上百个块，全用同一文字色只能靠读标签名分辨骨架与叶子；
+ * 上色后一眼能看出「哪块是布局壳、哪块是表单、哪块是媒体」。
+ * 分类只依赖标签名，与 DOM 结构、样式无关，所以是纯函数、可缓存。
+ */
+export type DomElementRole =
+  | 'root'
+  | 'layout'
+  | 'list'
+  | 'table'
+  | 'heading'
+  | 'text'
+  | 'link'
+  | 'control'
+  | 'form'
+  | 'code'
+  | 'media'
+  | 'other'
+
+const ROLE_TAGS: Array<{ role: ExplicitRole; tags: readonly string[] }> = [
+  { role: 'media', tags: ['img', 'svg', 'video', 'audio', 'canvas', 'iframe', 'picture', 'source', 'object', 'embed', 'map', 'path', 'g', 'use', 'rect', 'circle', 'line', 'polygon', 'polyline', 'ellipse', 'defs', 'image', 'text'] },
+  { role: 'form', tags: ['form', 'input', 'select', 'textarea', 'option', 'optgroup', 'label', 'datalist', 'fieldset', 'legend', 'output', 'progress', 'meter'] },
+  { role: 'control', tags: ['button'] },
+  { role: 'link', tags: ['a', 'area'] },
+  { role: 'code', tags: ['pre', 'code', 'kbd', 'samp', 'var', 'script', 'style', 'noscript'] },
+  { role: 'table', tags: ['table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'caption', 'colgroup', 'col'] },
+  { role: 'list', tags: ['ul', 'ol', 'li', 'dl', 'dt', 'dd', 'menu'] },
+  { role: 'heading', tags: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hgroup'] },
+  { role: 'text', tags: ['p', 'span', 'strong', 'em', 'b', 'i', 'u', 's', 'small', 'big', 'mark', 'abbr', 'cite', 'q', 'time', 'blockquote', 'sup', 'sub', 'br', 'hr', 'wbr'] },
+  { role: 'root', tags: ['html', 'head', 'body'] },
+  {
+    role: 'layout',
+    tags: ['div', 'section', 'article', 'main', 'header', 'footer', 'nav', 'aside', 'figure', 'figcaption', 'details', 'summary', 'dialog', 'template', 'slot', 'address']
+  }
+]
+
+type ExplicitRole = Exclude<DomElementRole, 'other'>
+
+/** 标签 → 角色；未归类的一律 other */
+export function domElementRole(tag: string): DomElementRole {
+  const name = tag.toLowerCase()
+  return ROLE_TAGS.find((entry) => entry.tags.includes(name))?.role ?? 'other'
+}
+
+/**
+ * 角色 → 颜色令牌。
+ * 颜色只写在 tokens.css（`--dom-el-*`），组件里拿变量名，这样明暗主题各自覆盖、不散落在各处。
+ */
+export const DOM_ROLE_COLOR: Record<DomElementRole, string> = {
+  root: 'var(--dom-el-root)',
+  layout: 'var(--dom-el-layout)',
+  list: 'var(--dom-el-list)',
+  table: 'var(--dom-el-table)',
+  heading: 'var(--dom-el-heading)',
+  text: 'var(--dom-el-text)',
+  link: 'var(--dom-el-link)',
+  control: 'var(--dom-el-control)',
+  form: 'var(--dom-el-form)',
+  code: 'var(--dom-el-code)',
+  media: 'var(--dom-el-media)',
+  other: 'var(--dom-el-other)'
+}
+
 /* ---------------- 结构定位（页面元素 ↔ 结构图节点） ---------------- */
 
 export interface DomTreeIndex {
