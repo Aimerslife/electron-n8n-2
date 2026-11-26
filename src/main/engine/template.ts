@@ -3,7 +3,9 @@
  * `{{vars.xxx}}` / `{{env.KEY}}`。
  *
  * 语义全工作流统一（v18 起不按类型分轨，v19 起移除 entry 根，v20 起移除 out 根）：
- * `input` = 工作流入参（外面传进来的数据，整条工作流全局，含循环体），
+ * `input` = 全局数据 —— 工作流入参；项目画布顶层节点则是画布上游喂入的连线数据
+ *   （循环体/嵌套工作流内沿用外围那份，见 flow.ts 的 controlRoots 与 runner 的
+ *   workflowInput 注入），不随连线收窄变化；
  * `run` = 本节点最近的数据（上游输出；循环体首节点是当前迭代项）。
  *
  * 引擎各执行器共用这一份实现，保证语义一致。
@@ -12,7 +14,7 @@ import type { RunContext } from './registry'
 import { runView } from './data-roots'
 
 export function resolveTemplate(template: string, ctx: RunContext): string {
-  return template.replace(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (match, path: string) => {
+  return template.replace(/\{\{\s*([a-zA-Z0-9_.$]+)\s*\}\}/g, (match, path: string) => {
     const current = lookup(path, ctx)
     if (current === undefined || current === null) return match
     return typeof current === 'string' ? current : JSON.stringify(current)
@@ -21,7 +23,9 @@ export function resolveTemplate(template: string, ctx: RunContext): string {
 
 /**
  * 取值：
- * - `input` = 工作流入参（不做兜底转发，rest 为空即整份入参）；
+ * - `input` = 全局数据。项目画布顶层图：上游完整输出优先（inputFallbacks，不随连线
+ *   收窄变化）→ 端口值兜底 → 图级入参兜底；工作流内部：恒为图级入参（画布上游数据
+ *   已由 workflow 执行器作为 workflowInput 注入子图，与控制节点 controlRoots 同规则）；
  * - `run` = 本节点最近的数据（端口值 → 上游完整输出兜底，不越级回退到入参）；
  * - `vars` / `env` 与两个主角无关。
  *
@@ -35,7 +39,21 @@ export function lookup(path: string, ctx: RunContext): unknown {
   const [root, ...rest] = path.split('.')
   if (root === 'vars') return descend(ctx.vars, rest)
   if (root === 'env') return descend(ctx.env, rest)
+  /**
+   * `$Global.名字` = 本次运行实例的共享全局变量（HTTP 节点「输出映射暴露」写入）。
+   * 同一次运行内所有工作流（含嵌套/循环体/子项目）共享同一份，跨节点免连线引用。
+   */
+  if (/^\$global$/i.test(root)) return descend(ctx.globals, rest)
   if (root === 'input') {
+    // 全局数据：画布顶层 = 连线喂入的上游完整输出优先（inputFallbacks，
+    // 不随连线收窄变化），端口收窄值兜底，最后兜图级入参；
+    // 工作流内部 = 图级入参（节点间数据走 run 根）。
+    if (ctx.topLevelCanvas) {
+      const full = descend(ctx.inputFallbacks?.input, rest)
+      if (full !== undefined) return full
+      const direct = descend(ctx.inputs.input, rest)
+      if (direct !== undefined) return direct
+    }
     return descend(ctx.runInput, rest)
   }
   /**
@@ -79,10 +97,10 @@ function descend(base: unknown, segments: string[]): unknown {
 
 /** 是否包含模板占位（用于校验放宽：带占位的值要等运行时替换后再检查格式） */
 export function hasTemplate(value: string): boolean {
-  return /\{\{\s*[a-zA-Z0-9_.]+\s*\}\}/.test(value)
+  return /\{\{\s*[a-zA-Z0-9_.$]+\s*\}\}/.test(value)
 }
 
 /** 返回替换后仍未解析的模板引用，避免把占位符原样发送给远端服务。 */
 export function unresolvedTemplates(value: string): string[] {
-  return [...value.matchAll(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g)].map((match) => match[1])
+  return [...value.matchAll(/\{\{\s*([a-zA-Z0-9_.$]+)\s*\}\}/g)].map((match) => match[1])
 }

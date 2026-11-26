@@ -36,6 +36,11 @@ export const SYSTEM_PROMPT = [
   ' "nodes": [{"type": "节点类型", "name": "简短中文名", "config": {"字段": "值"}}],',
   ' "edges": [{"source": 0, "target": 1, "sourceHandle": "可选", "targetHandle": "可选"}]}',
   '',
+  '直答规则（重要，先判断再输出）：',
+  '- 若用户最新消息只是提问、咨询或闲聊（例如问某个项目/工作流是干什么的、为什么这么做、某个概念是什么意思、打招呼），不需要生成或修改任何流程：只输出 {"reply": "直接回答（中文，简明扼要，可分点）"}，不输出 name/type/steps/nodes/edges 等其余字段。',
+  '- 回答要结合【项目知识】与对话上下文；与流程相关的问题（怎么用、要准备什么参数、为什么失败）同样直答。',
+  '- 只有用户明确要求创建流程、修改流程（延续修改）时才输出完整工作流 JSON；拿不准是否要生成流程时，优先直答并说明你可以帮他生成。',
+  '',
   'type 怎么选：page=浏览器自动化为主（打开/点击/填表/截图/下载）；',
   'http=HTTP API 请求编排为主；script=JS 数据加工为主（不碰浏览器）。',
   '',
@@ -47,9 +52,9 @@ export const SYSTEM_PROMPT = [
   'nodes 规则：',
   '- type 必须从「可用节点清单」里选；清单已按工作流类型标明适用范围（inputs/outputs 是端口类型）',
   '- config 只需给出与语义相关的字段；required: true 的字段必须给值，其余可省略（主进程会补默认值）',
-  '- fields 的 key 为 code 时，值是完整 JavaScript 源码字符串；用 return 结尾输出结果或直接操作 run（上游数据，最近一跳）与 input（工作流入参，全局）',
+  '- fields 的 key 为 code 时，值是完整 JavaScript 源码字符串；用 return 结尾输出结果或直接操作 input（全局数据：画布上游传入的数据或工作流入参）与 run（本节点最近的数据）',
   '- text / textarea 类字段（如 http 节点的 body、browser.fill 的 value）的值必须是字符串：JSON 内容请整体作为文本字符串输出（内层引号需转义），严禁输出嵌套对象',
-  '- config 字段值里可用模板：{{run.字段}} 引用上游节点输出字段，{{input.字段}} 引用工作流入参（全局，循环体内也能用），{{env.变量名}} 引用环境变量',
+  '- config 字段值里可用模板：{{input.字段}} 引用全局数据（画布上游传入的数据或工作流入参，全局可见，循环体内也能用），{{run.字段}} 引用工作流内部上一节点的输出，{{env.变量名}} 引用环境变量',
   '- 需要处理「每一行数据」时优先考虑 flow.loop 循环节点；需要分支判断用 flow.branch（true/false 出口）',
   '',
   '多轮对话规则（历史按时间排列，assistant 消息是你此前生成的工作流 JSON，含 summary/nodes/edges）：',
@@ -68,3 +73,18 @@ export const SYSTEM_PROMPT = [
   '可用节点清单：',
   buildNodeCatalogue()
 ].join('\n')
+
+const REPLY_MAX_CHARS = 8_000
+
+/**
+ * 识别「直答」输出：模型判断本轮无需生成/修改流程时，只回 {"reply": "…"}。
+ * 仅当 reply 是非空字符串才视为直答（带工作流字段的输出按普通工作流处理）；
+ * 返回 null 表示不是直答，调用方继续走工作流 normalize。
+ */
+export function extractDirectReply(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null
+  const reply = (raw as Record<string, unknown>).reply
+  if (typeof reply !== 'string') return null
+  const text = reply.trim()
+  return text ? text.slice(0, REPLY_MAX_CHARS) : null
+}

@@ -667,6 +667,18 @@ export interface AppSettings {
    * 浏览器节点不受此值并行——同一次运行共享同一个页面会话，runner 会把 browser.* 串行化。
    */
   maxNodeConcurrency: number
+  /**
+   * 节点间隔（ms）：相邻执行批次之间的缓冲时间，0 = 不间隔（默认）。
+   * 给项目画布运行留出「中间加载」节奏——批次之间稍作停顿，削平内存与 CPU 峰值。
+   */
+  nodeIntervalMs: number
+  /** 循环轮次间隔（ms）：循环体相邻两轮之间的缓冲时间，0 = 不间隔（默认） */
+  loopIntervalMs: number
+  /**
+   * 运行结束桌面提醒：主窗口收起（最小化/隐藏）时，运行结束在桌面右下角
+   * 弹自绘通知条，点击聚焦主窗口。用户正看着界面时不弹。
+   */
+  runNotify: boolean
   memoryLimitMb: number
   memoryPolicy: 'warn' | 'stop'
   headless: boolean

@@ -20,6 +20,7 @@ import {
   swapTemplateRoots
 } from '../src/main/store/expr-migration'
 import { PauseGate, runGraph } from '../src/main/engine/runner'
+import { resolvePinnedOutputs, stripStoredSentinels } from '../src/main/engine/pinned'
 import { resolveTemplate } from '../src/main/engine/template'
 import { setVarsExecutor } from '../src/main/engine/executors/vars'
 import { branchExecutor } from '../src/main/engine/executors/flow'
@@ -221,6 +222,43 @@ await test('并行：concurrency=1（默认）时无依赖节点串行', async (
   assert.equal(result.status, 'success')
   const [sa, sb] = spans.get('test.slow')!
   assert.ok(!overlaps(sa, sb), '默认串行：区间不应重叠')
+})
+
+await test('运行节奏：nodeIntervalMs 在相邻批次之间插入缓冲', async () => {
+  const a = node('test.echo', 'A')
+  const b = node('test.echo', 'B')
+  const c = node('test.echo', 'C')
+  const { opts } = baseOpts([a, b, c], [])
+  const result = await runGraph({ ...opts, concurrency: 1, nodeIntervalMs: 200 })
+  assert.equal(result.status, 'success')
+  const [sa, sb, sc] = spans.get('test.echo')!
+  // setTimeout 只会晚点不会早点：实际间隔 >= 200ms，给 50ms 抖动余量
+  assert.ok(sb.start - sa.end >= 150, `批次 1→2 应有缓冲：${sb.start - sa.end}ms`)
+  assert.ok(sc.start - sb.end >= 150, `批次 2→3 应有缓冲：${sc.start - sb.end}ms`)
+})
+
+await test('运行节奏：nodeIntervalMs=0 保持零间隔（旧行为）', async () => {
+  const a = node('test.echo', 'A')
+  const b = node('test.echo', 'B')
+  const { opts } = baseOpts([a, b], [])
+  const result = await runGraph({ ...opts, concurrency: 1, nodeIntervalMs: 0 })
+  assert.equal(result.status, 'success')
+  const [sa, sb] = spans.get('test.echo')!
+  assert.ok(sb.start - sa.end < 120, `不间隔时紧挨执行：${sb.start - sa.end}ms`)
+})
+
+await test('运行节奏：loopIntervalMs 在循环轮次之间插入缓冲', async () => {
+  const body = node('test.echo', '体内')
+  const loop = node('flow.loop', '循环')
+  loop.config = { items: 'run', body: { nodes: [body], edges: [] } }
+  const { opts } = baseOpts([loop], [])
+  const result = await runGraph({ ...opts, loopIntervalMs: 200 })
+  assert.equal(result.status, 'success')
+  const list = spans.get('test.echo')!
+  assert.equal(list.length, 3, '循环 3 项')
+  // 第一轮立即开始，第二轮起每轮之间有缓冲
+  assert.ok(list[1].start - list[0].end >= 150, `轮次 1→2 应有缓冲：${list[1].start - list[0].end}ms`)
+  assert.ok(list[2].start - list[1].end >= 150, `轮次 2→3 应有缓冲：${list[2].start - list[1].end}ms`)
 })
 
 await test('菱形依赖：汇合点等待两条支路全部完成才开始', async () => {
@@ -484,6 +522,110 @@ await test('run 作用域：循环体是独立局部，外层 run 不可见且�
     assert.equal(round.outer, '{{run.outerOnly}}', `第 ${index + 1} 轮：外层 run 不可见（作用域隔离）`)
     assert.equal(round.carry, String(index + 1), `第 ${index + 1} 轮：体内 b1 的输出对 b2 可见（局部公共）`)
     assert.equal(round.fromPrevRound, '{{run.prevRound}}', `第 ${index + 1} 轮：上一轮的变量不残留（每轮重置）`)
+  }
+})
+
+/* ---------------- 运行实例级全局变量（$Global 根） ---------------- */
+
+await test('$Global：暴露写入后免连线可读（模板根直接落 ctx.globals）', async () => {
+  // 模拟 HTTP 暴露行为：执行器把输出映射值写进 ctx.globals（同引用）
+  registerMock('test.expose', {
+    output: (ctx) => {
+      ctx.globals.token = 'T-1'
+      ctx.globals.orderNo = 'A-1001'
+      return { result: 'ok' }
+    }
+  })
+  registerMock('test.seeGlobal', {
+    output: (ctx) => ({
+      got: resolveTemplate('{{ $Global.token }}/{{ $Global.orderNo }}', ctx),
+      miss: resolveTemplate('{{ $Global.nope }}', ctx)
+    })
+  })
+  const n1 = node('test.expose', '暴露')
+  const n2 = node('test.seeGlobal', '读取')
+  // 刻意不连线：$Global 的意义就是跨工作流免连线引用
+  const { opts } = baseOpts([n1, n2], [])
+  const result = await runGraph(opts)
+  assert.equal(result.status, 'success')
+  assert.equal((result.nodeOutputs[n2.id] as { got: string }).got, 'T-1/A-1001')
+  assert.equal(
+    (result.nodeOutputs[n2.id] as { miss: string }).miss,
+    '{{ $Global.nope }}',
+    '取不到值时保留占位符原样'
+  )
+})
+
+await test('$Global：循环体透传同一引用，体内写入体外立即可见', async () => {
+  registerMock('test.gSeed', {
+    output: (ctx) => {
+      ctx.globals.shared = 'S1'
+      return { result: 'seed' }
+    }
+  })
+  // 循环体内：读外层暴露的变量，并写入自己的变量（同引用 → 外层可见）
+  const b1 = {
+    id: 'b1',
+    type: 'test.gWriter',
+    name: '体内写',
+    position: { x: 0, y: 0 },
+    config: {}
+  } as WorkflowNode
+  registerMock('test.gWriter', {
+    output: (ctx) => {
+      ctx.globals[`round${ctx.itemIndex ?? -1}`] = `R${ctx.itemIndex ?? -1}`
+      return { seen: resolveTemplate('{{ $Global.shared }}', ctx) ?? 'MISS' }
+    }
+  })
+  const loop = node('flow.loop', '循环')
+  loop.config = {
+    items: 'run',
+    body: { nodes: [b1], edges: [] }
+  }
+  registerMock('test.gAfter', {
+    output: (ctx) => ({
+      shared: resolveTemplate('{{ $Global.shared }}', ctx) ?? 'MISS',
+      round1: resolveTemplate('{{ $Global.round1 }}', ctx) ?? 'MISS'
+    })
+  })
+  const n1 = node('test.gSeed', '种子')
+  const after = node('test.gAfter', '循环外')
+  const { opts } = baseOpts([n1, loop, after], [edge(n1, loop), edge(loop, after)])
+  const result = await runGraph(opts)
+  assert.equal(result.status, 'success', result.error?.message)
+  const seen = (result.nodeOutputs[`${loop.id}//b1`] as { seen?: string }).seen
+  assert.equal(seen, 'S1', '循环体内可读外层暴露的全局变量（同一引用穿透）')
+  const afterOut = result.nodeOutputs[after.id] as { shared: string; round1: string }
+  assert.equal(afterOut.shared, 'S1', '体外读共享变量')
+  assert.equal(afterOut.round1, 'R1', '体内写入的变量对体外立即可见（同一对象，非拷贝）')
+})
+
+await test('$Global：分支表达式能读暴露变量（真实分支执行器沙盒求值）', async () => {
+  registerMock('test.gSrc', {
+    output: (ctx) => {
+      ctx.globals.flag = 'on'
+      return { result: 'src' }
+    }
+  })
+  // 这里要真实分支执行器（表达式走沙盒、$Global 注入），跑完换回 mock
+  registry.register(branchExecutor)
+  try {
+    const src = node('test.gSrc', '暴露')
+    const check = node('flow.branch', '判断')
+    check.config = { expression: "$Global.flag === 'on'" }
+    const yes = node('test.echo', '满足')
+    const no = node('test.echo', '不满足')
+    const { opts } = baseOpts([src, check, yes, no], [
+      edge(src, check),
+      edge(check, yes, 'true'),
+      edge(check, no, 'false')
+    ])
+    const result = await runGraph(opts)
+    assert.equal(result.status, 'success', result.error?.message)
+    assert.ok(result.nodeOutputs[yes.id], '表达式读到 $Global.flag，应走「满足」出口')
+    assert.equal(result.nodeOutputs[no.id], undefined, '不应走「不满足」出口')
+  } finally {
+    registerMock('flow.branch', { output: () => ({ value: true, __active: ['true'] }) })
   }
 })
 
@@ -1076,6 +1218,285 @@ await test('AI 调用：缺提示词被 validate 拦截；未解析引用在运�
   assert.equal(result.status, 'failed')
   assert.match(result.error?.message ?? '', /未解析的引用/, '运行期模板残留引用要报清楚')
   assert.match(result.error?.message ?? '', /run\.nothere/)
+})
+
+/* ---------------- 钉住输出（方案 A） ---------------- */
+
+await test('钉住输出：钉住节点跳过真实执行，下游直接吃钉住数据', async () => {
+  const calls: string[] = []
+  registry.register({
+    type: 'mock.pinUp',
+    run: async () => {
+      calls.push('up')
+      return { body: '真实上游数据' }
+    }
+  })
+  registry.register({
+    type: 'mock.pinDown',
+    run: async (ctx: RunContext) => {
+      calls.push('down')
+      return { got: resolveTemplate('{{run.body}}', ctx) }
+    }
+  })
+
+  const up = node('mock.pinUp', '上游')
+  const mid = node('mock.pinDown', '钉住节点')
+  const down = node('mock.pinDown', '下游')
+  const { opts } = baseOpts([up, mid, down], [edge(up, mid), edge(mid, down)])
+
+  const result = await runGraph({
+    ...opts,
+    pinnedOutputs: {
+      [mid.id]: { output: { body: '钉住的旧数据' }, runId: 'run_pin_1', pinnedAt: '2026-11-23T10:00:00.000Z' }
+    }
+  })
+  assert.equal(result.status, 'success', result.error?.message)
+  assert.equal(result.nodeStatuses[mid.id], 'success', '钉住节点以成功态放行')
+  const pinnedOut = result.nodeOutputs[mid.id] as Record<string, unknown>
+  assert.equal(pinnedOut.body, '钉住的旧数据', '输出直接是钉住数据，不是真实执行结果')
+  const downOut = result.nodeOutputs[down.id] as Record<string, unknown>
+  assert.equal(downOut.got, '钉住的旧数据', '下游模板从钉住数据取值')
+  // mock.pinDown 注册的执行器被 mid 和 down 共用：mid 被钉住不执行，只有 down 真跑
+  assert.equal(calls.filter((item) => item === 'down').length, 1, '钉住节点不真实执行，下游正常执行')
+  assert.equal(result.nodeStatuses[up.id], 'skipped', '上游只服务钉住节点，被级联剪掉不真实执行')
+  assert.deepEqual(calls, ['down'], '整条链只有活下游真实执行')
+})
+
+await test('钉住输出：只服务钉住节点的上游链整段 skipped（级联剪枝）', async () => {
+  const calls: string[] = []
+  const makeType = (tag: string) => {
+    registry.register({
+      type: `mock.prune.${tag}`,
+      run: async () => {
+        calls.push(tag)
+        return { [tag]: true }
+      }
+    })
+    return `mock.prune.${tag}`
+  }
+  const typeA = makeType('a')
+  const typeB = makeType('b')
+  const typeC = makeType('c')
+  const typeD = makeType('d')
+
+  // A → B → C(钉住) → D：A、B 的产出只有钉住的 C 消费，整段被剪；D 吃钉住数据
+  const a = node(typeA, 'A')
+  const b = node(typeB, 'B')
+  const c = node(typeC, 'C')
+  const d = node(typeD, 'D')
+  const { opts } = baseOpts([a, b, c, d], [edge(a, b), edge(b, c), edge(c, d)])
+
+  const result = await runGraph({
+    ...opts,
+    pinnedOutputs: {
+      [c.id]: { output: { c: '钉住数据' }, runId: 'run_pin_2', pinnedAt: null }
+    }
+  })
+  assert.equal(result.status, 'success', result.error?.message)
+  assert.equal(result.nodeStatuses[c.id], 'success')
+  assert.equal(result.nodeStatuses[a.id], 'skipped', '级联上游 A 被剪成 skipped')
+  assert.equal(result.nodeStatuses[b.id], 'skipped', '级联上游 B 被剪成 skipped')
+  assert.deepEqual(calls, ['d'], '只有钉住下游的 D 真实执行')
+  const dOut = result.nodeOutputs[d.id] as Record<string, unknown>
+  assert.ok(dOut, 'D 拿到数据正常执行')
+})
+
+await test('钉住输出：上游同时服务钉住与非钉住下游时保留真实执行', async () => {
+  const calls: string[] = []
+  registry.register({
+    type: 'mock.shared',
+    run: async () => {
+      calls.push('shared')
+      return { body: '新鲜数据' }
+    }
+  })
+  registry.register({
+    type: 'mock.eat',
+    run: async (ctx: RunContext) => ({ got: resolveTemplate('{{run.body}}', ctx) })
+  })
+
+  const shared = node('mock.shared', '共享上游')
+  const pinned = node('mock.eat', '钉住下游')
+  const live = node('mock.eat', '活下游')
+  const { opts } = baseOpts([shared, pinned, live], [edge(shared, pinned), edge(shared, live)])
+
+  const result = await runGraph({
+    ...opts,
+    pinnedOutputs: {
+      [pinned.id]: { output: { body: '钉住数据' }, runId: 'run_pin_3', pinnedAt: null }
+    }
+  })
+  assert.equal(result.status, 'success', result.error?.message)
+  assert.equal(result.nodeStatuses[shared.id], 'success', '上游有活消费者，不能剪')
+  assert.equal(calls.filter((item) => item === 'shared').length, 1, '共享上游真实执行一次')
+  const pinnedOut = result.nodeOutputs[pinned.id] as Record<string, unknown>
+  assert.equal(pinnedOut.body, '钉住数据', '钉住下游仍吃钉住数据')
+  const liveOut = result.nodeOutputs[live.id] as Record<string, unknown>
+  assert.equal(liveOut.got, '新鲜数据', '活下游吃真实执行的新鲜数据')
+})
+
+await test('钉住输出：钉住数据按真实成功同一套规则并入作用域（run.xxx 可取）', async () => {
+  registry.register({
+    type: 'mock.scopeRead',
+    run: async (ctx: RunContext) => ({ got: resolveTemplate('{{run.orderNo}}', ctx) })
+  })
+  const pinned = node('mock.scopeRead', '钉住源')
+  const read = node('mock.scopeRead', '读取')
+  const { opts } = baseOpts([pinned, read], [edge(pinned, read)])
+  const result = await runGraph({
+    ...opts,
+    pinnedOutputs: {
+      [pinned.id]: { output: { orderNo: 'A001' }, runId: 'run_pin_4', pinnedAt: null }
+    }
+  })
+  assert.equal(result.status, 'success', result.error?.message)
+  const out = result.nodeOutputs[read.id] as Record<string, unknown>
+  assert.equal(out.got, 'A001', '钉住数据的字段并入了 runScope，下游 {{run.orderNo}} 可解析')
+})
+
+await test('钉住解析：引用→数据就地解析、失效兜底丢弃、剥存储哨兵', async () => {
+  const a = node('test.echo', 'A')
+  const b = node('test.echo', 'B')
+  const gone = node('test.echo', '已删除节点')
+  const graph = { nodes: [a, b], edges: [] }
+  const record = {
+    id: 'run_src_1',
+    startedAt: '2026-11-23T09:30:00.000Z',
+    context: {
+      nodeOutputs: {
+        [a.id]: {
+          items: [1, 2, { logTruncated: true, omitted: 300 }],
+          token: { _truncated: true, text: '***', length: 99999 },
+          body: { name: '订单A', __active: ['done'] }
+        }
+      }
+    }
+  }
+  const loadRecord = (runId: string) => (runId === 'run_src_1' ? (record as never) : null)
+
+  // 正常解析：数据剥掉哨兵、__active 控制键不外泄
+  const ok = resolvePinnedOutputs([{ nodeKey: a.id, runId: 'run_src_1' }], graph, loadRecord)
+  assert.equal(ok.dropped.length, 0)
+  const pinnedOutput = ok.pinnedOutputs[a.id]
+  assert.ok(pinnedOutput)
+  assert.deepEqual(pinnedOutput.output, {
+    items: [1, 2],
+    token: null,
+    body: { name: '订单A' }
+  }, '截断哨兵剔除、截断壳置空、__ 控制键剥离')
+  assert.equal(pinnedOutput.runId, 'run_src_1')
+  assert.equal(pinnedOutput.pinnedAt, record.startedAt)
+
+  // 失效兜底：来源运行被删 / 节点已不在画布 / 该次运行没产出 → 逐条丢弃并给原因
+  // （同一 nodeKey 的多条引用按去重语义只留第一条，用例里用不同 nodeKey 覆盖三种形态）
+  const bad = resolvePinnedOutputs(
+    [
+      { nodeKey: a.id, runId: 'run_gone' },
+      { nodeKey: gone.id, runId: 'run_src_1' },
+      { nodeKey: b.id, runId: 'run_src_1' }
+    ],
+    graph,
+    loadRecord
+  )
+  assert.equal(Object.keys(bad.pinnedOutputs).length, 0)
+  assert.equal(bad.dropped.length, 3)
+  assert.match(bad.dropped[0].reason, /已删除/)
+  assert.match(bad.dropped[1].reason, /已无此节点/)
+  assert.match(bad.dropped[2].reason, /没有该节点的输出/)
+
+  // 空输出兜底：整条输出是截断壳（剥完为 null）→ 丢弃
+  const empty = resolvePinnedOutputs(
+    [{ nodeKey: a.id, runId: 'run_src_3' }],
+    graph,
+    (runId) =>
+      runId === 'run_src_3'
+        ? ({ id: runId, context: { nodeOutputs: { [a.id]: { _truncated: true } } } } as never)
+        : null
+  )
+  assert.equal(empty.dropped.length, 1)
+  assert.match(empty.dropped[0].reason, /为空/)
+})
+
+await test('钉住解析：stripStoredSentinels 直接处理各类哨兵形态', async () => {
+  assert.deepEqual(stripStoredSentinels([{ logTruncated: true, omitted: 5 }, 1, 2]), [1, 2])
+  assert.deepEqual(stripStoredSentinels({ _truncated: true, text: '***' }), null)
+  assert.deepEqual(stripStoredSentinels({ a: { _unserializable: true }, b: 'ok' }), { a: null, b: 'ok' })
+  assert.deepEqual(stripStoredSentinels({ keep: { x: 1, __private: 2 } }), { keep: { x: 1 } })
+  assert.equal(stripStoredSentinels('plain'), 'plain')
+  assert.deepEqual(stripStoredSentinels([{ nested: [{ logTruncated: true }] }]), [{ nested: [] }])
+})
+
+await test('钉住解析：分支形态钉住重建直通上游（不被 {true:…} 包装截留）', async () => {
+  const n1 = node('test.echo', '数据源')
+  const br1 = node('flow.branch', '判断一')
+  const br2 = node('flow.branch', '判断二')
+  const n2 = node('test.echo', '下游')
+  const graph = { nodes: [n1, br1, br2, n2], edges: [edge(n1, br1), edge(br1, br2, 'true'), edge(br2, n2, 'false')] }
+  const data = { result: { orderNo: 'A1', amount: 128 } }
+  const record = {
+    id: 'run_br_1',
+    startedAt: '2026-11-23T11:00:00.000Z',
+    context: {
+      nodeOutputs: {
+        [n1.id]: data,
+        [br1.id]: { true: data },
+        [br2.id]: { true: data }
+      }
+    }
+  }
+  const loadRecord = (runId: string) => (runId === 'run_br_1' ? (record as never) : null)
+
+  const single = resolvePinnedOutputs([{ nodeKey: br1.id, runId: 'run_br_1' }], graph, loadRecord)
+  const pin1 = single.pinnedOutputs[br1.id]
+  assert.ok(pin1)
+  assert.deepEqual(pin1.output, { true: data }, '输出保持分支包装形态（下游按路由收窄取端口值）')
+  assert.deepEqual(pin1.upstream, data, 'upstream 重建为分支前的完整数据（数据直通）')
+
+  const chained = resolvePinnedOutputs([{ nodeKey: br2.id, runId: 'run_br_1' }], graph, loadRecord)
+  assert.deepEqual(
+    chained.pinnedOutputs[br2.id]?.upstream,
+    data,
+    '分支链钉住一路穿透到非分支上游（与引擎 passthrough 链一致）'
+  )
+
+  const plain = resolvePinnedOutputs([{ nodeKey: n1.id, runId: 'run_br_1' }], graph, loadRecord)
+  assert.equal('upstream' in (plain.pinnedOutputs[n1.id] ?? {}), false, '非分支钉住不带 upstream 字段')
+
+  const lonely = resolvePinnedOutputs([{ nodeKey: br1.id, runId: 'run_br_1' }], { nodes: [br1], edges: [] }, loadRecord)
+  assert.equal(lonely.pinnedOutputs[br1.id]?.upstream, undefined, '分支是入口（无上游）时不伪造直通数据')
+})
+
+await test('钉住输出：分支形态钉住下游的兜底拿到直通上游而非 {true:…} 包装', async () => {
+  const calls: string[] = []
+  registry.register({
+    type: 'mock.pinBranchDown',
+    run: async (ctx: RunContext) => {
+      calls.push('down')
+      const fallback = (ctx.inputFallbacks ?? {}).input
+      return { passthrough: fallback ?? null, viaTemplate: resolveTemplate('{{run.result.orderNo}}', ctx) }
+    }
+  })
+
+  const br = node('flow.branch', '判断')
+  const down = node('mock.pinBranchDown', '下游')
+  const { opts } = baseOpts([br, down], [edge(br, down, 'true')])
+  const data = { result: { orderNo: 'A1' } }
+
+  const result = await runGraph({
+    ...opts,
+    pinnedOutputs: {
+      [br.id]: { output: { true: data }, upstream: data, runId: 'run_pin_br', pinnedAt: null }
+    }
+  })
+  assert.equal(result.status, 'success', result.error?.message)
+  const downOut = result.nodeOutputs[down.id] as Record<string, unknown>
+  assert.deepEqual(
+    downOut.passthrough,
+    data,
+    '下游 inputFallbacks.input 是直通上游数据，不是 {true:…} 包装'
+  )
+  assert.equal(downOut.viaTemplate, 'A1', 'run 根模板引用取到直通数据（收窄端口值）')
+  assert.deepEqual(calls, ['down'], '只有下游真实执行')
 })
 
 /* ---------------- 汇总 ---------------- */

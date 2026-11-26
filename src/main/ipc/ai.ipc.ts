@@ -7,6 +7,7 @@ import {
   zAiModifyCanvas,
   zAiRepair,
   zAiStopChat,
+  zAiSummarizeHistory,
   zAiTestConnection
 } from '@shared/schemas'
 import { testAiConnection } from '../services/ai.service'
@@ -17,7 +18,8 @@ import {
   generateWorkflowFromChat,
   modifyProjectCanvas,
   repairWorkflow,
-  stopChatGeneration
+  stopChatGeneration,
+  summarizeHistory
 } from '../services/ai-workflow.service'
 import { handle } from './handle'
 
@@ -27,6 +29,7 @@ export function registerAiIpc(): void {
   handle(CH.ai.stop, (payload) => ({ stopped: stopChatGeneration(payload.requestId) }), zAiStopChat)
   handle(CH.ai.enhancePrompt, (payload) => enhancePrompt(payload), zAiEnhancePrompt)
   handle(CH.ai.askContext, (payload) => answerContextQuestion(payload), zAiAskContext)
+  handle(CH.ai.summarizeHistory, (payload) => summarizeHistory(payload), zAiSummarizeHistory)
   handle(CH.ai.diagnoseRun, (payload) => diagnoseRun(payload), zAiDiagnose)
   handle(CH.ai.repairWorkflow, (payload) => repairWorkflow(payload), zAiRepair)
   handle(CH.ai.modifyCanvas, (payload) => modifyProjectCanvas(payload), zAiModifyCanvas)

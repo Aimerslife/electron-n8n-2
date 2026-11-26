@@ -277,6 +277,9 @@ export const api = {
     enhancePrompt: (payload: import('@shared/api').AiEnhancePayload) => invoke(CH.ai.enhancePrompt, payload),
     /** 编辑器内围绕当前画布的问答（返回纯文本） */
     askContext: (payload: import('@shared/api').AiAskContextPayload) => invoke(CH.ai.askContext, payload),
+    /** 聊天滚动摘要：把被历史窗口裁掉的旧轮次压缩成要点文本（后台低频调用，失败静默） */
+    summarizeHistory: (payload: import('@shared/api').AiSummarizeHistoryPayload) =>
+      invoke(CH.ai.summarizeHistory, payload),
     /** 结合最近一次失败运行与当前图的失败诊断（返回纯文本） */
     diagnoseRun: (payload: import('@shared/api').AiDiagnosePayload) => invoke(CH.ai.diagnoseRun, payload),
     /** 失败自愈：AI 产出修复后的完整草稿（normalize 已过，返回即可 diff + 落库） */

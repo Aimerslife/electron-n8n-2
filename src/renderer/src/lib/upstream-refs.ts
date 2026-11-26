@@ -9,6 +9,7 @@
  */
 import { api } from '@/lib/api'
 import { unwrapJsonForDisplay } from '@/lib/preview'
+import { stripLogSentinels } from '@/lib/log-sentinel'
 import type { Project } from '@shared/types'
 
 export type InputPortState =
@@ -55,6 +56,62 @@ export async function findWorkflowContext(
   return fallback
 }
 
+/** 分支节点输出形态：{true: payload} / {false: payload}（分支只判断不截留数据，引用侧要解包） */
+function isBranchOutput(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return 'true' in record || 'false' in record
+}
+
+/**
+ * 分支上游重建：直连上游是分支包装（{true:…}）时沿入边向上递归，
+ * 取分支**之前**的完整输出 —— 与引擎 passthrough 链对齐（分支只判断，
+ * 下游兜底拿到的是「绕过分支直连」的同一份数据）。depth 限制防环。
+ */
+function rebuildBranchUpstream(
+  sourceKey: string,
+  readOutput: (key: string) => unknown,
+  edges: Array<{ source: string; target: string }>,
+  depth = 0
+): unknown {
+  if (depth > 4) return undefined
+  const incoming = edges.filter((edge) => edge.target === sourceKey)
+  for (const edge of incoming) {
+    const output = readOutput(edge.source)
+    if (output === undefined) continue
+    if (!isBranchOutput(output)) return output
+    const rebuilt = rebuildBranchUpstream(edge.source, readOutput, edges, depth + 1)
+    if (rebuilt !== undefined) return rebuilt
+  }
+  return undefined
+}
+
+/**
+ * 分支直连上游的 input 装配：引擎对分支出边保留 sourceHandle（true/false 路由 key），
+ * input 端口值是选中出口的端口值本体；兜底（fullOutput）是重建的分支前完整数据，
+ * 不是 {true:…} 包装 —— 否则 {{input.result.x}} 这类引用在预览与回注里全部取空。
+ */
+function assembleBranchUpstream(
+  output: unknown,
+  sourceHandle: string | null | undefined,
+  sourceKey: string,
+  readOutput: (key: string) => unknown,
+  edges: Array<{ source: string; target: string }>
+): { input: unknown; fullOutput: Record<string, unknown> } {
+  const rebuilt = rebuildBranchUpstream(sourceKey, readOutput, edges)
+  let fullOutput: Record<string, unknown> = {}
+  if (rebuilt && typeof rebuilt === 'object' && !Array.isArray(rebuilt)) {
+    fullOutput = rebuilt as Record<string, unknown>
+  }
+  const handle = sourceHandle ?? ''
+  const record = output && typeof output === 'object' ? (output as Record<string, unknown>) : null
+  const portValue = handle && record && handle in record ? record[handle] : undefined
+  return {
+    input: portValue !== undefined ? portValue : rebuilt !== undefined ? rebuilt : fullOutput,
+    fullOutput
+  }
+}
+
 /** 解析目标节点的 input 端口在最近一次测试运行里的实际数据 */
 export async function loadInputPort(projectId: string, nodeKey: string): Promise<InputPortState> {
   const project = await api.project.get(projectId).catch(() => null)
@@ -71,18 +128,35 @@ export async function loadInputPort(projectId: string, nodeKey: string): Promise
   if (!project.lastTestRunId) return { status: 'no-run' }
 
   const detail = await api.log.detail(project.lastTestRunId).catch(() => null)
-  const outputs =
+  // 落库数据带日志截断哨兵（数组尾部的「…[其余 N 项已省略]」等），试运行回注
+  // 前必须清洗 —— 哨兵会伪装成数组元素，脚本遍历到就 item.xxx undefined（真机事故）
+  const outputs = stripLogSentinels(
     (detail?.record.context as { nodeOutputs?: Record<string, unknown> } | null)?.nodeOutputs ?? {}
+  ) as Record<string, unknown>
   if (!edges.some((edge) => edge.source in outputs)) return { status: 'no-run' }
 
   // 与引擎装配（composeProjectGraph → runner）相同的语义：画布连线传递上游**完整输出**，
   // input 即完整输出对象。存储边上的 sourceHandle 只是画布单锚点的挂载标签，
   // 不再表达「收窄到该端口」。
+  // 唯一例外是分支直连：分支出边的 sourceHandle 是引擎路由 key，input 是选中出口
+  // 的端口值，兜底走重建的「分支前完整数据」（数据直通，不被 {true:…} 包装截留）。
   let input: unknown
   let fullOutput: Record<string, unknown> = {}
   for (const edge of edges) {
     const output = stripSidecar(outputs[edge.source])
     if (output === undefined) continue
+    if (isBranchOutput(output)) {
+      const assembled = assembleBranchUpstream(
+        output,
+        edge.sourceHandle,
+        edge.source,
+        (key) => stripSidecar(outputs[key]),
+        project.canvas.edges
+      )
+      if (Object.keys(assembled.fullOutput).length) fullOutput = assembled.fullOutput
+      input = assembled.input
+      continue
+    }
     fullOutput = (output ?? {}) as Record<string, unknown>
     input = fullOutput
   }
@@ -109,8 +183,9 @@ async function loadBodyInputPort(
 
   if (!project.lastTestRunId) return { status: 'no-run' }
   const detail = await api.log.detail(project.lastTestRunId).catch(() => null)
-  const outputs =
+  const outputs = stripLogSentinels(
     (detail?.record.context as { nodeOutputs?: Record<string, unknown> } | null)?.nodeOutputs ?? {}
+  ) as Record<string, unknown>
   if (!outputs[forKey]) return { status: 'no-run' }
 
   const incoming = body.edges.filter((edge) => edge.target === innerKey)
@@ -130,16 +205,26 @@ async function loadBodyInputPort(
     }
   }
 
-  // 内部非首节点：取 body 上游节点的最近一轮输出
-  const sources = incoming
-    .map((edge) => edge.source)
-    .filter((source) => `${forKey}//${source}` in outputs)
-  if (!sources.length) return { status: 'no-run' }
+  // 内部非首节点：取 body 上游节点的最近一轮输出（分支直连同 loadInputPort 的解包规则）
+  const incomingEdges = incoming.filter((edge) => `${forKey}//${edge.source}` in outputs)
+  if (!incomingEdges.length) return { status: 'no-run' }
   let input: unknown
   let fullOutput: Record<string, unknown> = {}
-  for (const source of sources) {
-    const output = stripSidecar(outputs[`${forKey}//${source}`])
+  for (const edge of incomingEdges) {
+    const output = stripSidecar(outputs[`${forKey}//${edge.source}`])
     if (output === undefined) continue
+    if (isBranchOutput(output)) {
+      const assembled = assembleBranchUpstream(
+        output,
+        edge.sourceHandle,
+        edge.source,
+        (key) => stripSidecar(outputs[`${forKey}//${key}`]),
+        body.edges
+      )
+      if (Object.keys(assembled.fullOutput).length) fullOutput = assembled.fullOutput
+      input = assembled.input
+      continue
+    }
     fullOutput = (output ?? {}) as Record<string, unknown>
     input = fullOutput
   }

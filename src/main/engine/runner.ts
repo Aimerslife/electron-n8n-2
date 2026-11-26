@@ -23,6 +23,8 @@ import { HARD_TIMEOUT_MS } from './html2png-core'
 import { SPAWN_BUFFER_MS } from './sandbox'
 import { customNodeExecutor } from './executors/custom'
 import { pruneGraphToAncestors, resolveStopNodeKey } from './prune'
+import type { ResolvedPin } from './pinned'
+import { isBranchOutput } from './pinned'
 import {
   captureFailureScreenshot,
   captureNodeShot,
@@ -32,6 +34,19 @@ import {
   releaseRunBrowser
 } from './executors/browser'
 import { engineLog } from '../utils/logger'
+
+/**
+ * 节流缓冲的可中断睡眠：按 50ms 切片等待，随时响应「停止」。
+ * 只用于运行节奏（批次/轮次间隔），不参与超时与重试语义。
+ */
+async function pacingSleep(ms: number, signal: AbortSignal): Promise<void> {
+  let waited = 0
+  while (waited < ms && !signal.aborted) {
+    const slice = Math.min(50, ms - waited)
+    await new Promise<void>((resolve) => setTimeout(resolve, slice))
+    waited += slice
+  }
+}
 
 export interface RunGraphOptions {
   runId: string
@@ -60,6 +75,13 @@ export interface RunGraphOptions {
   /** 当前生效的环境变量（`{{env.KEY}}`） */
   env?: Record<string, string>
   concurrency?: number
+  /**
+   * 节点间隔（ms）：相邻调度批次之间的缓冲（0 = 不间隔，默认）。
+   * 「中间加载」节奏：批次之间稍作停顿，避免一次性全速推进把内存/CPU 打满。
+   */
+  nodeIntervalMs?: number
+  /** 循环轮次间隔（ms）：循环体相邻两轮之间的缓冲（0 = 不间隔，默认） */
+  loopIntervalMs?: number
   /**
    * 项目级失败策略（M6 6.2）：
    *  - continue-independent（默认）：失败节点的下游跳过，无依赖分支继续执行——v1.0 固有行为
@@ -99,6 +121,13 @@ export interface RunGraphOptions {
    */
   stopAtNodeKey?: string
   /**
+   * 钉住输出（方案 A「节点钉住输出」）：这些节点跳过真实执行，直接以历史运行的
+   * 输出喂下游（等价一次「虚拟执行成功」）。由 run.service 在开跑前把渲染层的
+   * 钉住引用解析成实际数据（见 engine/pinned），只有项目测试运行会传入。
+   * 只服务钉住节点的上游链会被整段剪掉（skipped），这就是「钉住下游、冻住上游」。
+   */
+  pinnedOutputs?: Record<string, ResolvedPin>
+  /**
    * 作用域变量（run）的初始值：循环体子图传当前迭代项 —— 体内 run 从它开始累积，
    * 外层 run 不进入体内；每轮迭代重新开始（新的子图 runGraph = 新的作用域）。
    */
@@ -115,6 +144,12 @@ export interface RunGraphOptions {
    * 循环体子图必须复用它：内嵌浏览器会话就挂在 vars 上，每次迭代重开浏览器既慢又丢登录态。
    */
   sharedVars?: Record<string, unknown>
+  /**
+   * 运行实例级共享全局变量（`$Global.名字`）：HTTP 输出映射「暴露」写入，
+   * 同一次运行的所有子图（嵌套工作流 / 循环体 / 子项目）必须透传**同一引用**，
+   * 保证上游工作流暴露的变量在下游工作流可见。未传时以空对象作为实例起点。
+   */
+  globals?: Record<string, unknown>
   /**
    * 父图变量快照（子工作流只读带入，不回写）。
    *
@@ -438,6 +473,10 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       ? { ...(options.runSeed as Record<string, unknown>) }
       : {}
 
+  // 运行实例级共享全局变量（$Global 根）：本图所有节点共用同一对象；
+  // 外层传入时原样引用（嵌套/循环体透传同一实例），未传则自建（顶层运行=实例起点）
+  const globals: Record<string, unknown> = options.globals ?? {}
+
   const remaining = new Map<string, number>()
   nodes.forEach((node) => remaining.set(node.id, indegree.get(node.id) ?? 0))
 
@@ -537,6 +576,11 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       topLevelCanvas: options.topLevelCanvas === true,
       // 作用域变量快照：本图内此前已执行节点的输出（run 的局部变量语义）
       runScope: { ...runScope },
+      // 运行实例级共享全局变量（$Global 根）：图级单例对象，节点间/子图间共享
+      globals,
+      // 运行节奏属于「整次运行」：编排执行器据此透传，内层图保持同一节流
+      nodeIntervalMs: options.nodeIntervalMs,
+      loopIntervalMs: options.loopIntervalMs,
       // 循环体迭代项：脚本 `$item`（体外为 undefined → 沙盒里是 null）
       item: options.iteratedItem,
       itemIndex: options.iteratedIndex,
@@ -664,9 +708,15 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       const results: Array<{ index: number; ok: boolean; output?: unknown; error?: string }> = []
       let last: RunGraphResult | null = null
 
+      const loopGapMs = Math.max(0, options.loopIntervalMs ?? 0)
       for (let index = 0; index < items.length; index += 1) {
         if (signal.aborted) break
         await pauseGate.wait()
+
+        // 循环轮次间隔：相邻两轮之间留缓冲，削平长循环的资源峰值（点停止立即中断）
+        if (index > 0 && loopGapMs > 0 && !signal.aborted) {
+          await pacingSleep(loopGapMs, signal)
+        }
 
         // 对象型迭代项注入 __index（双下划线 = 引擎旁挂约定，编辑器预览会剥除）：
         // 循环体内 browser 节点可用 {{run.__index}} 做按序定位（左右两块的行号联动），
@@ -710,12 +760,17 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
           popupPolicy: options.popupPolicy,
           env: options.env,
           concurrency: 1,
+          // 循环体子图沿用同一套运行节奏：体内批次间/嵌套轮次间都保持节流
+          nodeIntervalMs: options.nodeIntervalMs,
+          loopIntervalMs: options.loopIntervalMs,
           initialInput: item,
           initialInputFallback: item,
           signal,
           pauseGate,
           sharedVars: runVars,
           keepBrowserSession: true,
+          // 全局变量同一引用穿透循环体：体内暴露的变量外层立即可见（同一运行实例）
+          globals,
           onEvent,
           onNodeLog: options.onNodeLog
         })
@@ -990,9 +1045,87 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
     }
   }
 
+  /**
+   * ── 钉住输出预置 · 剪枝（方案 A「节点钉住输出」）──────────────────────
+   * 钉住节点跳过真实执行（下方预置块），它们不消费任何真实上游数据。
+   * 于是一个非钉住节点若所有下游路径都汇进钉住节点（没有任何路径能到达
+   * 非钉住节点），它的产出无人消费 —— 整段标记 skipped：
+   * 这正是「钉住下游、冻住上游」的调度含义（n8n 同款心智）。
+   * 必须在 ready 初始化之前落状态，否则被剪的入度为 0 节点会混进首批队列。
+   */
+  const pinnedMap = options.pinnedOutputs
+  const pinnedIds = new Set<string>()
+  if (pinnedMap) for (const node of nodes) if (pinnedMap[node.id]) pinnedIds.add(node.id)
+  const prunedIds: string[] = []
+  if (pinnedIds.size) {
+    const pinOutgoing = new Map<string, string[]>()
+    for (const edge of edges) {
+      const list = pinOutgoing.get(edge.source)
+      if (list) list.push(edge.target)
+      else pinOutgoing.set(edge.source, [edge.target])
+    }
+    /** 从 start（不含）出发的下游是否触及钉住节点（触不到钉住节点的产出没人等） */
+    const touchesPinned = (start: string): boolean => {
+      const visited = new Set<string>([start])
+      const queue = [...(pinOutgoing.get(start) ?? [])]
+      while (queue.length) {
+        const id = queue.shift()!
+        if (visited.has(id)) continue
+        visited.add(id)
+        if (pinnedIds.has(id)) return true
+        for (const next of pinOutgoing.get(id) ?? []) queue.push(next)
+      }
+      return false
+    }
+    /**
+     * 剪枝不动点：非钉住节点 X 被剪 ⇔ X 的下游能汇进钉住节点，
+     * 且 X 的全部出边都指向「钉住节点或已被剪的节点」（没有任何活消费者）。
+     * 剪一个节点会让它上游的「活消费者」判断跟着变，所以迭代到收敛 ——
+     * 例：A→B→C(钉住)，剪 C 后 B 无活下游也随之剪掉，再轮到 A。
+     * 画布顶层图已验证无环，迭代必然收敛；规模小（画布节点数），开销可忽略。
+     */
+    const prunedSet = new Set<string>()
+    let changed = true
+    while (changed) {
+      changed = false
+      for (const node of nodes) {
+        if (pinnedIds.has(node.id) || prunedSet.has(node.id)) continue
+        if (!touchesPinned(node.id)) continue
+        const hasLiveConsumer = (pinOutgoing.get(node.id) ?? []).some(
+          (target) => !pinnedIds.has(target) && !prunedSet.has(target)
+        )
+        if (!hasLiveConsumer) {
+          prunedSet.add(node.id)
+          prunedIds.push(node.id)
+          nodeStatuses[node.id] = 'skipped'
+          emit({
+            type: 'node:failed',
+            nodeKey: node.id,
+            nodeName: node.name,
+            status: 'skipped',
+            message: '下游输出已钉住，该节点无需真实执行'
+          })
+          options.onNodeLog(node.id, node.name, '下游输出已钉住，该节点被跳过')
+          changed = true
+        }
+      }
+    }
+  }
+
   // Kahn 拓扑推进：入度为 0 的节点按并发上限批量执行
+  // （已剪枝的钉住上游此刻已是 skipped，不进首批队列）
   const concurrency = Math.max(1, options.concurrency ?? 1)
-  const ready = nodes.filter((node) => (remaining.get(node.id) ?? 0) === 0).map((n) => n.id)
+  // 运行节奏：批次之间的缓冲（0 = 不间隔，行为与旧版一致）
+  const nodeGapMs = Math.max(0, options.nodeIntervalMs ?? 0)
+  const ready = nodes
+    .filter(
+      (node) =>
+        (remaining.get(node.id) ?? 0) === 0 &&
+        nodeStatuses[node.id] === 'pending' &&
+        // 钉住节点不进真实调度（入度 0 的钉住节点若入队会被真实执行，与虚拟执行双重推进下游）
+        !pinnedIds.has(node.id)
+    )
+    .map((n) => n.id)
   const skipped = new Set<string>()
 
   /** 一条边的入度释放：归零即入队 */
@@ -1003,6 +1136,65 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
     remaining.set(edge.target, decreased)
     if (decreased <= 0 && nodeStatuses[edge.target] === 'pending' && !skipped.has(edge.target)) {
       ready.push(edge.target)
+    }
+  }
+
+  /**
+   * ── 钉住输出预置 · 虚拟执行成功 ─────────────────────────────────────
+   * 钉住节点不进调度队列：直接写入历史输出、合并作用域变量、落成功态，
+   * 再放行它的全部出边 —— 下游按普通调度拿到钉住数据，
+   * 与真实执行的差异只剩 durationMs=0 和事件 message 的来源标注。
+   */
+  if (pinnedIds.size) {
+    for (const id of prunedIds) skipped.add(id)
+    for (const node of nodes) {
+      const pin = pinnedMap?.[node.id]
+      if (!pin) continue
+      const output = pin.output as NodeOutput
+      nodeOutputs[node.id] = output
+      // 分支形态钉住：补挂直通上游，下游 inputFallbacks 不被 {true:…} 包装截留
+      // （真实执行时 branchExecutor 输出旁挂 __upstream 由 takePassthrough 摘走，虚拟执行无此环节）
+      if (isBranchOutput(output) && pin.upstream !== undefined) {
+        passthroughByNode.set(node.id, pin.upstream)
+      }
+      emit({
+        type: 'node:start',
+        nodeKey: node.id,
+        nodeName: node.name,
+        status: 'running',
+        payload: { inputs: {} },
+        message: '已钉住：跳过真实执行'
+      })
+      // 作用域合并与真实成功同一套规则：分支 / 循环只产控制信号，不参与变量累积
+      if (
+        output &&
+        typeof output === 'object' &&
+        !Array.isArray(output) &&
+        node.type !== 'flow.branch' &&
+        node.type !== 'flow.loop'
+      ) {
+        for (const [key, value] of Object.entries(output as Record<string, unknown>)) {
+          if (key.startsWith('__')) continue
+          runScope[key] = value
+          if (value && typeof value === 'object' && !Array.isArray(value)) {
+            for (const [field, fieldValue] of Object.entries(value as Record<string, unknown>)) {
+              if (!field.startsWith('__')) runScope[field] = fieldValue
+            }
+          }
+        }
+      }
+      nodeStatuses[node.id] = 'success'
+      emit({
+        type: 'node:success',
+        nodeKey: node.id,
+        nodeName: node.name,
+        status: 'success',
+        durationMs: 0,
+        payload: summarize(output),
+        message: `钉住数据来自 ${pin.runId}${pin.pinnedAt ? ` @ ${pin.pinnedAt}` : ''}`
+      })
+      options.onNodeLog(node.id, node.name, `已钉住：跳过真实执行，使用 ${pin.runId} 的历史输出喂下游`)
+      for (const edge of edges) if (edge.source === node.id) advance(edge)
     }
   }
 
@@ -1135,6 +1327,15 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       }
 
       matched.forEach(advance)
+    }
+
+    /**
+     * 运行节奏节流（批次之间）：上一批处理完、下一批启动前留缓冲，
+     * 形成「中间加载」的渐进推进——首批发跑、后续批缓行，削平内存/CPU 峰值。
+     * 还有下一批才睡（最后一轮不白等）；睡眠按切片轮询 signal，点停止立即中断。
+     */
+    if (nodeGapMs > 0 && ready.length > 0 && !signal.aborted) {
+      await pacingSleep(nodeGapMs, signal)
     }
   }
 

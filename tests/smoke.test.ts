@@ -177,7 +177,7 @@ test('resolveTemplate：env / vars 分支与未解析占位符', () => {
   assert.equal(resolveTemplate('{{input.missing}}', ctx), '{{input.missing}}')
 })
 
-test('resolveTemplate：统一语义下 input 只取工作流入参，run 是本节点最近的数据', () => {
+test('resolveTemplate：工作流内部 input 恒为图级入参，run 是本节点最近的数据', () => {
   const ctx = ctxOf({
     inputs: { input: 200 },
     inputFallbacks: { input: { status: 200 } },
@@ -189,6 +189,24 @@ test('resolveTemplate：统一语义下 input 只取工作流入参，run 是本
   assert.equal(resolveTemplate('{{run}}', ctx), '200')
   assert.equal(resolveTemplate('{{run.status}}', ctx), '200')
   assert.equal(resolveTemplate('{{run.orderNo}}', ctx), '{{run.orderNo}}')
+})
+
+test('resolveTemplate：画布顶层 input = 全局数据（上游完整输出优先，端口兜底，入参终兜）', () => {
+  const ctx = ctxOf({
+    topLevelCanvas: true,
+    inputs: { input: { orderNo: 'A1' } },
+    inputFallbacks: { input: { result: { orderNo: 'FULL', order_list: [1, 2] } } },
+    runInput: { orderNo: 'RUN-IN' }
+  })
+  // 上游完整输出优先：不随连线收窄变化
+  assert.equal(resolveTemplate('{{input.result.orderNo}}', ctx), 'FULL')
+  assert.equal(resolveTemplate('{{input.result.order_list}}', ctx), JSON.stringify([1, 2]))
+  // 裸 input = 上游完整输出本体
+  assert.equal(resolveTemplate('{{input}}', ctx), JSON.stringify({ result: { orderNo: 'FULL', order_list: [1, 2] } }))
+  // 完整输出里没有的字段落到端口收窄值
+  assert.equal(resolveTemplate('{{input.orderNo}}', ctx), 'A1')
+  // 两处都没有时兜图级入参；仍没有则保留原文
+  assert.equal(resolveTemplate('{{input.missing}}', ctx), '{{input.missing}}')
 })
 
 /* ---------------- 环境变量 ---------------- */

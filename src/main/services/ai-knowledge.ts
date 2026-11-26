@@ -10,9 +10,12 @@
  *
  * 业务语义（AI 无法自己推断的部分）由用户维护，同样实时读取：
  *  - 项目的「描述」字段（新建项目/项目列表可填）；
- *  - 工作流的名称、标签、以及 AI 卡片目标（card.goal，聊天页生成卡片时写入）。
+ *  - 工作流的名称、标签、以及 AI 卡片目标（card.goal，聊天页生成卡片时写入）；
+ *  - 工作流的输出端口 key（outputsOf 回调）与 HTTP 节点的 URL —— 写连线
+ *    sourceHandle、items 表达式、判断「这个工作流到底请求了什么」的事实依据，
+ *    不再让模型凭名称猜。
  */
-import type { Project, ProjectCanvas, ProjectCanvasNode, WorkflowGraph, WorkflowSummary } from '@shared/types'
+import type { PortDef, Project, ProjectCanvas, ProjectCanvasNode, WorkflowGraph, WorkflowSummary } from '@shared/types'
 
 /** 知识文本整体体积闸门（字符）。超出则尾部截断 —— 防 token 爆炸 */
 export const KNOWLEDGE_MAX_CHARS = 8_000
@@ -54,7 +57,14 @@ function workflowIdentity(item: WorkflowSummary): string {
 function composeLine(draft: WorkflowGraph | null): string | null {
   if (!draft?.nodes?.length) return null
   const nameOf = new Map<string, string>()
-  for (const node of draft.nodes) nameOf.set(node.id, `${node.name}(${node.type})`)
+  for (const node of draft.nodes) {
+    // HTTP 节点带上请求 URL（截 100 字符）：AI 判断「这一步访问了什么接口」的事实
+    const url = node.type === 'http.request' && typeof node.config?.url === 'string' ? node.config.url.trim() : ''
+    nameOf.set(
+      node.id,
+      url ? `${node.name}(${node.type} ${url.slice(0, 100)})` : `${node.name}(${node.type})`
+    )
+  }
   // 沿连线走链：入度>0 且有上游的节点按边序接龙，剩余节点按数组序补尾
   const hasUpstream = new Set(draft.edges.map((edge) => edge.target))
   const heads = draft.nodes.filter((node) => !hasUpstream.has(node.id)).map((node) => node.id)
@@ -77,6 +87,12 @@ function composeLine(draft: WorkflowGraph | null): string | null {
   }
   const text = chains.join('；')
   return text ? `组成：${text}` : null
+}
+
+/** 输出端口定义 → 「端口」一行：下游连线 sourceHandle 与 items 表达式首键的事实依据 */
+function portsLine(outputs: PortDef[] | null | undefined): string | null {
+  const ports = (outputs ?? []).map((port) => `${port.key}:${port.dataType}`)
+  return ports.length ? `端口：输出 ${ports.join('、')}` : null
 }
 
 /** 控制节点标签（for 带迭代表达式，if 带条件表达式） */
@@ -136,13 +152,29 @@ export interface ProjectKnowledgeInput {
   workflows: WorkflowSummary[]
   /** 只会对画布引用的工作流调用；返回 null 表示草稿为空/读不到 */
   draftOf: (workflowId: string) => WorkflowGraph | null
+  /**
+   * 工作流级输出端口定义（key+dataType，来自草稿末端节点）。只对画布引用的工作流
+   * 调用；缺省/返回 null = 不注入端口行。给模型「这个工作流的输出能连什么、
+   * items 表达式首键是什么」的事实，避免凭名称猜。
+   */
+  outputsOf?: (workflowId: string) => PortDef[] | null
+  /**
+   * 聊天页当前关联（选中）的项目：置顶完整展开，并在头部显式告知模型「默认围绕它
+   * 回答与编排」；其余项目仅列名一行（不展开画布），既聚焦又控制体积。
+   * 缺省 = 全部项目平铺（旧行为）。
+   */
+  focusProjectId?: string | null
 }
 
 /** 组装知识文本。返回空字符串表示「无可说的知识」，调用方应跳过注入 */
 export function buildProjectKnowledgeText(input: ProjectKnowledgeInput): string {
   const { workflows, draftOf } = input
-  const projects = input.projects.slice(0, MAX_PROJECTS)
-  if (!projects.length && !workflows.length) return ''
+  // 聚焦项目在全量里找（不受 MAX_PROJECTS 截断影响），找不到 = 未关联或已删，回落平铺
+  const focus = input.focusProjectId
+    ? (input.projects.find((project) => project.id === input.focusProjectId) ?? null)
+    : null
+  const projects = input.projects.filter((project) => project !== focus).slice(0, MAX_PROJECTS)
+  if (!projects.length && !workflows.length && !focus) return ''
 
   const labelById = new Map<string, string>()
   for (const item of workflows) labelById.set(item.id, item.name)
@@ -150,24 +182,33 @@ export function buildProjectKnowledgeText(input: ProjectKnowledgeInput): string 
 
   // 画布引用的工作流给「组成」详情（跨项目去重）；其余归入散装清单
   const referenced = new Set<string>()
-  const lines: string[] = ['【项目知识】以下是当前全部项目与工作流库的实时结构，回答与编排时必须与此一致。']
-
-  for (const project of projects) {
+  const header = (project: Project): string => {
     const triggers =
       project.triggerType === 'cron' && project.cronExpr
         ? `定时 ${project.cronExpr}${project.scheduleArmed ? ' 已启用' : ''}`
         : '手动触发'
     const status = project.status === 'published' ? '已发布' : '草稿'
-    const nodeTotal = countCanvasNodes(project.canvas)
-    lines.push(`■ 项目「${project.name}」（${status} · ${triggers} · ${nodeTotal} 节点）`)
+    return `■ 项目「${project.name}」（${status} · ${triggers} · ${countCanvasNodes(project.canvas)} 节点）`
+  }
+  const lines: string[] = [
+    focus
+      ? `【项目知识】用户当前选中的项目是「${focus.name}」——回答与编排默认围绕它进行。以下是实时结构，必须与此一致。`
+      : '【项目知识】以下是当前全部项目与工作流库的实时结构，回答与编排时必须与此一致。'
+  ]
+  const pushProject = (project: Project, withCanvas: boolean): void => {
+    lines.push(header(project))
     const desc = project.description?.trim()
     if (desc) lines.push(`  业务说明：${desc}`)
-    if (project.canvas?.nodes?.length) {
+    if (withCanvas && project.canvas?.nodes?.length) {
       lines.push('  编排：')
       lines.push(...canvasFlowText(project.canvas, labelOf, '    '))
       for (const id of collectReferencedWorkflowIds(project.canvas)) referenced.add(id)
     }
   }
+
+  // 聚焦项目置顶完整展开；其余项目仅列名 + 业务说明（不展开编排，省 token 保持聚焦）
+  if (focus) pushProject(focus, true)
+  for (const project of projects) pushProject(project, !focus)
 
   // 画布引用工作流的组成详情（跨项目去重）
   const detailLines: string[] = []
@@ -176,6 +217,8 @@ export function buildProjectKnowledgeText(input: ProjectKnowledgeInput): string 
     const rows = [`${item.name}（${workflowIdentity(item)}）`]
     const compose = composeLine(draftOf(item.id))
     if (compose) rows.push(`  ${compose}`)
+    const ports = portsLine(input.outputsOf?.(item.id))
+    if (ports) rows.push(`  ${ports}`)
     detailLines.push(`● ${rows.join('\n  ')}`)
   }
   if (detailLines.length) {
@@ -190,9 +233,11 @@ export function buildProjectKnowledgeText(input: ProjectKnowledgeInput): string 
     for (const item of loose) lines.push(`- ${item.name}（${workflowIdentity(item)}）`)
   }
 
+  // 聚焦模式预算翻倍：只展开一个项目，宁可多注入上下文，也不要组成/端口这些语义段被拦腰截断
+  const budget = focus ? KNOWLEDGE_MAX_CHARS * 2 : KNOWLEDGE_MAX_CHARS
   const text = lines.join('\n')
-  if (text.length > KNOWLEDGE_MAX_CHARS) {
-    return `${text.slice(0, KNOWLEDGE_MAX_CHARS)}\n…（项目知识过长已截断）`
+  if (text.length > budget) {
+    return `${text.slice(0, budget)}\n…（项目知识过长已截断）`
   }
   return text
 }

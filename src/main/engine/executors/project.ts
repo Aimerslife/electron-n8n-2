@@ -93,6 +93,9 @@ export const projectRefExecutor: NodeExecutor = {
         // 子项目内每个工作流各有自己的环境变量，由 flow.workflow 执行器注入
         env: {},
         concurrency: 1,
+        // 运行节奏属于「整次运行」：内层图保持同一节流（批次间/循环轮次间缓冲）
+        nodeIntervalMs: ctx.nodeIntervalMs,
+        loopIntervalMs: ctx.loopIntervalMs,
         initialInput: ctx.inputs.input,
         /**
          * 子项目的「工作流入参」= 外层喂给它的数据（与 initialInput 同源）。
@@ -108,6 +111,8 @@ export const projectRefExecutor: NodeExecutor = {
         initialInputFallback: ctx.inputFallbacks?.input,
         // 循环体内的子项目：迭代项继续下传（子项目里的工作流脚本 $item 可见）
         iteratedItem: ctx.item,
+        // 全局变量同一引用穿透子项目：同一运行实例内共享 $Global
+        globals: ctx.globals,
         signal: ctx.signal,
         // 暂停的唯一入口是整次运行：wait 挂起 + onPause 立即打断一并转发（同 flow.workflow）
         pauseGate: { wait: ctx.waitIfPaused, onPause: ctx.onPauseRequest },

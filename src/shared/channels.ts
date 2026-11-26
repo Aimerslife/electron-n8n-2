@@ -136,6 +136,8 @@ export const CH = {
     enhancePrompt: 'ai:enhancePrompt',
     /** 编辑器内围绕当前画布的问答（纯文本回答） */
     askContext: 'ai:askContext',
+    /** 聊天滚动摘要：把被历史窗口裁掉的旧轮次压缩成要点文本（渲染层低频调用） */
+    summarizeHistory: 'ai:summarizeHistory',
     /** 结合最近一次失败运行与当前图的失败诊断（纯文本回答） */
     diagnoseRun: 'ai:diagnoseRun',
     /** 失败自愈：AI 产出修复后的完整草稿（渲染层 diff 预览 + 一键应用） */

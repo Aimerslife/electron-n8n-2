@@ -219,6 +219,15 @@ export const zStartRun = z.object({
   input: z.unknown().optional(),
   /** 上游完整输出：zod 默认会剥掉未声明的键，漏声明等于静默丢参数 */
   inputFallback: z.unknown().optional(),
+  /** 钉住输出引用（仅项目测试运行生效）：同因，zod 漏声明 = 钉住整体静默失效 */
+  pins: z
+    .array(
+      z.object({
+        nodeKey: z.string().min(1),
+        runId: z.string().min(1)
+      })
+    )
+    .optional(),
   stopAtNodeKey: z.string().min(1).optional(),
   headless: z.boolean().optional()
 })
@@ -243,6 +252,8 @@ export const zAiGenerateWorkflow = z.object({
   requestId: z.string().min(8).max(80).optional(),
   /** 聊天页临时选择的模型（不传 = 跟随设置页默认） */
   model: z.string().min(1).max(120).optional(),
+  /** 聊天页当前关联（选中）的项目 id：项目知识块据此聚焦注入（置顶展开，其余项目仅列名） */
+  projectId: z.string().min(1).max(64).optional(),
   history: z.array(zAiWorkflowTurn).min(1).max(30),
   currentGraph: z
     .object({
@@ -261,7 +272,16 @@ export const zAiGenerateWorkflow = z.object({
         .array(z.object({ source: z.string().min(1), target: z.string().min(1) }))
         .max(300)
     })
-    .optional()
+    .optional(),
+  /** 滚动摘要（P1-1）：被历史窗口裁掉的早期对话压缩文本，主进程注入 system 与 history 之间 */
+  digest: z.string().min(1).max(4_000).optional()
+})
+
+/** 聊天滚动摘要生成：新增溢出轮次 + 上一份摘要（增量压缩基数） */
+export const zAiSummarizeHistory = z.object({
+  turns: z.array(zAiWorkflowTurn).min(1).max(40),
+  previousDigest: z.string().min(1).max(4_000).optional(),
+  model: z.string().min(1).max(120).optional()
 })
 
 /** 中止聊天生成：requestId 必须与 generateWorkflow 调用时一致 */
@@ -279,6 +299,7 @@ export const zAiEnhancePrompt = z.object({
 export const zAiAskContext = z.object({
   question: z.string().min(1).max(4_000),
   workflowName: z.string().max(120),
+  workflowId: z.string().min(1).max(120).optional(),
   graph: z.object({
     nodes: z
       .array(
@@ -547,6 +568,12 @@ export const zSettingPatch = z
     maxPagesPerProject: z.number().int().min(1).max(64),
     /** 节点并行度：1=串行（默认），上限 8 防止把机器打满 */
     maxNodeConcurrency: z.number().int().min(1).max(8),
+    /** 节点间隔（ms）：相邻批次之间的缓冲，0 = 不间隔 */
+    nodeIntervalMs: z.number().int().min(0).max(60_000),
+    /** 循环轮次间隔（ms）：循环体相邻两轮之间的缓冲，0 = 不间隔 */
+    loopIntervalMs: z.number().int().min(0).max(60_000),
+    /** 运行结束桌面提醒：主窗口收起时弹出（自绘 toast，见 main/services/run-notify.ts） */
+    runNotify: z.boolean(),
     memoryLimitMb: z.number().int().min(0),
     memoryPolicy: z.enum(['warn', 'stop']),
     headless: z.boolean(),

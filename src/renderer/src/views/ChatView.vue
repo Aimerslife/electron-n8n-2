@@ -140,42 +140,79 @@
       </UiButton>
     </header>
 
-    <!-- 工作流卡片栏：每张卡 = 状态点 + 业务目标 + 步数的一枚小 chip，
-         hover 显示编辑/打开/删除；选中后聊天上下文即这张卡片 -->
+    <!-- 卡片栏：archify 风格节点卡 = 类型图标 + 名称（仅名称，状态信息收进 tooltip），
+         类型定色（page 青 / http 蓝 / script 紫 / 控制流琥珀），卡片间箭头连线示意流向；
+         工作流卡 hover 显示编辑/重命名/打开/删除、双击重命名，选中后聊天上下文即这张卡片；
+         控制流卡（循环/条件）仅展示，点击跳项目画布编辑 -->
     <div class="flex-none border-b border-hairline bg-surface px-6 py-2">
-      <div ref="railRef" class="card-rail mx-auto flex w-full max-w-[1280px] items-center gap-2" @wheel="onRailWheel">
-        <button class="card-new flex-none" :disabled="pending" @click="openCreateCard">
-          <UiIcon name="plus" size="12" />
-          {{ t('aiCard.new') }}
+      <div ref="railRef" class="card-rail mx-auto flex w-full items-center gap-2" @wheel="onRailWheel">
+        <button class="card-new flex-none" :disabled="pending" :title="t('aiCard.new')" @click="openCreateCard">
+          <UiIcon name="plus" size="14" />
         </button>
-        <div
-          v-for="card in visibleCards"
-          :key="card.id"
-          class="card-chip"
-          :class="{
-            'card-chip--active': card.id === selectedCardId,
-            'card-chip--empty': card.nodeCount === 0
-          }"
-          role="button"
-          tabindex="0"
-          :title="cardStatusText(card)"
-          @click="selectedCardId = selectedCardId === card.id ? null : card.id"
-          @keydown.enter="selectedCardId = selectedCardId === card.id ? null : card.id"
-        >
-          <span class="card-status" :class="cardStatusClass(card)" />
-          <span class="card-chip__title">{{ card.card?.goal || card.name }}</span>
-          <span v-if="card.card" class="card-chip__steps">{{ t('aiCard.stepCount', { n: card.card.steps.length }) }}</span>
-          <span class="chip-actions flex-none" @click.stop>
-            <UiIconButton icon="pencil" size="xs" :title="t('aiCard.edit')" @click="openEditCard(card)" />
-            <UiIconButton
-              icon="external-link"
-              size="xs"
-              :title="t('aiCard.openWorkflow')"
-              @click="openWorkflow(card.id)"
-            />
-            <UiIconButton icon="trash" size="xs" :title="t('aiCard.remove')" @click="removeConfirmId = card.id" />
+        <template v-for="(item, index) in visibleCards" :key="item.key">
+          <!-- 连线：卡片之间细线+箭头，纯示意（顺序即画布编排顺序/列表顺序） -->
+          <span v-if="index > 0" class="card-link flex-none" aria-hidden="true">
+            <span class="card-link__line" />
+            <UiIcon name="arrow-right" size="10" />
           </span>
-        </div>
+          <!-- 控制流卡：循环节点/条件节点，点击进项目画布 -->
+          <div
+            v-if="item.kind === 'control'"
+            class="flow-card flow-card--control flex-none"
+            role="button"
+            tabindex="0"
+            :title="controlCardTitle(item)"
+            @click="router.push(`/project/${linkedProject?.id}`)"
+            @keydown.enter="router.push(`/project/${linkedProject?.id}`)"
+          >
+            <span class="flow-card__icon">
+              <UiIcon :name="item.controlType === 'for' ? 'sync' : 'share-alt'" size="12" />
+            </span>
+            <span class="flow-card__name">{{ item.controlType === 'for' ? t('aiCard.controlLoop') : t('aiCard.controlIf') }}</span>
+          </div>
+          <!-- 工作流卡：类型图标 + 名称 -->
+          <div
+            v-else
+            class="flow-card"
+            :class="[`flow-card--${item.card.type}`, { 'flow-card--active': item.card.id === selectedCardId, 'flow-card--empty': item.card.nodeCount === 0 }]"
+            role="button"
+            tabindex="0"
+            :title="cardStatusText(item.card)"
+            @click="selectedCardId = selectedCardId === item.card.id ? null : item.card.id"
+            @keydown.enter="selectedCardId = selectedCardId === item.card.id ? null : item.card.id"
+            @dblclick.stop="startRename(item.card)"
+          >
+            <span class="flow-card__icon"><UiIcon :name="typeIcon(item.card.type)" size="12" /></span>
+            <input
+              v-if="renamingId === item.card.id"
+              :ref="focusRenameInput"
+              v-model="renameDraft"
+              class="flow-card__rename"
+              title=""
+              @click.stop
+              @keydown.enter.prevent="commitRename(item.card)"
+              @keydown.esc="cancelRename"
+              @blur="commitRename(item.card)"
+            />
+            <span v-else class="flow-card__name">{{ item.card.name }}</span>
+            <span class="chip-actions flex-none" @click.stop>
+              <UiIconButton icon="pencil" size="xs" :title="t('aiCard.edit')" @click="openEditCard(item.card)" />
+              <UiIconButton icon="pen-line" size="xs" :title="t('aiCard.rename')" @click="startRename(item.card)" />
+              <UiIconButton
+                icon="external-link"
+                size="xs"
+                :title="t('aiCard.openWorkflow')"
+                @click="openWorkflow(item.card.id)"
+              />
+              <UiIconButton
+                icon="trash"
+                size="xs"
+                :title="t('aiCard.remove')"
+                @click="removeConfirmId = item.card.id"
+              />
+            </span>
+          </div>
+        </template>
         <p v-if="linkedProject && !visibleCards.length" class="card-rail__empty m-0 flex-none">
           {{ t('aiCard.projectEmpty', { name: linkedProject.name }) }}
         </p>
@@ -194,8 +231,8 @@
       <UiButton variant="primary" size="sm" @click="goSettings">{{ t('aiWorkflow.goToSettings') }}</UiButton>
     </div>
 
-    <!-- 消息流 -->
-    <div ref="bodyRef" class="min-h-0 flex-1 overflow-y-auto">
+    <!-- 消息流（chat-msg-area：正文可框选复制，见样式区） -->
+    <div ref="bodyRef" class="chat-msg-area min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto flex w-full max-w-[780px] flex-col gap-6 px-6 py-6">
         <!-- 空态：居中大标题（ChatGPT 式开场） -->
         <div v-if="!turns.length && configured !== false" class="flex flex-col items-center gap-2 pt-[14vh] text-center">
@@ -284,16 +321,28 @@
           <!-- AI 回复：无气泡平铺排版（Markdown 渲染）；工作流结果 = 说明平铺 + 轻量工作流条 -->
           <div v-else class="group min-w-0 max-w-full self-start">
             <template v-if="turn.result">
-              <div class="ai-prose" v-html="renderMarkdown(turn.result.summary)" />
+              <!-- 工具查询轨迹：本轮生成前模型查了库内数据（只读工具），透明展示来源依据 -->
+              <div v-if="turn.toolCalls?.length" class="tool-steps tool-steps--history">
+                <span class="tool-steps__title">{{ t('aiWorkflow.toolLookup') }}</span>
+                <div v-for="(step, i) in turn.toolCalls" :key="i" class="tool-steps__item">
+                  <UiIcon name="search" size="11" class="flex-none" />
+                  <span class="min-w-0 flex-1 truncate">{{ step.name }} · {{ step.summary }}</span>
+                </div>
+              </div>
+              <!-- 直答轮：模型判断无需生成流程（纯提问/闲聊），直接渲染文本回答 -->
+              <div v-if="turn.result.reply" class="ai-prose" v-html="renderMarkdown(turn.result.reply)" />
+              <div v-else class="ai-prose" v-html="renderMarkdown(turn.result.summary)" />
               <div class="wf-line">
-                <span class="wf-line__name">{{ turn.result.name }}</span>
-                <span class="wf-line__type">{{ turn.result.type }}</span>
-                <span v-if="turn.result.steps?.length" class="wf-line__meta">{{
-                  t('aiCard.stepCount', { n: turn.result.steps.length })
-                }}</span>
-                <span v-else class="wf-line__meta">{{
-                  t('aiWorkflow.nodeCount', { count: turn.result.graph.nodes.length })
-                }}</span>
+                <template v-if="!turn.result.reply">
+                  <span class="wf-line__name">{{ turn.result.name }}</span>
+                  <span class="wf-line__type">{{ turn.result.type }}</span>
+                  <span v-if="turn.result.steps?.length" class="wf-line__meta">{{
+                    t('aiCard.stepCount', { n: turn.result.steps.length })
+                  }}</span>
+                  <span v-else class="wf-line__meta">{{
+                    t('aiWorkflow.nodeCount', { count: turn.result.graph.nodes.length })
+                  }}</span>
+                </template>
                 <!-- 单轮 token 明细：输入/生成为必显，缓存命中仅中转返回 cached_tokens 时追加 -->
                 <span
                   v-if="turn.stats?.promptTokens != null && turn.stats.completionTokens != null"
@@ -303,7 +352,7 @@
                 </span>
               </div>
               <!-- 抽象步骤（业务语言）：模型给出 steps 时替代节点名单，对用户隐藏技术细节 -->
-              <ol v-if="turn.result.steps?.length" class="m-0 mt-1 flex list-none flex-col p-0">
+              <ol v-if="!turn.result.reply && turn.result.steps?.length" class="m-0 mt-1 flex list-none flex-col p-0">
                 <li
                   v-for="(step, stepIndex) in turn.result.steps"
                   :key="step.id"
@@ -318,7 +367,7 @@
                   </span>
                 </li>
               </ol>
-              <p v-else class="text-2 m-0 mt-1 text-xs leading-relaxed">
+              <p v-else-if="!turn.result.reply" class="text-2 m-0 mt-1 text-xs leading-relaxed">
                 {{ turn.result.graph.nodes.map((n) => n.name).join(' → ') }}
               </p>
               <!-- 必填参数：创建后需要用户到编辑器补填的字段 -->
@@ -341,6 +390,7 @@
                 </ul>
               </div>
               <UiButton
+                v-if="!turn.result.reply"
                 class="mt-3"
                 variant="primary"
                 size="sm"
@@ -378,6 +428,17 @@
                   @click="stopProbe"
                 >
                   {{ t('aiWorkflow.runStop') }}
+                </UiButton>
+                <!-- 撤销本次 AI 修改：仅持有快照的轮（全会话最近一次应用）可见 -->
+                <UiButton
+                  v-if="turn.undo"
+                  variant="ghost"
+                  size="sm"
+                  icon="undo"
+                  :disabled="applying"
+                  @click="undoTurn(turn)"
+                >
+                  {{ t('aiWorkflow.undoApply') }}
                 </UiButton>
               </div>
               <!-- 试运行内嵌结果：状态行 + 输出预览 / 失败原因 + AI 诊断入口 -->
@@ -436,6 +497,16 @@
               >
                 {{ turn.appliedCanvas ? t('aiWorkflow.canvasApplied') : t('aiWorkflow.canvasApply') }}
               </UiButton>
+              <UiButton
+                v-if="turn.appliedCanvas && turn.undo"
+                variant="ghost"
+                size="sm"
+                icon="undo"
+                :disabled="applying"
+                @click="undoTurn(turn)"
+              >
+                {{ t('aiWorkflow.undoApply') }}
+              </UiButton>
             </template>
             <div
               v-else
@@ -468,6 +539,14 @@
             </button>
             <div v-if="thinkingOpen && streamingReasoning" ref="reasoningRef" class="thinking-body">
               {{ streamingReasoning }}
+            </div>
+          </div>
+          <!-- 工具步骤：生成前模型请求的只读工具已执行（查询工作流库/运行历史），逐条展示 -->
+          <div v-if="streaming?.toolCalls?.length" class="tool-steps">
+            <span class="tool-steps__title">{{ t('aiWorkflow.toolLookup') }}</span>
+            <div v-for="(step, i) in streaming.toolCalls" :key="i" class="tool-steps__item">
+              <UiIcon name="search" size="11" class="flex-none" />
+              <span class="min-w-0 flex-1 truncate">{{ step.name }} · {{ step.summary }}</span>
             </div>
           </div>
           <!-- 正文流式预览：正文增量到达后显示（模型输出的工作流 JSON 逐字滚出） -->
@@ -880,7 +959,8 @@ import { EVENT_CH } from '@shared/channels'
 import { getNodeSpec } from '@shared/node-spec'
 import { deriveWorkflowPorts } from '@shared/port'
 import { api, onEvent } from '@/lib/api'
-import { buildHistory, toIpcMessage } from '@/lib/ai-chat'
+import { buildHistory, splitOverflow, toIpcMessage, turnToProtocolTurn } from '@/lib/ai-chat'
+import type { HistoryTurn } from '@/lib/ai-chat'
 import { diffGraphs, graphDiffHasChanges, diffCanvases, canvasDiffHasChanges, type GraphDiff, type CanvasDiff } from '@/lib/ai-diff'
 import { renderMarkdown } from '@/lib/simple-md'
 import { unwrapJsonForDisplay } from '@/lib/preview'
@@ -892,6 +972,9 @@ import UiIcon from '@/ui/UiIcon.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import CardEditorDialog from '@/components/workflow/CardEditorDialog.vue'
+
+/** 工具查询步骤（不含 ts：展示只需顺序与摘要） */
+type ToolStepLite = { name: string; summary: string; round: number }
 
 interface ChatTurn {
   role: 'user' | 'assistant'
@@ -908,6 +991,8 @@ interface ChatTurn {
   applied?: boolean
   /** 该轮创建（或更新）的工作流 id：试运行与 AI 诊断都围绕它 */
   workflowId?: string
+  /** 本次 AI 修改应用前的快照（撤销入口）：全会话只保留最近一次，新应用会作废旧快照 */
+  undo?: AiUndoSnapshot
   /** 失败回复：仅展示，不进后续 history */
   failed?: boolean
   /** 该轮消息所属的卡片工作流 id（user 消息与 assistant result 都带；自由聊天历史过滤依据） */
@@ -916,6 +1001,8 @@ interface ChatTurn {
   skillId?: string
   /** 随本轮发送的附件（图片 dataUrl / 文本文件内容）；持久化时图片 dataUrl 会被剥掉 */
   attachments?: AiChatAttachment[]
+  /** 本轮生成前模型的工具查询轨迹（list_workflows 等）：结果卡上方展示 */
+  toolCalls?: ToolStepLite[]
   /** 本轮生成用量（成功回复才有）：统计条累计展示；明细字段缺省时单轮小字只显合计 */
   stats?: {
     totalTokens: number
@@ -925,6 +1012,11 @@ interface ChatTurn {
     cachedTokens?: number
   }
 }
+
+/** AI 修改撤销快照：应用前的完整草稿/画布，undoTurn 用它原样回写（安全网：AI 改坏了可一键回退） */
+type AiUndoSnapshot =
+  | { kind: 'workflow'; workflowId: string; graph: AiWorkflowResult['graph']; steps?: AiWorkflowResult['steps'] }
+  | { kind: 'canvas'; projectId: string; canvas: ProjectCanvas }
 
 /** 内置技能：发送时把技能指令拼在该条消息前注入模型（名称/描述走 i18n） */
 interface ChatSkill {
@@ -977,6 +1069,16 @@ const ACTIVE_KEY = 'flowpilot.ai.chat.activeSession.v1'
 const OPEN_KEY = 'flowpilot.ai.chat.historyOpen.v1'
 const HISTORY_MAX_TURNS = 60
 const SESSIONS_MAX = 30
+
+// ---- 滚动摘要（P1-1）：buildHistory 只保留最近 29 轮，被裁掉的早期轮次由
+// ---- 摘要压缩承载。按会话存 localStorage（{sessionId:{text,upto}}），低频增量刷新。
+const DIGEST_KEY = 'flowpilot.ai.chat.digest.v1'
+/** 触发门槛：溢出（被窗口裁掉）轮次达到该数量才值得第一次摘要 */
+const DIGEST_MIN_OVERFLOW = 8
+/** 增量刷新：新增溢出轮次达到该数量才重算（避免每轮都付一次摘要请求） */
+const DIGEST_STEP = 4
+/** 摘要单次请求的轮次上限（协议 zAiSummarizeHistory max(40) 内再留余量） */
+const DIGEST_MAX_TURNS = 32
 
 interface ChatSession {
   id: string
@@ -1080,6 +1182,83 @@ const turns = ref<ChatTurn[]>([])
 const hydrated = ref(false)
 /** 迁移/懒加载期间抑制 watch 触发的落库（换会话读库不该反向写库） */
 let suppressPersist = false
+
+// ---- 滚动摘要状态（P1-1）：digest=当前会话摘要文本；digestUpto=摘要已覆盖的溢出轮数。
+// ---- 按会话存 localStorage（DIGEST_KEY），切换会话载入、清理时同步删键。
+const digest = ref('')
+const digestUpto = ref(0)
+/** 摘要刷新进行中（并发守卫；失败静默，下轮按 upto 重新触发） */
+let digestRefreshing = false
+
+/** 读指定会话的滚动摘要（无记录/损坏返回空态） */
+function loadDigestOf(sessionId: string): { text: string; upto: number } {
+  try {
+    const all = JSON.parse(localStorage.getItem(DIGEST_KEY) ?? '{}') as Record<
+      string,
+      { text: string; upto: number }
+    >
+    const entry = all[sessionId]
+    return entry && typeof entry.text === 'string' && Number.isFinite(entry.upto)
+      ? { text: entry.text, upto: entry.upto }
+      : { text: '', upto: 0 }
+  } catch {
+    return { text: '', upto: 0 }
+  }
+}
+
+/** 覆盖写会话摘要；entry=null 删除该会话记录（摘要属优化项，存储失败静默） */
+function saveDigest(sessionId: string, entry: { text: string; upto: number } | null): void {
+  try {
+    const raw = localStorage.getItem(DIGEST_KEY)
+    const all = raw ? (JSON.parse(raw) as Record<string, { text: string; upto: number }>) : {}
+    if (entry) all[sessionId] = entry
+    else delete all[sessionId]
+    localStorage.setItem(DIGEST_KEY, JSON.stringify(all))
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * 后台增量刷新滚动摘要（fire-and-forget）：把「上次摘要之后新增的溢出轮次」喂给主进程压缩。
+ * 失败静默（digestUpto 不动，下轮 send 按原进度重新触发），成功后本轮请求可能已在飞，
+ * 新摘要从下一轮开始生效 —— 摘要永远滞后发送一步，不阻塞、不重试风暴。
+ */
+function refreshDigestAsync(overflowTurns: HistoryTurn[]): void {
+  const upto = Math.min(digestUpto.value, overflowTurns.length)
+  if (digestRefreshing) return
+  if (overflowTurns.length < DIGEST_MIN_OVERFLOW) return
+  if (overflowTurns.length - upto < DIGEST_STEP) return
+  let fresh = overflowTurns.slice(upto)
+  if (fresh.length > DIGEST_MAX_TURNS) fresh = fresh.slice(fresh.length - DIGEST_MAX_TURNS)
+  digestRefreshing = true
+  void api.ai
+    .summarizeHistory({
+      turns: fresh.map(turnToProtocolTurn),
+      ...(digest.value ? { previousDigest: digest.value } : {}),
+      ...(chatModelId.value ? { model: chatModelId.value } : {})
+    })
+    .then((text) => {
+      const trimmed = text.trim()
+      if (!trimmed) return
+      digest.value = trimmed
+      digestUpto.value = overflowTurns.length
+      if (activeId.value) saveDigest(activeId.value, { text: trimmed, upto: digestUpto.value })
+    })
+    .catch(() => {
+      /* 摘要失败静默：不影响发送 */
+    })
+    .finally(() => {
+      digestRefreshing = false
+    })
+}
+
+/** 会话切换（含新建/删除后的迁移）统一载入对应摘要 */
+watch(activeId, (id) => {
+  const entry = loadDigestOf(id)
+  digest.value = entry.text
+  digestUpto.value = entry.upto
+})
 /** 独立窗口画布窄，历史侧栏默认收起（主窗口的展开偏好不受影响）；手动展开后照常持久化 */
 const historyOpen = ref(!detached.value && localStorage.getItem(OPEN_KEY) !== '0')
 const input = ref('')
@@ -1200,7 +1379,13 @@ function unlinkProject(): void {
 
 const canvasMode = ref(false)
 /** 待确认的画布编排：diff 弹窗数据 + 发起该轮的 assistant turn（应用后标记） */
-const pendingCanvas = ref<{ turn: ChatTurn; canvas: ProjectCanvas; diff: CanvasDiff } | null>(null)
+const pendingCanvas = ref<{
+  turn: ChatTurn
+  canvas: ProjectCanvas
+  diff: CanvasDiff
+  /** 应用前的画布快照（撤销用）：项目画布理论上不会为空，null 仅防御 */
+  baseCanvas: ProjectCanvas | null
+} | null>(null)
 
 /** 画布节点的可读名（diff 明细用）：工作流名 / 控制节点名 */
 function canvasNodeName(node: ProjectCanvasNode): string {
@@ -1255,7 +1440,7 @@ function openCanvasDiff(turn: ChatTurn): void {
     ui.toast(t('aiWorkflow.canvasNoChange'), 'neutral')
     return
   }
-  pendingCanvas.value = { turn, canvas: result.canvas, diff }
+  pendingCanvas.value = { turn, canvas: result.canvas, diff, baseCanvas: base }
 }
 
 /** 应用画布编排：saveCanvas 落库并刷新关联项目（运行读草稿，下次运行即生效） */
@@ -1263,14 +1448,55 @@ async function confirmCanvasApply(): Promise<void> {
   const state = pendingCanvas.value
   if (!state?.turn.targetProjectId || applying.value) return
   applying.value = true
+  const projectId: string = state.turn.targetProjectId
   try {
-    await api.project.saveCanvas(state.turn.targetProjectId, state.canvas)
+    await api.project.saveCanvas(projectId, state.canvas)
     state.turn.appliedCanvas = true
+    if (state.baseCanvas) {
+      setTurnUndo(state.turn, { kind: 'canvas', projectId, canvas: state.baseCanvas })
+    }
     await refreshProjects()
     ui.toast(t('aiWorkflow.canvasApplied'), 'success')
     pendingCanvas.value = null
   } catch (error) {
     ui.toast(t('aiWorkflow.canvasApplyFailed'), 'danger', toIpcMessage(error))
+  } finally {
+    applying.value = false
+  }
+}
+
+/** 记录撤销快照：全会话只保留最近一次应用，新应用把旧快照作废（体积与语义都收敛） */
+function setTurnUndo(turn: ChatTurn, undo: AiUndoSnapshot): void {
+  for (const other of turns.value) {
+    if (other !== turn) other.undo = undefined
+  }
+  turn.undo = undo
+}
+
+/** 撤销最近一次 AI 修改：把应用前的草稿/画布原样回写（连带恢复卡片步骤同步点） */
+async function undoTurn(turn: ChatTurn): Promise<void> {
+  const undo = turn.undo
+  if (!undo || applying.value) return
+  applying.value = true
+  try {
+    if (undo.kind === 'workflow') {
+      await api.workflow.saveGraph(undo.workflowId, undo.graph)
+      const card = workflowStore.summaries.find((s) => s.id === undo.workflowId)?.card
+      if (card) {
+        await api.workflow.update({
+          id: undo.workflowId,
+          card: { ...card, steps: undo.steps ?? card.steps, syncedAt: new Date().toISOString() }
+        })
+      }
+      await workflowStore.refresh()
+    } else {
+      await api.project.saveCanvas(undo.projectId, undo.canvas)
+      await refreshProjects()
+    }
+    turn.undo = undefined
+    ui.toast(t('aiWorkflow.undoDone'), 'success')
+  } catch (error) {
+    ui.toast(t('aiWorkflow.undoFailed'), 'danger', toIpcMessage(error))
   } finally {
     applying.value = false
   }
@@ -1282,21 +1508,54 @@ function projectLabel(projectId: string | undefined): string {
   return projects.value.find((p) => p.id === projectId)?.name ?? projectId
 }
 
-/** 关联项目后卡片栏显示该项目画布引用的全部工作流（一个卡片对应一个工作流）；
+/** 卡片栏条目：工作流卡（可编辑/重命名）+ 控制流卡（循环/条件，仅展示，点击进画布） */
+type RailItem =
+  | { kind: 'workflow'; key: string; card: WorkflowSummary }
+  | { kind: 'control'; key: string; controlType: 'for' | 'if'; summary: string }
+
+/** 关联项目后卡片栏按画布节点顺序显示工作流卡与控制流卡（循环/条件）；
  * 没建过 AI 卡片的工作流也带出来（降级显示工作流名），否则画布里的存量流程永远不出现在聊天页 */
-const visibleCards = computed(() => {
-  if (!linkedProject.value) return workflowStore.cards
+const visibleCards = computed<RailItem[]>(() => {
+  if (!linkedProject.value) {
+    // 未关联项目：带出全部未归档工作流——未建 AI 卡的也显示，与关联项目模式口径一致
+    return workflowStore.summaries
+      .filter((s) => !s.archived)
+      .sort((a, b) => (a.card?.syncedAt ?? a.updatedAt).localeCompare(b.card?.syncedAt ?? b.updatedAt))
+      .map((card) => ({ kind: 'workflow' as const, key: card.id, card }))
+  }
+  const byId = new Map(workflowStore.summaries.filter((s) => !s.archived).map((s) => [s.id, s]))
+  const items: RailItem[] = []
+  const seenWorkflow = new Set<string>()
   // 按画布节点顺序（流程搭建顺序）排列，而不是 summaries 的最近修改倒序
-  const rank = new Map<string, number>()
   linkedProject.value.canvas.nodes.forEach((node) => {
-    if (node.kind === 'workflow' && node.workflowId && !rank.has(node.workflowId)) {
-      rank.set(node.workflowId, rank.size)
+    if (node.kind === 'control' && node.control) {
+      const control = node.control
+      items.push({
+        kind: 'control',
+        key: node.nodeKey,
+        controlType: control.type === 'if' ? 'if' : 'for',
+        // 摘要口径与画布 ProjectNodeCard 一致：条件=表达式，循环=items（缺省 input）
+        summary:
+          control.type === 'if'
+            ? control.expression?.trim() || '未配置条件表达式'
+            : control.items?.trim() || 'input'
+      })
+    } else if (node.kind === 'workflow' && node.workflowId && !seenWorkflow.has(node.workflowId)) {
+      const card = byId.get(node.workflowId)
+      if (card) {
+        seenWorkflow.add(node.workflowId)
+        items.push({ kind: 'workflow', key: node.workflowId, card })
+      }
     }
   })
-  return workflowStore.summaries
-    .filter((s) => !s.archived && rank.has(s.id))
-    .sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0))
+  return items
 })
+
+/** 控制流卡 tooltip：类型 + 表达式摘要 + 画布编辑入口提示 */
+function controlCardTitle(item: Extract<RailItem, { kind: 'control' }>): string {
+  const label = item.controlType === 'for' ? t('aiCard.controlLoop') : t('aiCard.controlIf')
+  return `${label} · ${item.summary}（${t('aiCard.controlCanvasHint')}）`
+}
 
 /** 顶栏新建项目：回车创建并直接关联 */
 async function createProjectFromChat(): Promise<void> {
@@ -1392,7 +1651,17 @@ function touchSession(): void {
  * 刷新后气泡里显示「图片未保留」占位）、文本内容截断。当前会话内存里仍是全量。
  */
 function stripAttachmentsForPersist(turns: ChatTurn[]): ChatTurn[] {
-  return turns.map((turn) => {
+  // 撤销快照只保留最近一条落库（快照是完整草稿/画布 JSON，全量保留会把 turns_json 撑爆；
+  // 内存态由 setTurnUndo 保证全会话只有一条，这里再兜底防御历史数据）
+  let lastUndo = -1
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (turns[i].undo) {
+      lastUndo = i
+      break
+    }
+  }
+  return turns.map((turn, i) => {
+    if (turn.undo && i !== lastUndo) turn = { ...turn, undo: undefined }
     if (!turn.attachments?.length) return turn
     return {
       ...turn,
@@ -1489,7 +1758,10 @@ function newSession(): void {
   localStorage.setItem(ACTIVE_KEY, blank.id)
   turns.value = blank.turns
   const overflow = sessions.value.splice(SESSIONS_MAX)
-  for (const s of overflow) void api.ai.chatSession.remove(s.id).catch(() => undefined)
+  for (const s of overflow) {
+    saveDigest(s.id, null)
+    void api.ai.chatSession.remove(s.id).catch(() => undefined)
+  }
   void persistActiveSession()
   input.value = ''
   editing.value = null
@@ -1502,6 +1774,7 @@ function removeSession(id: string): void {
   if (idx < 0) return
   sessions.value.splice(idx, 1)
   void api.ai.chatSession.remove(id).catch(() => undefined)
+  saveDigest(id, null)
   if (id === activeId.value) {
     const next = sessions.value[Math.max(0, idx - 1)]
     if (next) {
@@ -1552,8 +1825,8 @@ const editingCard = ref<WorkflowSummary | null>(null)
 const removeConfirmId = ref<string | null>(null)
 let unbindWorkflowEvents: (() => void) | undefined
 
-/** 进行中的流式生成：思考过程与正文增量按 requestId 累积 */
-const streaming = ref<{ requestId: string; reasoning: string; content: string } | null>(null)
+/** 进行中的流式生成：思考过程、正文与工具步骤按 requestId 累积 */
+const streaming = ref<{ requestId: string; reasoning: string; content: string; toolCalls: ToolStepLite[] } | null>(null)
 const thinkingOpen = ref(true)
 const reasoningRef = ref<HTMLElement>()
 const contentRef = ref<HTMLElement>()
@@ -1593,6 +1866,11 @@ onMounted(() => {
     // 校验重试轮开始：清空上一轮正文预览，重新累积（思考过程保留连贯历史）
     if (delta.contentReset) {
       s.content = ''
+      return
+    }
+    // 工具步骤：探测阶段执行了一个只读工具，追加查询轨迹行
+    if (delta.toolStep) {
+      s.toolCalls.push({ name: delta.toolStep.name, summary: delta.toolStep.summary, round: delta.toolStep.round })
       return
     }
     if (delta.reasoning) s.reasoning += delta.reasoning
@@ -1672,7 +1950,10 @@ onMounted(async () => {
       list.push(...legacy)
     } else {
       // 超出本地列表上限的存量行顺手清掉（旧版 30 条封顶遗留）
-      for (const m of metas.slice(SESSIONS_MAX)) void api.ai.chatSession.remove(m.id).catch(() => undefined)
+      for (const m of metas.slice(SESSIONS_MAX)) {
+        saveDigest(m.id, null)
+        void api.ai.chatSession.remove(m.id).catch(() => undefined)
+      }
     }
     suppressPersist = true
     sessions.value = list
@@ -1717,10 +1998,6 @@ function isCardStale(card: WorkflowSummary): boolean {
   if (card.nodeCount === 0) return false
   const synced = card.card?.syncedAt
   return !synced || synced < card.updatedAt
-}
-
-function cardStatusClass(card: WorkflowSummary): string {
-  return `card-status--${cardStatusKey(card)}`
 }
 
 function cardStatusKey(card: WorkflowSummary): 'none' | 'empty' | 'stale' | 'synced' {
@@ -1904,7 +2181,7 @@ async function send(overrideText?: string): Promise<void> {
   thinkingOpen.value = true
   // 本次调用的标识：主进程的流式思考增量与停止按钮都按它归属
   const requestId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-  streaming.value = { requestId, reasoning: '', content: '' }
+  streaming.value = { requestId, reasoning: '', content: '', toolCalls: [] }
   try {
     // 选中卡片且已有实现：带上当前草稿做增量修改（P1 模式）
     let currentGraph: AiGenerateCurrentGraph | undefined
@@ -1923,6 +2200,11 @@ async function send(overrideText?: string): Promise<void> {
     const scopedTurns = card ? turns.value : turns.value.filter((turn) => !turn.targetCardId)
     // buildHistory 内部裁到最近 29 轮；加上卡片上下文 1 条，总长落在协议 history ≤ 30 之内
     const history = [...(card ? buildCardHistory(card) : []), ...buildHistory(scopedTurns)].slice(-30)
+    // 滚动摘要（P1-1）：溢出 = 被历史窗口裁掉的早期合格轮次。本轮带现有摘要（可能滞后），
+    // 溢出新增达阈值时后台增量刷新供后续轮使用 —— 摘要与发送并行，互不阻塞。
+    const overflowTurns: HistoryTurn[] = splitOverflow(scopedTurns).overflow
+    digestUpto.value = Math.min(digestUpto.value, overflowTurns.length)
+    refreshDigestAsync(overflowTurns)
     // 技能指令注入：浅拷贝最后一条 user 消息（不污染气泡里显示的原文）
     if (skill) {
       const lastUserIdx = history.map((m) => m.role).lastIndexOf('user')
@@ -1944,7 +2226,11 @@ async function send(overrideText?: string): Promise<void> {
       history,
       requestId,
       ...(chatModelId.value ? { model: chatModelId.value } : {}),
-      ...(currentGraph ? { currentGraph } : {})
+      ...(currentGraph ? { currentGraph } : {}),
+      // 滚动摘要：早期上下文压缩文本（溢出未达阈值时为空，不发）
+      ...(digest.value ? { digest: digest.value } : {}),
+      // 关联项目一并下发：项目知识块把该项目置顶完整展开，AI 从第一轮就围绕它回答
+      ...(linkedProject.value ? { projectId: linkedProject.value.id } : {})
     })
     const result = reply.result
     turns.value.push({
@@ -1953,6 +2239,8 @@ async function send(overrideText?: string): Promise<void> {
       content: result.summary,
       result,
       targetCardId: card?.id,
+      // 工具查询轨迹随结果落档（finally 才清 streaming，此处仍可读）
+      ...(streaming.value?.toolCalls.length ? { toolCalls: [...streaming.value.toolCalls] } : {}),
       ...(reply.usage
         ? {
             stats: {
@@ -2037,7 +2325,7 @@ function submitEdit(): void {
 }
 
 /** target 落库：更新类型/草稿/卡片步骤（createWorkflow 与 diff 确认共用） */
-async function applyToTarget(turn: ChatTurn, target: WorkflowSummary): Promise<void> {
+async function applyToTarget(turn: ChatTurn, target: WorkflowSummary, undo?: AiUndoSnapshot): Promise<void> {
   const result = turn.result
   const card = target.card
   if (!result || !card) return
@@ -2051,11 +2339,18 @@ async function applyToTarget(turn: ChatTurn, target: WorkflowSummary): Promise<v
   })
   turn.applied = true
   turn.workflowId = target.id
+  if (undo) setTurnUndo(turn, undo)
   ui.toast(t('aiCard.updatedToast'), 'success')
 }
 
-/** 延续修改的差异预览：确认后才落库覆盖草稿 */
-const pendingDiff = ref<{ turn: ChatTurn; target: WorkflowSummary; diff: GraphDiff } | null>(null)
+/** 延续修改的差异预览：确认后才落库覆盖草稿（baseDraft/baseSteps 是应用前快照，供撤销） */
+const pendingDiff = ref<{
+  turn: ChatTurn
+  target: WorkflowSummary
+  diff: GraphDiff
+  baseDraft: AiWorkflowResult['graph'] | null
+  baseSteps?: AiWorkflowResult['steps']
+} | null>(null)
 
 /** diff 确认：把 AI 结果覆盖到目标工作流草稿 */
 async function confirmDiff(): Promise<void> {
@@ -2063,7 +2358,15 @@ async function confirmDiff(): Promise<void> {
   if (!state) return
   applying.value = true
   try {
-    await applyToTarget(state.turn, state.target)
+    const undo = state.baseDraft
+      ? {
+          kind: 'workflow' as const,
+          workflowId: state.target.id,
+          graph: state.baseDraft,
+          steps: state.baseSteps
+        }
+      : undefined
+    await applyToTarget(state.turn, state.target, undo)
     await workflowStore.refresh()
     pendingDiff.value = null
   } catch (error) {
@@ -2082,6 +2385,8 @@ const pendingRepair = ref<{
   steps?: AiWorkflowResult['steps']
   type: AiWorkflowResult['type']
   diff: GraphDiff
+  baseDraft: AiWorkflowResult['graph'] | null
+  baseSteps?: AiWorkflowResult['steps']
 } | null>(null)
 
 /** 请求主进程修复：读最近失败运行 + 当前草稿喂给 AI，回来先 diff 预览，不直接落库 */
@@ -2108,7 +2413,9 @@ async function repairTurn(turn: ChatTurn, turnIndex: number): Promise<void> {
       graph: result.graph,
       steps: result.steps,
       type: result.type,
-      diff
+      diff,
+      baseDraft: base,
+      baseSteps: full?.card?.steps
     }
   } catch (error) {
     ui.toast(t('aiWorkflow.repairFailed'), 'danger', toIpcMessage(error))
@@ -2132,6 +2439,14 @@ async function confirmRepair(): Promise<void> {
       await api.workflow.update({
         id: state.workflowId,
         card: { ...full.card, steps: state.steps ?? full.card.steps, syncedAt: new Date().toISOString() }
+      })
+    }
+    if (state.baseDraft) {
+      setTurnUndo(state.turn, {
+        kind: 'workflow',
+        workflowId: state.workflowId,
+        graph: state.baseDraft,
+        steps: state.baseSteps
       })
     }
     pendingRepair.value = null
@@ -2163,7 +2478,7 @@ async function createWorkflow(turn: ChatTurn): Promise<void> {
       const base = full?.draft && full.draft.nodes.length ? full.draft : null
       const diff = diffGraphs(base, result.graph)
       if (graphDiffHasChanges(diff)) {
-        pendingDiff.value = { turn, target, diff }
+        pendingDiff.value = { turn, target, diff, baseDraft: base, baseSteps: full?.card?.steps }
         return
       }
       turn.applied = true
@@ -2329,6 +2644,47 @@ function openCreateCard(): void {
   cardEditorOpen.value = true
 }
 
+/* ---- 卡片重命名（卡片栏内联编辑，双击或 hover 按钮进入） ---- */
+const renamingId = ref('')
+const renameDraft = ref('')
+
+/** 工作流类型 → 卡片图标（archify 节点语义：页面操作/数据请求/脚本加工） */
+function typeIcon(type: WorkflowSummary['type']): IconName {
+  if (type === 'http') return 'globe'
+  if (type === 'script') return 'code'
+  return 'desktop'
+}
+
+function startRename(card: WorkflowSummary): void {
+  renamingId.value = card.id
+  renameDraft.value = card.name
+}
+
+/** 重命名输入框挂载即聚焦（模板函数式 ref） */
+function focusRenameInput(el: unknown): void {
+  if (el) (el as HTMLInputElement).focus()
+}
+
+/** esc：置空 renamingId，随后的 blur 触发 commitRename 时被首行守卫拦下 */
+function cancelRename(): void {
+  renamingId.value = ''
+}
+
+async function commitRename(card: WorkflowSummary): Promise<void> {
+  // 已取消/已提交（renamingId 清空）的 blur 不再处理
+  if (renamingId.value !== card.id) return
+  renamingId.value = ''
+  const name = renameDraft.value.trim()
+  if (!name || name === card.name) return
+  try {
+    await api.workflow.update({ id: card.id, name })
+    await workflowStore.refresh()
+    ui.toast(t('aiCard.renamed'), 'success')
+  } catch (error) {
+    ui.toast(t('aiCard.renameFailed'), 'danger', toIpcMessage(error))
+  }
+}
+
 function openEditCard(card: WorkflowSummary): void {
   editingCard.value = card
   cardEditorOpen.value = true
@@ -2390,6 +2746,10 @@ function clearChat(): void {
   pendingDiff.value = null
   pendingRepair.value = null
   pendingCanvas.value = null
+  // 清空对话 = 早期上下文不复存在，滚动摘要同步作废（摘要描述的是已删除的旧轮次）
+  digest.value = ''
+  digestUpto.value = 0
+  if (activeId.value) saveDigest(activeId.value, null)
 }
 
 function goSettings(): void {
@@ -2463,14 +2823,20 @@ function closeDetached(): void {
   white-space: nowrap;
 }
 
+/* 「+」新建按钮钉在卡片栏左侧：卡片横向滚出时保持可见（sticky 依附滚动容器 .card-rail），
+   不透明底色遮住从下方滑过的卡片，z-index 抬到普通流内容之上 */
 .card-new {
+  position: sticky;
+  left: 0;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
   border: 1px dashed #cdc8bc;
-  border-radius: 999px;
-  background: transparent;
+  border-radius: 8px;
+  background: var(--surface-panel);
   color: #8a8578;
   font-size: 12px;
   font-weight: 500;
@@ -2495,72 +2861,106 @@ function closeDetached(): void {
   opacity: 0.5;
 }
 
-.card-chip {
+/* 卡片（archify 节点卡）：类型图标 + 名称，类型定色（描边/图标徽章/浅底），
+   卡片间箭头连线示意流向；未生成工作流用虚线描边 */
+.flow-card {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 7px;
-  max-width: 280px;
-  padding: 7px 12px;
+  gap: 8px;
+  max-width: 260px;
+  padding: 6px 12px;
   cursor: pointer;
-  border: 1px solid #e8e2d4;
-  border-radius: 999px;
+  border: 1.5px solid #d9d3c4;
+  border-radius: 10px;
   background: #ffffff;
   outline: none;
   transition:
     border-color 0.15s,
-    background 0.15s;
+    background 0.15s,
+    box-shadow 0.15s;
 }
 
-.card-chip:hover {
-  border-color: #d8d1c0;
+.flow-card:hover {
+  border-color: #b3ac9a;
 }
 
-.card-chip:focus-visible {
+.flow-card:focus-visible {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring-border) 45%, transparent);
 }
 
-/* 选中：Ink 描边 + 中性选中底（Aura：彩色只留给状态，激活一律 Ink） */
-.card-chip--active {
+/* 选中：Ink 描边 + 中性选中底（Aura：彩色只留给类型，激活一律 Ink） */
+.flow-card--active {
   border-color: var(--border-ink);
   background: var(--surface-selected);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.06);
 }
 
-/* 还只是说明书（未生成实现）：虚线 chip + 文字淡化 */
-.card-chip--empty {
+/* 还只是说明书（未生成实现）：虚线描边 + 文字淡化 */
+.flow-card--empty {
   border-style: dashed;
+  opacity: 0.85;
 }
 
-.card-chip--empty .card-chip__title {
+.flow-card--empty .flow-card__name {
   color: #b3aea2;
 }
 
-.card-status {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
+/* 类型三色：page=青（页面操作）、http=蓝（数据请求）、script=紫（脚本加工） */
+.flow-card--page {
+  border-color: #7cc4bc;
+  background: #f2faf8;
+}
+
+.flow-card--page .flow-card__icon {
+  background: #dff2ee;
+  color: #0f766e;
+}
+
+.flow-card--http {
+  border-color: #93aedb;
+  background: #f1f5fc;
+}
+
+.flow-card--http .flow-card__icon {
+  background: #e2eafc;
+  color: #1d4ed8;
+}
+
+.flow-card--script {
+  border-color: #b8a7dd;
+  background: #f5f2fb;
+}
+
+.flow-card--script .flow-card__icon {
+  background: #ece5f9;
+  color: #6d28d9;
+}
+
+/* 控制流卡（循环/条件）：琥珀色，点击进项目画布编辑 */
+.flow-card--control {
+  border-color: #dcc38f;
+  background: #faf5ea;
+}
+
+.flow-card--control .flow-card__icon {
+  background: #f3e8cf;
+  color: #b45309;
+}
+
+.flow-card__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
   flex: none;
+  background: #f0ede4;
+  color: #8a8578;
 }
 
-/* 未建 AI 卡片的工作流（项目画布存量流程降级展示）：空心点，弱化但不隐藏 */
-.card-status--none {
-  background: transparent;
-  box-shadow: inset 0 0 0 1.5px #cdc8bc;
-}
-
-.card-status--empty {
-  background: #cdc8bc;
-}
-
-.card-status--stale {
-  background: #f59e0b;
-}
-
-.card-status--synced {
-  background: var(--state-success);
-}
-
-.card-chip__title {
+.flow-card__name {
   min-width: 0;
   overflow: hidden;
   color: #1f2937;
@@ -2570,19 +2970,44 @@ function closeDetached(): void {
   text-overflow: ellipsis;
 }
 
-.card-chip__steps {
-  flex: none;
-  color: #a8a29a;
-  font-size: 11px;
-  font-weight: 500;
+.flow-card__rename {
+  width: 150px;
+  min-width: 0;
+  padding: 2px 6px;
+  border: 1px solid #d9d3c4;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1f2937;
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
 }
 
-/* chip 上的图标按钮：暖灰 → 深墨 */
-.card-chip .ui-icon-btn {
+.flow-card__rename:focus {
+  border-color: var(--border-ink);
+}
+
+/* 卡片间连线：细线 + 箭头（archify 流程语义，纯示意） */
+.card-link {
+  display: inline-flex;
+  align-items: center;
+  color: #c6bfae;
+  margin-inline: -2px;
+}
+
+.card-link__line {
+  width: 12px;
+  height: 1.5px;
+  background: currentColor;
+  margin-right: 1px;
+}
+
+/* 卡上的图标按钮：暖灰 → 深墨 */
+.flow-card .ui-icon-btn {
   color: #8a8578;
 }
 
-.card-chip .ui-icon-btn:hover {
+.flow-card .ui-icon-btn:hover {
   color: #374151;
 }
 
@@ -2593,14 +3018,24 @@ function closeDetached(): void {
   transition: opacity 0.15s;
 }
 
-.card-chip:hover .chip-actions,
-.card-chip:focus-visible .chip-actions {
+.flow-card:hover .chip-actions,
+.flow-card:focus-visible .chip-actions {
   opacity: 1;
 }
 
 
 
 
+
+/* 全局 base.css 对正文禁了 user-select:none（防误拖选），这里只给聊天消息流放开：
+   用户/AI 正文可框选复制；按钮类交互件保持不可选，避免拖选时把按钮文字框进去。 */
+.chat-msg-area {
+  user-select: text;
+}
+
+.chat-msg-area button {
+  user-select: none;
+}
 
 /* AI 平铺排版（Markdown 渲染产物；v-html 内容无 scoped 属性，须 :deep 穿透） */
 .ai-prose {
@@ -2771,6 +3206,37 @@ function closeDetached(): void {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* 工具查询轨迹：模型生成前调用的只读工具，轻量列表（流式实时 + 历史结果卡共用） */
+.tool-steps {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border: 1px dashed #e8e2d4;
+  border-radius: 10px;
+  background: var(--surface-chip, #f7f7f6);
+}
+
+.tool-steps--history {
+  margin-top: 0;
+  margin-bottom: 10px;
+}
+
+.tool-steps__title {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--text-tertiary, #94a3b8);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.tool-steps__item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary, #64748b);
+  font-size: 11px;
+  line-height: 1.7;
 }
 
 /* 正文流式预览：模型输出的工作流 JSON 逐字滚出，浅描边代码块 */

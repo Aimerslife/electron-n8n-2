@@ -15,7 +15,6 @@ import { useUiStore } from '@/stores/ui'
 import { useTabsStore, type TabItem } from '@/stores/tabs'
 import { api } from '@/lib/api'
 import UiIconButton from '@/ui/UiIconButton.vue'
-import UiButton from '@/ui/UiButton.vue'
 import UiIcon from '@/ui/UiIcon.vue'
 import WindowControls from './WindowControls.vue'
 import { shortPath } from '@/lib/format'
@@ -76,35 +75,8 @@ function commitEdit(): void {
 
 const isMac = computed(() => settings.appInfo?.platform === 'darwin')
 
-/**
- * 路由 → 视图文件。标题栏同时给出「当前路由」与「对应源文件」，
- * 排查问题时不用再回 router/index.ts 反查这个页面在哪个 .vue 里。
- */
-const VIEW_FILES: Record<string, string> = {
-  dashboard: 'views/DashboardView.vue',
-  workspace: 'views/WorkspaceView.vue',
-  'workflow-editor': 'views/WorkflowEditorView.vue',
-  'project-canvas': 'views/ProjectCanvasView.vue',
-  logs: 'views/LogsView.vue',
-  datasources: 'views/DataSourcesView.vue',
-  settings: 'views/SettingsView.vue',
-  lab: 'views/LabView.vue'
-}
-
-const routePath = computed(() => `#${route.fullPath}`)
-const viewFile = computed(() => VIEW_FILES[String(route.name ?? '')] ?? '')
-const routeDetail = computed(() =>
-  viewFile.value ? `${routePath.value} → src/renderer/src/${viewFile.value}` : routePath.value
-)
-
 const WIN_BTN_CLASS =
   'inline-flex h-[var(--h-titlebar)] w-[44px] cursor-pointer items-center justify-center border-0 bg-transparent text-[13px] text-2 transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1'
-
-/** 点击复制完整定位串（路由 + 源文件），粘进编辑器或聊天窗口即可直达 */
-async function copyRoute(): Promise<void> {
-  await api.clipboard.writeText(routeDetail.value)
-  ui.toast('已复制路由与源文件路径', 'neutral')
-}
 
 async function pickWorkspace(): Promise<void> {
   const dir = await api.app.pickDirectory({
@@ -158,7 +130,7 @@ async function openWorkspace(): Promise<void> {
 
     <!-- 标签页条：容器保持 drag-region（标签之间的空隙可拖动窗口），只有标签本身可点 -->
     <div class="flex h-full min-w-0 flex-1 items-center gap-[6px] px-[8px]">
-      <!-- 自然宽度（不 flex-1）：+ 与路由芯片紧跟最后一个标签，剩余空间留给窗口拖动 -->
+      <!-- 自然宽度（不 flex-1）：+ 按钮紧跟最后一个标签，剩余空间留给窗口拖动 -->
       <div class="flex min-w-0 flex-none items-center gap-[4px] overflow-hidden">
         <div
           v-for="tab in tabs.tabs"
@@ -201,20 +173,6 @@ async function openWorkspace(): Promise<void> {
         </div>
       </div>
       <UiIconButton icon="plus" size="sm" variant="ghost" title="新建标签页" @click="newTab" />
-
-      <!-- 路由芯片：紧跟标签条（不再贴窗口右缘），只做显示与复制，不参与导航 -->
-      <UiButton
-        v-if="viewFile"
-        variant="bare"
-        class="no-drag ml-[2px] inline-flex h-[22px] max-w-[280px] min-w-0 flex-none cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[var(--r-chip)] border border-transparent px-[8px] font-[var(--font-mono)] text-[11px] text-3 transition-colors duration-[var(--t-fast)] hover:border-hairline hover:bg-surface hover:text-body focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
-        :title="`${routeDetail}\n点击复制`"
-        @click="copyRoute"
-      >
-        <UiIcon name="code" class="flex-none" />
-        <span class="overflow-hidden text-ellipsis whitespace-nowrap flex-[0_1_auto]">{{ routePath }}</span>
-        <span class="flex-none text-3">→</span>
-        <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap flex-[0_2_auto] text-3">{{ viewFile }}</span>
-      </UiButton>
     </div>
 
     <!-- 与全屏页共用同一套窗口控制 -->

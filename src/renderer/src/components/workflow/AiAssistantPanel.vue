@@ -522,6 +522,8 @@ async function send(): Promise<void> {
       const answer = await api.ai.askContext({
         question: text,
         workflowName: props.workflowName ?? '',
+        // 有 id 则主进程反查所属项目，知识块聚焦展开（id 缺省回落平铺）
+        ...(props.workflowId ? { workflowId: props.workflowId } : {}),
         graph: {
           nodes: graph.nodes.map((n) => ({ id: n.id, type: n.type, name: n.name, config: n.config })),
           edges: graph.edges.map((e) => ({ source: e.source, target: e.target }))

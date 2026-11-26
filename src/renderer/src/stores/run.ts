@@ -152,10 +152,19 @@ export const useRunStore = defineStore('run', () => {
     await refresh().catch(() => undefined)
   }
 
-  async function start(payload: StartRunPayload): Promise<string> {
-    const { runId } = await api.run.start(payload)
-    resetRunNodeStates(runId)
+  /**
+   * 启动运行并返回完整的启动结果（含主进程开跑前丢弃的钉住引用）。
+   * 画布「钉住输出」（方案 A）需要 droppedPins 做失效提示，普通调用方用 start 即可。
+   */
+  async function startFull(payload: StartRunPayload) {
+    const result = await api.run.start(payload)
+    resetRunNodeStates(result.runId)
     await refresh()
+    return result
+  }
+
+  async function start(payload: StartRunPayload): Promise<string> {
+    const { runId } = await startFull(payload)
     return runId
   }
 
@@ -292,6 +301,7 @@ export const useRunStore = defineStore('run', () => {
     resetRunNodeStates,
     refresh,
     start,
+    startFull,
     stop,
     pause,
     resume,

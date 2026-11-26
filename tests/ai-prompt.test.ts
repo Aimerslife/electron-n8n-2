@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { NODE_SPECS } from '../src/shared/node-spec'
-import { SYSTEM_PROMPT, buildNodeCatalogue } from '../src/main/services/ai-prompt'
+import { SYSTEM_PROMPT, buildNodeCatalogue, extractDirectReply } from '../src/main/services/ai-prompt'
 
 test('节点清单：可解析、节点数与内置 spec 一致、基本字段齐全', () => {
   const catalogue = JSON.parse(buildNodeCatalogue()) as Array<Record<string, unknown>>
@@ -83,11 +83,36 @@ test('SYSTEM_PROMPT：关键规则锚点齐全（输出格式 / 卡片 / 多轮�
     'sourceHandle: "true"',
     'required: true 的字段必须给值',
     '0 基下标',
-    '无环'
+    '无环',
+    // 直答规则（轻问轻答）：纯提问只回极简 reply JSON
+    '直答规则',
+    '{"reply": '
   ]
   for (const anchor of anchors) {
     assert.ok(SYSTEM_PROMPT.includes(anchor), `缺少锚点：${anchor}`)
   }
+})
+
+test('extractDirectReply：reply 非空字符串才算直答，其余一律返回 null', () => {
+  // 有效直答（可被 ```json 包裹后 parse 出的裸对象）
+  assert.equal(extractDirectReply({ reply: ' 这个流程是定时抓取亚马逊订单的。 ' }), '这个流程是定时抓取亚马逊订单的。')
+  // 带工作流字段的混合输出：只要 reply 合法就按直答处理（模型偶尔多给字段不炸）
+  assert.equal(extractDirectReply({ reply: '你好', name: 'x' }), '你好')
+  // 非法形态全部拒绝
+  assert.equal(extractDirectReply({ reply: '   ' }), null)
+  assert.equal(extractDirectReply({ reply: '' }), null)
+  assert.equal(extractDirectReply({ reply: 42 }), null)
+  assert.equal(extractDirectReply({}), null)
+  assert.equal(extractDirectReply(null), null)
+  assert.equal(extractDirectReply('一个普通工作流 JSON 字符串'), null)
+  // 超长护栏
+  assert.equal(extractDirectReply({ reply: 'a'.repeat(9_000) })?.length, 8_000)
+})
+
+test('extractDirectReply：带 nodes 的纯工作流输出不受影响（不会被误判成直答）', () => {
+  // reply 缺失 + 工作流字段齐全 → 返回 null，调用方继续走 normalizeWorkflow
+  const workflowOut = { name: '抓取订单', type: 'page', summary: 's', nodes: [], edges: [] }
+  assert.equal(extractDirectReply(workflowOut), null)
 })
 
 test('SYSTEM_PROMPT：体积防回涨阈值（裁剪后 ~9k 字符，回涨超 12k 即失败）', () => {

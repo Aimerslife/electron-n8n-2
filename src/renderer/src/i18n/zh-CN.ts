@@ -80,7 +80,6 @@ export default {
     deleteConfirmDesc: '将删除「{name}」，引用它的节点会失效。'
   },
   titlebar: {
-    route: '路由：{path}',
     switchWorkspace: '切换工作空间目录',
     openWorkspace: '在文件管理器中打开工作空间',
     minimize: '最小化',
@@ -460,7 +459,8 @@ export default {
       mapEmpty: '还没有输出映射。发送一次请求后，按响应结构添加需要的字段即可。',
       mapDropHint: '从上方 Pretty 视图把字段拖到这里：拖到空白处新建一项，拖到已有行则替换该行路径。',
       mapDropActive: '松开鼠标即写入该字段的 JSONPath',
-      mapVarHint: '路径里可引用上游数据（如 input.index、run.user.id）：发送时先按上游值解析，再执行 JSONPath 提取。'
+      mapVarHint: '路径里可引用上游数据（如 input.index、input.user.id）：发送时先按上游值解析，再执行 JSONPath 提取。',
+      exposeToggle: '暴露为全局变量'
     },
     /* 节点配置面板（按 node-spec 自动渲染） */
     config: {
@@ -1098,8 +1098,16 @@ export default {
       concurrencyHint: '同一运行内无依赖节点的并行上限（文档 6.2）；浏览器节点始终串行，避免两个节点同时操作同一个页面',
       serial: '串行（默认）',
       parallelN: '并行 {n} 个节点',
+      nodeInterval: '节点间隔（毫秒）',
+      nodeIntervalHint:
+        '相邻执行批次之间的缓冲时间，放缓整体节奏、降低内存与 CPU 峰值；0 表示不间隔（默认）。上限 60000',
+      loopInterval: '循环轮次间隔（毫秒）',
+      loopIntervalHint:
+        '每轮循环之间的缓冲时间，适合大循环压低瞬时负载；0 表示不间隔（默认）。上限 60000',
       downloadSize: '单文件大小上限',
       downloadSizeHint: 'HTTP 保存到文件时的单文件上限，超出即中止下载并删除半截文件；0 表示不限制',
+      runNotify: '运行结束桌面提醒',
+      runNotifyHint: '主窗口收起（最小化/隐藏）时，运行结束在桌面右下角弹出结果通知，点击可回到窗口',
       defaultSuffix: '（默认）'
     },
     playwright: {
@@ -1321,6 +1329,10 @@ export default {
     stepCount: '{n} 步',
     noSteps: '暂无步骤 · 编辑卡片补充',
     edit: '编辑卡片',
+    rename: '重命名工作流',
+    controlLoop: '循环',
+    controlIf: '条件',
+    controlCanvasHint: '在项目画布中编辑',
     openWorkflow: '打开工作流',
     remove: '删除卡片',
     removeConfirmDesc: '卡片与工作流一一对应，删除卡片会同时删除对应的工作流（含草稿与版本）。',
@@ -1342,6 +1354,8 @@ export default {
     saveFailed: '卡片保存失败',
     removedToast: '卡片及对应工作流已删除',
     removeFailed: '删除失败',
+    renamed: '工作流已重命名',
+    renameFailed: '重命名失败',
     editorTitle: '工作流卡片',
     editorDesc: '用业务语言描述流程即可，技术细节交给 AI：它生成工作流后会把抽象步骤回填到这里。',
     goal: '业务目标',
@@ -1371,6 +1385,7 @@ export default {
     thinkingProcess: '思考过程',
     generatingStream: '正在生成工作流…',
     streamChars: '{n} 字',
+  toolLookup: '已查询工作流数据',
     testRun: '试运行',
     runStop: '停止',
     runRunning: '正在运行…',
@@ -1489,7 +1504,10 @@ export default {
     canvasDiffDesc: '即将把 AI 编排的画布应用到「{name}」',
     canvasDiffApply: '应用画布变更',
     canvasControlLoop: '循环节点',
-    canvasControlIf: '条件节点'
+    canvasControlIf: '条件节点',
+    undoApply: '撤销本次修改',
+    undoDone: '已撤销本次 AI 修改',
+    undoFailed: '撤销失败'
   },
   format: {
     second: '秒',
@@ -1792,7 +1810,15 @@ export default {
         formalStartedDetail: '使用发布快照，运行实例可在运行面板查看',
         published: '项目已发布',
         publishedDetail: '各节点已锁定到工作流的发布快照，可进入调度阶段',
-        publishFailed: '发布失败'
+        publishFailed: '发布失败',
+        pinned: '输出已钉住',
+        pinnedDetail: '测试运行将跳过此节点（及其无人消费的上游），直接用钉住数据喂下游',
+        unpinned: '已取消钉住',
+        unpinnedDetail: '该节点恢复真实执行',
+        pinNoSource: '还没有可钉住的运行',
+        pinNoSourceDetail: '先在画布上测试运行一次，再钉住节点输出',
+        droppedPins: '部分钉住数据来源已失效',
+        droppedPinsDetail: '这些节点已恢复真实执行'
       }
     }
   }

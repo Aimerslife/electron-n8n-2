@@ -42,6 +42,7 @@ export const scriptExecutor: NodeExecutor = {
       run: roots.run,
       item: roots.item,
       index: roots.index ?? undefined,
+      global: ctx.globals,
       env: roots.env,
       source,
       timeoutMs,

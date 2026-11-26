@@ -53,6 +53,7 @@ export const customNodeExecutor: NodeExecutor = {
       run: roots.run,
       item: roots.item,
       index: roots.index ?? undefined,
+      global: ctx.globals,
       params,
       timeoutMs: Number(node.config.timeoutMs) > 0 ? Number(node.config.timeoutMs) : def.timeoutMs,
       memoryMb: Number(node.config.memoryMb) >= 0 && node.config.memoryMb !== undefined ? Number(node.config.memoryMb) : def.memoryMb,

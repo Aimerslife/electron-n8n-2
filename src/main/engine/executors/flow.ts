@@ -64,6 +64,8 @@ export const branchExecutor: NodeExecutor = {
       run: roots.run,
       // 表达式里可以直接判断 {{vars.x}} 写进去的值（如 vars.status === '待审批'）
       vars: sandboxVars(ctx),
+      // 条件表达式支持 $Global.x（其他工作流暴露的运行级全局变量）
+      global: ctx.globals,
       timeoutMs,
       onLog: (level, message) => ctx.logger(message, { level })
     })
@@ -134,6 +136,8 @@ export const loopExecutor: NodeExecutor = {
       input: roots.input,
       run: roots.run,
       vars: sandboxVars(ctx),
+      // 循环数据表达式支持 $Global.x（如 items: $Global.orderList）
+      global: ctx.globals,
       timeoutMs,
       onLog: (level, message) => ctx.logger(message, { level })
     })

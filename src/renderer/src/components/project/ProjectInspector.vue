@@ -81,6 +81,7 @@ watch(
 )
 
 const state = computed(() => (props.selectedKey ? store.stateOf(props.selectedKey) : undefined))
+
 const step = computed(() => props.steps.find((item) => item.nodeKey === props.selectedKey) ?? null)
 const nodeStatus = computed<NodeStatus>(() =>
   props.selectedKey ? (props.statuses[props.selectedKey] ?? 'pending') : 'pending'

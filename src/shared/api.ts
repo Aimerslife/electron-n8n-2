@@ -143,6 +143,11 @@ export interface AiGenerateWorkflowPayload {
   requestId?: string
   /** 聊天页临时选择的模型；缺省 = 跟随设置页默认（候选序列仍以设置清单兜底） */
   model?: string
+  /**
+   * 聊天页当前关联（选中）的项目：项目知识块把它置顶完整展开，并在头部显式告知
+   * 模型「默认围绕该项目回答与编排」；其余项目仅列名。缺省 = 全部项目平铺。
+   */
+  projectId?: string
   /** 完整对话历史；最后一条必须是 user（本轮指令） */
   history: AiWorkflowTurn[]
   /**
@@ -154,6 +159,22 @@ export interface AiGenerateWorkflowPayload {
     nodes: Array<{ id: string; type: string; name: string; config?: Record<string, unknown> }>
     edges: Array<{ source: string; target: string }>
   }
+  /**
+   * 滚动摘要（P1-1）：超出 buildHistory 保留窗口（29 轮）的早期对话由渲染层低频压缩而成，
+   * 主进程把它插在 system 之后、history 之前，让长会话仍保留早期目标与已确认决策。
+   * 缺省 = 无摘要（短会话/摘要尚未就绪）。
+   */
+  digest?: string
+}
+
+/** 聊天滚动摘要生成：把「被历史窗口裁掉的旧轮次」增量压缩成一段要点文本 */
+export interface AiSummarizeHistoryPayload {
+  /** 本次新增的溢出轮次（最早在前；主进程按 user/assistant 文本拼接） */
+  turns: AiWorkflowTurn[]
+  /** 上一份摘要（增量压缩的基数；缺省 = 首次摘要） */
+  previousDigest?: string
+  /** 指定模型；缺省用设置默认 */
+  model?: string
 }
 
 /** 聊天输入框「增强提示词」：把简短想法扩写成完整的工作流描述 */
@@ -169,6 +190,8 @@ export interface AiAskContextPayload {
   /** 用户问题；与画布无关的通用问题也允许 */
   question: string
   workflowName: string
+  /** 当前工作流 id（可选）：主进程据此反查所属项目，知识块聚焦展开 */
+  workflowId?: string
   graph: {
     nodes: Array<{ id: string; type: string; name: string; config: Record<string, unknown> }>
     edges: Array<{ source: string; target: string }>
@@ -273,6 +296,12 @@ export interface AiWorkflowResult {
    * 模型缺省时由主进程从节点名兜底生成，因此渲染层可当必有字段用（运行时判空更稳）。
    */
   steps?: WorkflowCardStep[]
+  /**
+   * 直答形态：用户消息是纯提问/闲聊、无需生成或修改流程时，模型只回这段文本
+   * （主进程已 trim 并截断至 8000 字符）。存在时渲染层只显示该文本并忽略工作流字段
+   * （name/type/summary/graph 为占位最小值），历史序列化同样只保留该文本。
+   */
+  reply?: string
 }
 
 /** 单次对话生成的用量统计：本次回复所有模型调用（含校验重试轮）的累计 */
@@ -292,6 +321,18 @@ export interface AiChatReply {
   usage?: AiChatUsage
 }
 
+/**
+ * 钉住输出引用（方案 A「节点钉住输出」）：渲染层只传「哪个节点的输出钉在哪个运行」，
+ * 真实数据留在 run_record.context_json 里，由主进程在开跑前解析 ——
+ * 大对象不跨 IPC 往返，且引用与数据源天然同源（删除运行后引用自然失效）。
+ */
+export interface RunPinRef {
+  /** 被钉住的画布节点 key（顶层节点；循环体内复合键不支持钉住） */
+  nodeKey: string
+  /** 数据来源运行 ID */
+  runId: string
+}
+
 export interface StartRunPayload {
   workflowId?: string
   projectId?: string
@@ -308,6 +349,12 @@ export interface StartRunPayload {
   /** 只执行到该节点（含其上游子图）：编辑器「执行到此为止」 */
   stopAtNodeKey?: string
   headless?: boolean
+  /**
+   * 钉住的节点输出（仅项目测试运行生效）：钉住节点跳过真实执行，
+   * 直接以历史运行输出喂下游；只服务钉住节点的上游链自动剪掉。
+   * 正式运行一律忽略 —— 钉住数据是旧的，不该污染生产链路。
+   */
+  pins?: RunPinRef[]
 }
 
 export interface LogQuery {
@@ -462,6 +509,8 @@ export interface ApiMap {
   /** 聊天输入框「增强提示词」：扩写简短想法为完整工作流描述，返回纯文本 */
   'ai:enhancePrompt': { req: AiEnhancePayload; res: string }
   'ai:askContext': { req: AiAskContextPayload; res: string }
+  /** 聊天滚动摘要：把被历史窗口裁掉的旧轮次压缩成要点文本（渲染层低频调用，失败静默） */
+  'ai:summarizeHistory': { req: AiSummarizeHistoryPayload; res: string }
   'ai:diagnoseRun': { req: AiDiagnosePayload; res: string }
   /** 失败自愈：AI 产出修复后的完整草稿（normalize 已过），渲染层 diff 预览 + 一键应用 */
   'ai:repairWorkflow': { req: AiRepairPayload; res: AiWorkflowResult }
@@ -516,7 +565,11 @@ export interface ApiMap {
   }
 
   // --- run ---
-  'run:start': { req: StartRunPayload; res: { runId: string } }
+  /** droppedPins：开跑前失效被丢弃的钉住引用（来源运行已删 / 节点已移除），渲染层据此提示 */
+  'run:start': {
+    req: StartRunPayload
+    res: { runId: string; droppedPins?: Array<{ nodeKey: string; reason: string }> }
+  }
   /** ok=false 表示主进程里没有这条运行（已结束的残留卡片），reason 供 UI 提示 */
   'run:stop': { req: { runId: string }; res: { ok: boolean; reason?: string } }
   'run:pause': { req: { runId: string }; res: { ok: boolean; reason?: string } }
@@ -699,6 +752,17 @@ export interface EventMap {
   'app:navigate': { route: string }
 }
 
+/** AI 工具步骤：模型请求的只读工具已在主进程执行完成（P0 agent 化），聊天页展示查询轨迹 */
+export interface AiToolStep {
+  /** 工具名（list_workflows / get_workflow / list_runs / get_run） */
+  name: string
+  /** 一句话结果摘要（如「列出 3 个工作流」） */
+  summary: string
+  /** 第几轮工具调用（1 基） */
+  round: number
+  ts: string
+}
+
 /** AI 聊天的流式增量：reasoning 是深度思考过程（GLM/DeepSeek 风格 reasoning_content），content 是正文 */
 export interface AiChatDelta {
   requestId: string
@@ -706,6 +770,8 @@ export interface AiChatDelta {
   content?: string
   /** 校验重试轮开始：渲染层据此清空正文预览，重新累积 */
   contentReset?: boolean
+  /** 工具步骤：探测阶段执行了一个只读工具，流式卡展示步骤行 */
+  toolStep?: AiToolStep
 }
 
 /** 模型故障转移通知：默认模型请求失败后按清单自动切换了备选模型 */

@@ -120,7 +120,9 @@ import WavePulse from '@primeicons/vue/wave-pulse'
 import WindowMaximize from '@primeicons/vue/window-maximize'
 import Image from '@primeicons/vue/image'
 import Paperclip from '@primeicons/vue/paperclip'
-import Sparkles from '@primeicons/vue/sparkles';
+import Sparkles from '@primeicons/vue/sparkles'
+import Bookmark from '@primeicons/vue/bookmark'
+import BookmarkFill from '@primeicons/vue/bookmark-fill';
 
 export const ICONS = {
   /* ---- 媒体 ---- */
@@ -230,6 +232,10 @@ export const ICONS = {
   user: User,
   'user-minus': UserMinus,
   send: Send,
+
+  /* ---- 钉住（节点钉住输出，方案 A）---- */
+  bookmark: Bookmark,
+  'bookmark-fill': BookmarkFill,
 
   /* ---- 检索与缩放 ---- */
   search: Search,

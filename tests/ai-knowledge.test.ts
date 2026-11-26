@@ -140,6 +140,84 @@ try {
   })
   check('超长截断', bigText.length <= KNOWLEDGE_MAX_CHARS + 40 && bigText.endsWith('…（项目知识过长已截断）'), `len=${bigText.length}`)
 
+  // 6 聚焦项目：置顶完整展开 + 头部显式标注「默认围绕它回答」；其余项目仅列名
+  const canvasA: ProjectCanvas = {
+    nodes: [{ nodeKey: 'a1', kind: 'workflow', workflowId: 'wf_pull', projectId: null, versionId: null, position: { x: 0, y: 0 } }],
+    edges: []
+  }
+  const canvasB: ProjectCanvas = {
+    nodes: [{ nodeKey: 'b1', kind: 'workflow', workflowId: 'wf_other', projectId: null, versionId: null, position: { x: 0, y: 0 } }],
+    edges: []
+  }
+  const focusText = buildProjectKnowledgeText({
+    projects: [
+      project({ id: 'proj_b', name: '别家项目', description: '仅备查', canvas: canvasB }),
+      project({ id: 'proj_a', name: '焦点项目', description: '主战场', canvas: canvasA })
+    ],
+    workflows: [summary({ id: 'wf_pull', name: '拉取订单' })],
+    draftOf: () => null,
+    focusProjectId: 'proj_a'
+  })
+  check('聚焦头部显式标注', focusText.includes('用户当前选中的项目是「焦点项目」'))
+  check('聚焦项目置顶且画布展开', focusText.indexOf('焦点项目') < focusText.indexOf('别家项目') && focusText.includes('a1=「拉取订单」'))
+  check('非聚焦项目不展开画布', !focusText.includes('b1=') && focusText.includes('业务说明：仅备查'))
+
+  // 7 聚焦 id 无效（已删除/未关联）→ 回落全部平铺（旧行为）
+  const fallbackText = buildProjectKnowledgeText({
+    projects: [
+      project({ id: 'proj_b', name: '别家项目', canvas: canvasB }),
+      project({ id: 'proj_a', name: '焦点项目', canvas: canvasA })
+    ],
+    workflows: [],
+    draftOf: () => null,
+    focusProjectId: 'proj_missing'
+  })
+  check('聚焦失效回落平铺', fallbackText.includes('以下是当前全部项目与工作流库的实时结构') && fallbackText.includes('b1='))
+
+  // 8 outputsOf 注入端口行：key:dataType 成为连线 sourceHandle / items 表达式的事实依据
+  const portsText = buildProjectKnowledgeText({
+    projects: [project({ name: '端口项目', canvas: canvasA })],
+    workflows: [summary({ id: 'wf_pull', name: '拉取订单' })],
+    draftOf: () => null,
+    outputsOf: (id) => (id === 'wf_pull' ? [{ key: 'result', label: '结果', dataType: 'blob' }] : null)
+  })
+  check('端口行注入', portsText.includes('端口：输出 result:blob'))
+  const noPortsText = buildProjectKnowledgeText({
+    projects: [project({ name: '端口项目', canvas: canvasA })],
+    workflows: [summary({ id: 'wf_pull', name: '拉取订单' })],
+    draftOf: () => null
+  })
+  check('无端口不注入端口行', !noPortsText.includes('端口：输出'))
+
+  // 9 http.request 节点带 URL（截 100 字符）：AI 判断「这一步访问了什么接口」
+  const urlDraft: WorkflowGraph = {
+    nodes: [{ id: 'a', name: '读取列表', type: 'http.request', config: { url: 'https://api.example.com/orders/list?page=1' } }, { id: 'b', name: '提取字段', type: 'script.js', config: {} }],
+    edges: [{ id: 'e', source: 'a', target: 'b', sourceHandle: 'body', targetHandle: 'input', type: 'data' }]
+  }
+  const urlText = buildProjectKnowledgeText({
+    projects: [project({ name: 'URL项目', canvas: canvasA })],
+    workflows: [summary({ id: 'wf_pull', name: '拉取订单', type: 'http' })],
+    draftOf: (id) => (id === 'wf_pull' ? urlDraft : null)
+  })
+  check('HTTP URL 注入组成行', urlText.includes('读取列表(http.request https://api.example.com/orders/list?page=1)'))
+
+  // 10 聚焦模式预算翻倍（16000）：长描述平铺截断 / 聚焦不截断
+  const hugeDesc = '很'.repeat(9900)
+  const hugeCanvas = { nodes: [], edges: [] } as ProjectCanvas
+  const flatHuge = buildProjectKnowledgeText({
+    projects: [project({ name: '长文项目', description: hugeDesc, canvas: hugeCanvas })],
+    workflows: [],
+    draftOf: () => null
+  })
+  check('平铺 9900 字符截断', flatHuge.length <= KNOWLEDGE_MAX_CHARS + 40 && flatHuge.endsWith('…（项目知识过长已截断）'), `len=${flatHuge.length}`)
+  const focusHuge = buildProjectKnowledgeText({
+    projects: [project({ id: 'proj_huge', name: '长文项目', description: hugeDesc, canvas: hugeCanvas })],
+    workflows: [],
+    draftOf: () => null,
+    focusProjectId: 'proj_huge'
+  })
+  check('聚焦预算翻倍不截断', focusHuge.length > KNOWLEDGE_MAX_CHARS && !focusHuge.includes('…（项目知识过长已截断）'), `len=${focusHuge.length}`)
+
   console.log(results.join('\n'))
   const pass = results.filter((r) => r.startsWith('PASS')).length
   console.log(`RESULT ${pass}/${results.length}`)

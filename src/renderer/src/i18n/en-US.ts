@@ -75,7 +75,6 @@ export default {
     deleteConfirmDesc: 'This deletes "{name}". Nodes referencing it will break.'
   },
   titlebar: {
-    route: 'Route: {path}',
     switchWorkspace: 'Change workspace directory',
     openWorkspace: 'Reveal workspace in file manager',
     minimize: 'Minimize',
@@ -464,7 +463,8 @@ export default {
       mapDropHint: 'Drag a field from the Pretty view: drop on empty space to add a mapping, or on a row to replace its path.',
       mapDropActive: 'Release to insert the JSONPath of this field',
       mapVarHint:
-        'The path can reference upstream data (e.g. input.index, run.user.id): the reference is resolved first, then the JSONPath is evaluated.'
+        'The path can reference upstream data (e.g. input.index, input.user.id): the reference is resolved first, then the JSONPath is evaluated.',
+      exposeToggle: 'Expose as global variable'
     },
     /* Node config panel (auto-rendered from node-spec) */
     config: {
@@ -1111,9 +1111,18 @@ export default {
         'Parallel cap for independent nodes within one run (doc 6.2); browser nodes always run serially so two nodes never drive the same page',
       serial: 'Serial (default)',
       parallelN: 'Run {n} nodes in parallel',
+      nodeInterval: 'Node interval (ms)',
+      nodeIntervalHint:
+        'Pause between execution batches to smooth the run and reduce memory/CPU spikes; 0 means no pause (default). Max 60000',
+      loopInterval: 'Loop iteration interval (ms)',
+      loopIntervalHint:
+        'Pause between loop iterations to lower peak load on large loops; 0 means no pause (default). Max 60000',
       downloadSize: 'Max single-file size',
       downloadSizeHint:
         'Cap for HTTP save-to-file downloads; the download aborts and the partial file is removed once exceeded. 0 means unlimited',
+      runNotify: 'Desktop notification on run finish',
+      runNotifyHint:
+        'When the main window is minimized or hidden, a desktop toast shows the run result in the lower-right corner; click it to focus the window',
       defaultSuffix: ' (default)'
     },
     playwright: {
@@ -1322,6 +1331,10 @@ export default {
     stepCount: '{n} steps',
     noSteps: 'No steps yet — edit the card to add some',
     edit: 'Edit card',
+    rename: 'Rename workflow',
+    controlLoop: 'Loop',
+    controlIf: 'Condition',
+    controlCanvasHint: 'Edit on the project canvas',
     openWorkflow: 'Open workflow',
     remove: 'Delete card',
     removeConfirmDesc:
@@ -1345,6 +1358,8 @@ export default {
     saveFailed: 'Failed to save card',
     removedToast: 'Card and its workflow deleted',
     removeFailed: 'Failed to delete',
+    renamed: 'Workflow renamed',
+    renameFailed: 'Rename failed',
     editorTitle: 'Workflow card',
     editorDesc:
       'Describe the flow in business terms — the AI handles the tech: it fills the abstract steps back in after building the workflow.',
@@ -1376,6 +1391,7 @@ export default {
     thinkingProcess: 'Thinking process',
     generatingStream: 'Generating workflow…',
     streamChars: '{n} chars',
+  toolLookup: 'Workspace lookups',
     testRun: 'Test run',
     runStop: 'Stop',
     runRunning: 'Running…',
@@ -1495,7 +1511,10 @@ export default {
     canvasDiffDesc: 'Apply the AI-orchestrated canvas to "{name}"',
     canvasDiffApply: 'Apply canvas changes',
     canvasControlLoop: 'Loop node',
-    canvasControlIf: 'Branch node'
+    canvasControlIf: 'Branch node',
+    undoApply: 'Undo this change',
+    undoDone: 'AI change reverted',
+    undoFailed: 'Failed to revert'
   },
   format: {
     second: 'second',
@@ -1803,7 +1822,15 @@ export default {
         formalStartedDetail: 'Uses the release snapshot; the run instance appears in the run panel',
         published: 'Project published',
         publishedDetail: 'Nodes are pinned to their workflow release snapshots; scheduling is next',
-        publishFailed: 'Failed to publish'
+        publishFailed: 'Failed to publish',
+        pinned: 'Output pinned',
+        pinnedDetail: 'Test runs will skip this node (and its unused upstream) and feed downstream with pinned data',
+        unpinned: 'Pin removed',
+        unpinnedDetail: 'This node executes for real again',
+        pinNoSource: 'No run to pin yet',
+        pinNoSourceDetail: 'Run a test on the canvas first, then pin the node output',
+        droppedPins: 'Some pinned data sources are gone',
+        droppedPinsDetail: 'These nodes execute for real again'
       }
     }
   }

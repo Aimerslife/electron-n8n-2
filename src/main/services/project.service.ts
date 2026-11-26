@@ -647,7 +647,7 @@ export function duplicateProject(id: string): Project {
   })()
 }
 
-/** 保存画布：同步引用表；已发布项目的画布一旦变化就退回草稿态（需重新测试与发布） */
+/** 保存画布：同步引用表；已发布项目的画布一旦变化就退回草稿态（需重新发布） */
 export function saveProjectCanvas(id: string, canvas: ProjectCanvas): Project {
   const project = requireProject(id)
 
@@ -665,9 +665,10 @@ export function saveProjectCanvas(id: string, canvas: ProjectCanvas): Project {
   const patch: Partial<Project> = { canvas: nextCanvas }
   if (changed && project.status === 'published') {
     patch.status = 'draft'
-    // 画布改动 = 停用：退回草稿的同时熄灭调度开关 —— 重新发布后保持待命，
-    // 不会恢复 cron 自动调度；需要再次正式运行（或排期图显式启用）才重新点亮
-    projectDao.setSchedule(id, { scheduleArmed: false })
+    // 画布改动 = 退回草稿：调度门槛（status==='published'）随之不满足，
+    // cron 自动运行自然挂起（IPC 层 syncProject 会清掉 nextRunAt）—— 绝不会按旧编排跑。
+    // 排期点亮（armed）刻意保留：重新发布后按原排期自动恢复，不要求再次点亮；
+    // 真正熄灭仍走其他入口：手动停止实例 / 排期图停止按钮 / 撤销定时配置。
   }
 
   const updated = projectDao.update(id, patch)

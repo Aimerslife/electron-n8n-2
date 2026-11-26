@@ -720,6 +720,28 @@ async function cancelKernelDownload(): Promise<void> {
             />
           </UiField>
           <UiField
+            :label="t('settings.resource.nodeInterval')"
+            :hint="t('settings.resource.nodeIntervalHint')"
+          >
+            <UiInput
+              type="number"
+              block
+              :model-value="settings.settings.nodeIntervalMs"
+              @update:model-value="patch('nodeIntervalMs', Math.max(0, Number($event) || 0))"
+            />
+          </UiField>
+          <UiField
+            :label="t('settings.resource.loopInterval')"
+            :hint="t('settings.resource.loopIntervalHint')"
+          >
+            <UiInput
+              type="number"
+              block
+              :model-value="settings.settings.loopIntervalMs"
+              @update:model-value="patch('loopIntervalMs', Math.max(0, Number($event) || 0))"
+            />
+          </UiField>
+          <UiField
             :label="t('settings.resource.memoryLimit')"
             :hint="t('settings.resource.memoryLimitHint')"
           >
@@ -749,6 +771,18 @@ async function cancelKernelDownload(): Promise<void> {
               @update:model-value="patch('maxDownloadSizeMb', Number($event))"
             />
           </UiField>
+          <div
+            class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[14px] py-[12px]"
+          >
+            <div class="flex min-w-0 flex-col gap-[3px]">
+              <span class="text-[12px] font-500 text-1">{{ t('settings.resource.runNotify') }}</span>
+              <span class="text-[11px] text-3">{{ t('settings.resource.runNotifyHint') }}</span>
+            </div>
+            <UiToggle
+              :model-value="settings.settings.runNotify"
+              @update:model-value="patch('runNotify', $event)"
+            />
+          </div>
         </section>
 
         <!-- Playwright -->

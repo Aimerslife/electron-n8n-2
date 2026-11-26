@@ -33,6 +33,7 @@ import {
   applyQuery,
   defaultContentType,
   effectiveRows,
+  EXPOSE_NAME_PATTERN,
   readHttpConfigOf,
   type HttpRequestConfig,
   type OutputMapping
@@ -281,6 +282,31 @@ function extractMappings(
   return { mapped, errors }
 }
 
+/**
+ * 输出映射「暴露为全局变量」：把勾选暴露的映射值写入运行实例级共享存储。
+ *
+ * 时机：在输出最终组装完（含响应后脚本 patch）之后调用，保证暴露出去的值
+ * 与节点实际输出一致（缓存命中路径用缓存里的 output 同样补写）。
+ * 同名后写覆盖；值未解析到就跳过并提示，不拦截整趟运行。
+ */
+function applyExposures(
+  mappings: OutputMapping[],
+  output: NodeOutput,
+  ctx: RunContext
+): void {
+  for (const mapping of mappings) {
+    const name = (mapping.expose ?? '').trim()
+    if (!name) continue
+    const value = (output as Record<string, unknown>)[mapping.key]
+    if (value === undefined) {
+      ctx.logger(`映射 ${mapping.key} 没有解析到值，跳过暴露 $Global.${name}`)
+      continue
+    }
+    ctx.globals[name] = value
+    ctx.logger(`已暴露全局变量 $Global.${name}（来源映射 ${mapping.key}），本次运行内其他工作流可用 $Global.${name} 引用`)
+  }
+}
+
 function buildBody(
   config: HttpRequestConfig
 ): { body: string | Readable | undefined; error?: string } {
@@ -378,8 +404,18 @@ export const httpExecutor: NodeExecutor = {
      * 逐条给告警并跳过该映射 —— 请求本身仍然有效，不该因为一条映射配置
      * 让整趟运行失败（与「变量未解析就拒绝发送」的请求字段语义不同）。
      */
+    // 暴露变量名在发请求前就校验：等请求完成才发现名字非法，用户的调用配额就白花了
+    for (const mapping of config.outputMappings) {
+      const name = (mapping.expose ?? '').trim()
+      if (name && !EXPOSE_NAME_PATTERN.test(name)) {
+        throw new Error(
+          `映射 ${mapping.key || '(未命名)'} 的暴露变量名「${name}」不合法：只能包含字母、数字、下划线，以字母或下划线开头，最长 64 字符`
+        )
+      }
+    }
+
     const resolvedMappings = config.outputMappings.map((mapping) => {
-      const pure = mapping.path.trim().match(/^\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}$/)
+      const pure = mapping.path.trim().match(/^\{\{\s*([a-zA-Z0-9_.$]+)\s*\}\}$/)
       return {
         ...mapping,
         path: resolveTemplate(mapping.path, ctx),
@@ -432,6 +468,7 @@ export const httpExecutor: NodeExecutor = {
         code: config.preRequestScript,
         input: roots.input,
         run: roots.run,
+        global: ctx.globals,
         timeoutMs: SCRIPT_TIMEOUT_MS,
         onLog: (level, message) => ctx.logger(`[请求前脚本] ${message}`, { level })
       })
@@ -472,6 +509,8 @@ export const httpExecutor: NodeExecutor = {
       const cached = httpCacheDao.getValid(cacheKey)
       if (cached) {
         ctx.logger(`← 命中响应缓存（存储 key：${cacheKey}），直接输出缓存数据`)
+        // 缓存命中同样要补写暴露：暴露语义跟随配置而非请求形态，缓存里存的值就是输出值
+        applyExposures(config.outputMappings, cached.output as NodeOutput, ctx)
         return cached.output as NodeOutput
       }
     }
@@ -652,6 +691,7 @@ export const httpExecutor: NodeExecutor = {
         code: config.postResponseScript,
         input: roots.input,
         run: roots.run,
+        global: ctx.globals,
         timeoutMs: SCRIPT_TIMEOUT_MS,
         onLog: (level, message) => ctx.logger(`[响应后脚本] ${message}`, { level })
       })
@@ -692,6 +732,9 @@ export const httpExecutor: NodeExecutor = {
         )
       }
     }
+
+    // 暴露写入放在最后：响应后脚本可能改写过输出，暴露的值必须与实际输出一致
+    applyExposures(config.outputMappings, output, ctx)
 
     return output
   }

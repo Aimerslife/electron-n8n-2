@@ -27,6 +27,7 @@ import { syncProject } from './scheduler.service'
 import { globalEnvVars } from './env-vars.service'
 import { PauseGate, runGraph } from '../engine/runner'
 import { truncateForLogSafe } from '../engine/log-truncate'
+import { resolvePinnedOutputs, type ResolvedPin } from '../engine/pinned'
 import type { ManualResponse, ManualWaitRequest } from '../engine/registry'
 import type { ManualPendingRequest } from '@shared/types'
 import { pruneGraphToAncestors } from '../engine/prune'
@@ -34,6 +35,7 @@ import { registerBuiltinExecutors } from '../engine/executors'
 import type { ProjectRunMode } from '../engine/executors/workflow'
 import { composeProjectGraph, markProjectTested, validateProject } from './project.service'
 import { getSettings } from './config.service'
+import { notifyRunFinished } from './run-notify'
 import {
   collectProcessMetrics,
   collectTreeMetrics,
@@ -166,7 +168,10 @@ export const runService = {
     if (orphans.length) engineLog.warn(`已回收 ${orphans.length} 条未完成的运行记录`)
   },
 
-  start(payload: StartRunPayload): { runId: string } {
+  start(payload: StartRunPayload): {
+    runId: string
+    droppedPins?: Array<{ nodeKey: string; reason: string }>
+  } {
     const settings = getSettings()
     const isTest = payload.isTest ?? false
     const trigger: TriggerType = payload.trigger ?? 'manual'
@@ -200,6 +205,21 @@ export const runService = {
     const graph = payload.stopAtNodeKey
       ? pruneGraphToAncestors(plan.graph, payload.stopAtNodeKey)
       : plan.graph
+
+    /**
+     * 钉住输出（方案 A「节点钉住输出」）：只对项目测试运行生效。
+     * 渲染层只传引用（nodeKey + runId），这里就地从 run_record 解析出实际数据 ——
+     * 大对象不跨 IPC 往返。引用失效（来源运行已删 / 节点已移除）就地丢弃，
+     * droppedPins 随 start 返回给渲染层提示。
+     * 正式运行一律忽略：钉住数据是旧的，不能混进生产链路。
+     */
+    let pinnedOutputs: Record<string, ResolvedPin> | undefined
+    let droppedPins: Array<{ nodeKey: string; reason: string }> | undefined
+    if (isTest && plan.projectId && payload.pins?.length) {
+      const resolution = resolvePinnedOutputs(payload.pins, graph, (runId) => runDao.get(runId))
+      if (Object.keys(resolution.pinnedOutputs).length) pinnedOutputs = resolution.pinnedOutputs
+      if (resolution.dropped.length) droppedPins = resolution.dropped
+    }
 
     const record = runDao.create({
       projectId: plan.projectId,
@@ -271,10 +291,10 @@ export const runService = {
      */
     setTimeout(() => {
       const initialInput = payload.projectId && payload.input === undefined ? {} : payload.input
-      void execute(run, graph, initialInput, payload.inputFallback, settings.defaultTimeoutMs)
+      void execute(run, graph, initialInput, payload.inputFallback, settings.defaultTimeoutMs, pinnedOutputs)
     }, 0)
 
-    return { runId: record.id }
+    return droppedPins ? { runId: record.id, droppedPins } : { runId: record.id }
   },
 
   /**
@@ -675,12 +695,51 @@ function resolveRunPlan(payload: StartRunPayload, isTest: boolean): RunPlan {
   }
 }
 
+/**
+ * 工作流级运行（projectId=null，含编辑器「测试运行」/单独运行）的 $Global 兜底。
+ * $Global 只由 HTTP 节点输出映射的 globe 开关在运行中暴露；单独跑一条下游脚本
+ * 工作流时，画布上的 HTTP 上游不在本次运行里，所有 $Global 引用都会落空。
+ * 这里回注「画布上引用了该工作流的项目」最近一次成功运行落库的 globals 快照
+ * （见 execute() 的 context.globals），让单独调试与画布整链运行拿到同一份数据。
+ */
+function resolveFallbackGlobals(workflowId: string): Record<string, unknown> | null {
+  const projectIds = projectDao
+    .all()
+    .filter((project) =>
+      project.canvas.nodes.some(
+        (node) => node.kind === 'workflow' && node.workflowId === workflowId
+      )
+    )
+    .map((project) => project.id)
+  if (!projectIds.length) return null
+
+  let best: { startedAt: string; globals: Record<string, unknown> } | null = null
+  for (const projectId of projectIds) {
+    const { items } = runDao.query({ projectId, status: 'success', limit: 1, offset: 0 })
+    for (const item of items) {
+      const context = (runDao.get(item.id)?.context ?? null) as { globals?: unknown } | null
+      const globals = context?.globals
+      if (
+        globals &&
+        typeof globals === 'object' &&
+        !Array.isArray(globals) &&
+        Object.keys(globals).length > 0 &&
+        (!best || item.startedAt > best.startedAt)
+      ) {
+        best = { startedAt: item.startedAt, globals: globals as Record<string, unknown> }
+      }
+    }
+  }
+  return best ? best.globals : null
+}
+
 async function execute(
   run: ActiveRun,
   graph: WorkflowGraph,
   initialInput: unknown,
   initialInputFallback: unknown,
-  defaultTimeoutMs: number
+  defaultTimeoutMs: number,
+  pinnedOutputs?: Record<string, ResolvedPin>
 ): Promise<void> {
   const settings = getSettings()
   const emit = (event: RunEvent): void => {
@@ -695,6 +754,15 @@ async function execute(
   }
 
   try {
+    // 工作流级运行（projectId=null，含编辑器试运行）时画布上的 HTTP 上游不在本次运行里，
+    // $Global 无从暴露 —— 回注引用该工作流的项目最近一次成功运行暴露的值，
+    // 让单独调试下游脚本时 $Global.app_token 这类引用仍有数据（见 resolveFallbackGlobals）。
+    // 项目级运行传同一个空对象，runGraph 结束后这里能读到本次实际暴露的快照用于落库。
+    const globals: Record<string, unknown> =
+      run.projectId === null && run.workflowId
+        ? (resolveFallbackGlobals(run.workflowId) ?? {})
+        : {}
+
     const result = await runGraph({
       runId: run.runId,
       workflowId: run.workflowId,
@@ -718,14 +786,22 @@ async function execute(
       // 项目级弹窗策略：浏览器会话据此决定是否自动关闭浮层、按哪些选择器关
       popupPolicy: run.popupPolicy ?? undefined,
       env: run.env,
+      // $Global 共享变量（HTTP 输出映射 globe 暴露）：工作流级运行回注兜底值，
+      // 项目级运行传空对象起步（实例级，不受旧值污染），结束后统一落库快照
+      globals,
       // 节点并行度（6.2）：设置页「节点并行度」，浏览器节点在 runner 内部串行化
       concurrency: Math.max(1, settings.maxNodeConcurrency),
+      // 运行节奏：设置页「节点间隔 / 循环轮次间隔」——批次与轮次间的中间加载缓冲
+      nodeIntervalMs: Math.max(0, settings.nodeIntervalMs ?? 0),
+      loopIntervalMs: Math.max(0, settings.loopIntervalMs ?? 0),
       initialInput,
       initialInputFallback,
       // 项目画布运行：顶层节点的「全局数据」= 它自己收到的连线数据（见 RunContext.topLevelCanvas）
       topLevelCanvas: run.projectId !== null,
       // 「执行到此」目标继续下传：目标在循环体内部时由循环执行器再裁一层子图
       stopAtNodeKey: run.stopAtNodeKey,
+      // 钉住输出（方案 A，仅项目测试运行有值）：钉住节点虚拟执行成功、上游链剪枝
+      pinnedOutputs,
       signal: run.controller.signal,
       pauseGate: run.gate,
       // 人工介入（manual.confirm）：待办挂本次运行，运行面板响应后流程继续
@@ -773,7 +849,11 @@ async function execute(
       // 会直接破坏解析（token 拿到 "***[已脱敏]"）。凭据明文本就落本地库，非新增暴露面。
       context: {
         nodeOutputs: truncateForLogSafe(result.nodeOutputs),
-        nodeStatuses: result.nodeStatuses
+        nodeStatuses: result.nodeStatuses,
+        // 本次运行实际暴露的 $Global 快照（仅非空时落库）：工作流级运行的下次
+        // 兜底回注就以「最近一次成功运行」的这份快照为数据源，持续可用。
+        // 用 truncate 不打码（同 nodeOutputs 理由）：token 值必须保持可引用
+        ...(Object.keys(globals).length ? { globals: truncateForLogSafe(globals) } : {})
       },
       error: result.error
     })
@@ -792,6 +872,13 @@ async function execute(
       durationMs: result.durationMs,
       browserSessionId: result.browserSessionId ?? null,
       ts: nowIso()
+    })
+    // 主窗口收起（最小化/隐藏）时的桌面提醒：用户看着界面时由 run-notify 自行跳过
+    notifyRunFinished({
+      status,
+      name: run.projectId ? run.projectName : run.workflowName,
+      durationMs: result.durationMs,
+      error: result.error?.message ?? null
     })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -815,6 +902,13 @@ async function execute(
       ts: nowIso()
     })
     engineLog.error('运行异常终止', error)
+    // 异常终止同样走桌面提醒（收起时也能知道运行挂了）
+    notifyRunFinished({
+      status: 'failed',
+      name: run.projectId ? run.projectName : run.workflowName,
+      durationMs: Date.now() - run.startedAtMs,
+      error: message
+    })
   } finally {
     // 兜底：无论怎么结束都不能留下未结算的挂起 promise（否则执行器协程泄漏）
     for (const entry of run.manualPending.values()) entry.fail(new Error('运行已结束'))

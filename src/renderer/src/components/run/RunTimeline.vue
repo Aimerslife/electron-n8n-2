@@ -6,6 +6,10 @@
  * 才会被调度器推进 cron 队列；再叠加「当前确实有该项目的正式实例在跑
  * （排队/运行/暂停）」这一条 —— 排期泳道只在运行时出现，空闲时空态提示
  * 下一班触发时间，避免「泳道上有实例、运行面板却显示未运行」的观感矛盾。
+ * 运行中的实例始终有泳道：左端（= 现在时刻）钉一枚绿色「运行中」标记条，
+ * 即使窗口内没有下一班 cron 触发点——cron 稀疏的项目（如一天 3 次）手动
+ * 运行时触发点几乎总在窗口外，只按「窗口内有触发点」过滤会把运行中的
+ * 实例整个吞掉，表现为「正在运行的实例没有同步显示」。
  * 每个实例一条泳道，未来的每次触发画成一枚横条——不同泳道的横条水平
  * 重叠 = 到点后会同时抢跑。
  * 重叠时段以斜纹高亮，头部给出峰值并发数；下次触发用实心条突出。
@@ -42,6 +46,8 @@ const TICK_STEPS = [30_000, 60_000, 2 * 60_000, 5 * 60_000, 10 * 60_000]
 const MAX_OCCURRENCES = 32
 /** 触发点的名义宽度（占窗口百分比）：未来运行没有真实时长，用固定宽度标记「到点」 */
 const BAR_PCT = 2
+/** 「运行中」标记的宽度（占窗口百分比）：正在跑的实例钉在窗口左端（= 现在时刻） */
+const RUN_BAR_PCT = 3
 
 interface OccurrenceItem {
   ts: number
@@ -49,6 +55,8 @@ interface OccurrenceItem {
   leftPct: number
   widthPct: number
   isNext: boolean
+  /** 运行中标记：钉在窗口左端（= 现在时刻），表示该实例此刻正在跑（不是 cron 触发点） */
+  isRun?: boolean
 }
 
 interface Lane {
@@ -56,6 +64,8 @@ interface Lane {
   name: string
   cronExpr: string
   timezone: string | null
+  /** 该项目当前有正式实例在跑（泳道存在的另一前提） */
+  running: boolean
   items: OccurrenceItem[]
 }
 
@@ -100,7 +110,7 @@ const lanes = computed<Lane[]>(() => {
     if (project.triggerType !== 'cron' || project.status !== 'published') continue
     if (project.scheduleArmed !== true) continue
     // 排期只在运行时显示：没有正在运行的实例就不画泳道（空闲态见 standbyNext）
-    if (!runningProjectIds.value.has(project.id)) continue
+    const running = runningProjectIds.value.has(project.id)
     const expr = project.cronExpr?.trim()
     if (!expr) continue
 
@@ -135,20 +145,42 @@ const lanes = computed<Lane[]>(() => {
         isNext: items.length === 0
       })
     }
-    if (items.length) {
-      out.push({
-        projectId: project.id,
-        name: project.name,
-        cronExpr: expr,
-        timezone: project.timezone ?? null,
-        items
+    // 运行中的实例必须始终有泳道：在左端（= 现在时刻）钉一枚「运行中」标记条。
+    // 只按「窗口内有未来触发点」过滤会在 cron 稀疏时（如一天 3 次）把运行中的
+    // 实例整个吞掉——表现为「正在运行的实例不同步 / 时序图说没有实例在运行」。
+    if (running) {
+      items.unshift({
+        ts: start,
+        endTs: start + (windowMs.value * RUN_BAR_PCT) / 100,
+        leftPct: 0,
+        widthPct: RUN_BAR_PCT,
+        isNext: false,
+        isRun: true
       })
     }
+    if (!items.length) continue
+    out.push({
+      projectId: project.id,
+      name: project.name,
+      cronExpr: expr,
+      timezone: project.timezone ?? null,
+      running,
+      items
+    })
   }
 
-  // 下一次触发越早的实例排得越靠上
+  // 下一次动作越早的实例排得越靠上（运行中标记钉在左端，天然排最前）
   return out.sort((a, b) => a.items[0].ts - b.items[0].ts)
 })
+
+/** 正在运行的正式实例数（不分是否已启用排期）：空态文案据此保证「没有在运行」的说法永远为真 */
+const formalRunningCount = computed(
+  () =>
+    runStore.instances.filter(
+      (inst) =>
+        !inst.isTest && (inst.status === 'queued' || inst.status === 'running' || inst.status === 'paused')
+    ).length
+)
 
 /** 空闲时的下一班：有已启用的定时实例但都没在运行，提示最近一次自动触发的时间 */
 const standbyNext = computed(() => {
@@ -240,6 +272,20 @@ function formatClock(ts: number, withSeconds = false): string {
   return withSeconds ? `${hm}:${pad(date.getSeconds())}` : hm
 }
 
+/** 泳道标签副文本：有未来触发点 →「下次触发 hh:mm:ss」；纯运行中（窗口内无后续触发）→「运行中」 */
+function laneSubtitle(lane: Lane): string {
+  for (const item of lane.items) {
+    if (!item.isRun) return `下次触发 ${formatClock(item.ts, true)}`
+  }
+  return '运行中（窗口内暂无下一次计划触发）'
+}
+
+/** 横条悬浮说明：运行中标记与计划触发点分别描述 */
+function barTitle(lane: Lane, item: OccurrenceItem): string {
+  if (item.isRun) return `${lane.name} · 正在运行 · 点击微调排期`
+  return `${lane.name} · ${item.isNext ? '下次触发' : '计划触发'} · ${formatClock(item.ts, true)} · 点击微调排期`
+}
+
 /* ---------------- 排期微调面板 ---------------- */
 
 /** 正在微调的泳道 id（null = 全部收起）；再点同一条横条可收起 */
@@ -253,7 +299,12 @@ const editingOthers = computed(() => {
   if (!lane) return []
   return lanes.value
     .filter((item) => item.projectId !== lane.projectId)
-    .map((item) => ({ projectId: item.projectId, name: item.name, points: item.items.map((entry) => entry.ts) }))
+    .map((item) => ({
+      projectId: item.projectId,
+      name: item.name,
+      // 运行中标记不是 cron 触发点，不进微调面板的冲突对照
+      points: item.items.filter((entry) => !entry.isRun).map((entry) => entry.ts)
+    }))
 })
 
 const editingNominalMs = computed(() => (windowMs.value * BAR_PCT) / 100)
@@ -390,15 +441,14 @@ defineExpose({ reload: loadProjects })
         <div class="group flex items-center gap-[8px] rounded-[var(--r-inner)] py-[3px] transition-colors hover:bg-[var(--surface-hover)]">
           <!-- 泳道标签：项目名 + 下次触发时刻，让「停止自动运行」有的放矢 -->
           <span class="w-[128px] flex-none truncate text-[11px] text-[var(--text-secondary)]"
-            :title="`${lane.name} · 下次触发 ${formatClock(lane.items[0].ts, true)}`">{{ lane.name }}</span>
+            :title="`${lane.name} · ${laneSubtitle(lane)}`">{{ lane.name }}</span>
           <div class="relative min-w-0 flex-1 rounded-[3px] bg-[var(--surface-chip)]" :style="{ height: `${rowHeight}px` }">
             <span v-for="(band, index) in overlaps" :key="index" class="is-overlap absolute inset-y-0"
               :style="{ left: `${band.leftPct}%`, width: `${band.widthPct}%` }" aria-hidden="true" />
             <button v-for="item in lane.items" :key="item.ts" type="button"
               class="absolute inset-y-0 rounded-[3px] transition-[filter] hover:brightness-110"
-              :class="item.isNext ? 'is-next' : 'is-plan'"
-              :style="{ left: `${item.leftPct}%`, width: `${item.widthPct}%` }"
-              :title="`${lane.name} · ${item.isNext ? '下次触发' : '计划触发'} · ${formatClock(item.ts, true)} · 点击微调排期`"
+              :class="item.isRun ? 'is-run' : item.isNext ? 'is-next' : 'is-plan'"
+              :style="{ left: `${item.leftPct}%`, width: `${item.widthPct}%` }" :title="barTitle(lane, item)"
               @click="editLane(lane)" />
           </div>
           <!-- 停止自动运行：熄灭该实例的调度开关（hover 显示，不影响点击横条） -->
@@ -415,7 +465,8 @@ defineExpose({ reload: loadProjects })
         <!-- 排期微调面板：拖动平移触发相位，与其他实例错峰 -->
         <ScheduleAdjust v-if="editingId === lane.projectId && editingLane" :key="`adjust-${lane.projectId}`"
           :project-id="editingLane.projectId" :name="editingLane.name" :cron-expr="editingLane.cronExpr"
-          :timezone="editingLane.timezone" :base-points="editingLane.items.map((item) => item.ts)"
+          :timezone="editingLane.timezone"
+          :base-points="editingLane.items.filter((item) => !item.isRun).map((item) => item.ts)"
           :others="editingOthers" :window-ms="windowMs" :now-ms="now" :nominal-ms="editingNominalMs"
           @applied="onScheduleApplied" @close="editingId = null" @open="(payload) => emit('open', payload)" />
       </div>
@@ -424,9 +475,11 @@ defineExpose({ reload: loadProjects })
     <div v-else class="flex h-[120px] items-center justify-center px-[24px] text-center text-[11px] text-[var(--text-tertiary)]">
       {{ loading
         ? '加载中…'
-        : standbyNext
-          ? `当前没有实例在运行 · ${standbyNext.name} 将在 ${formatClock(standbyNext.ts, true)} 自动触发`
-          : '没有已启用的定时实例（已发布 + cron + 正式运行过一次才会启用定时；纯待命的发布项目不会被自动触发）' }}
+        : formalRunningCount > 0
+          ? `有 ${formalRunningCount} 个实例正在运行，但均未启用定时排期（泳道只为已点亮排期的实例显示）`
+          : standbyNext
+            ? `当前没有实例在运行 · ${standbyNext.name} 将在 ${formatClock(standbyNext.ts, true)} 自动触发`
+            : '没有已启用的定时实例（已发布 + cron + 正式运行过一次才会启用定时；纯待命的发布项目不会被自动触发）' }}
     </div>
   </section>
 </template>
@@ -441,6 +494,23 @@ button.is-next {
 button.is-plan {
   background: color-mix(in srgb, var(--state-warning) 22%, transparent);
   border: 1px solid color-mix(in srgb, var(--state-warning) 75%, transparent);
+}
+
+/* 运行中：绿色实心条钉在左端（= 现在时刻），呼吸闪烁表示「此刻在跑」 */
+button.is-run {
+  background: var(--state-success);
+  animation: run-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes run-pulse {
+  0%,
+  100% {
+    filter: brightness(1);
+  }
+
+  50% {
+    filter: brightness(1.4);
+  }
 }
 
 /* 交叉高亮带：斜纹铺在轨道上，撞车时段一眼可辨 */

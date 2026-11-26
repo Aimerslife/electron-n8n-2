@@ -60,6 +60,7 @@ import type { SegmentItem } from '@/ui/types'
 import type { Crumb } from '@/ui/breadcrumb'
 import { useWorkflowStore } from '@/stores/workflow'
 import { useRunStore } from '@/stores/run'
+import { useProjectPinsStore } from '@/stores/project-pins'
 import { useUiStore } from '@/stores/ui'
 import { api } from '@/lib/api'
 import { deepClone } from '@/lib/clone'
@@ -334,7 +335,7 @@ async function resolveTestInput(context?: OrchestrationContext | null): Promise<
   const result = await loadInputPort(ctx.projectId, ctx.nodeKey)
   if (result.status !== 'ok') return { hasInput: false }
   // input 是连线收窄后的端口值；再带上上游完整输出作兜底，
-  // 让上游数据面板给出的 {{run.body.data}} 这类完整路径在测试运行时也能解析（与引擎一致）。
+  // 让上游数据面板给出的 {{input.body.data}} 这类完整路径在测试运行时也能解析（与引擎一致）。
   return { hasInput: true, input: result.input, inputFallback: result.fullOutput }
 }
 
@@ -448,11 +449,15 @@ async function send(): Promise<void> {
     // 旧实现只单独跑这一个节点、拿上次运行的残留数据凑数 —— 前置链没跑过就拿不到上游数据。
     if (context) {
       try {
+        // 钉住的节点（方案 A）随载荷下传：编排发送跳过它们的真实执行，
+        // 直接用钉住数据喂本节点 —— 「调试下游时上游冻住」同样适用于编辑器内的发送。
+        const pinRefs = useProjectPinsStore().refsOf(context.projectId)
         const projectRunId = await run.start({
           projectId: context.projectId,
           isTest: true,
           trigger: 'manual',
-          stopAtNodeKey: context.nodeKey
+          stopAtNodeKey: context.nodeKey,
+          pins: pinRefs.length ? pinRefs : undefined
         })
         lastRunId.value = projectRunId
         applyRunResponse(await waitForRun(projectRunId), context.nodeKey)
@@ -589,8 +594,8 @@ type MappingPreview = {
   full: string
 }
 
-/** 整条路径就是一个引用（纯透传映射）：{{run.access_token}} / {{input.id}} */
-const PURE_TEMPLATE_PATH = /^\{\{\s*[a-zA-Z0-9_.]+\s*\}\}$/
+/** 整条路径就是一个引用（纯透传映射）：{{input.access_token}} / {{$Global.token}} */
+const PURE_TEMPLATE_PATH = /^\{\{\s*[a-zA-Z0-9_.$]+\s*\}\}$/
 
 /** 与引擎 extractMappings（executors/http.ts）完全相同的提取语义：wrap + 单值解包 */
 function previewMapping(mapping: OutputMapping): MappingPreview {
@@ -600,7 +605,7 @@ function previewMapping(mapping: OutputMapping): MappingPreview {
   if (response.value.cached) return none
   const raw = mapping.path.trim()
   if (!raw) return { ...none, state: 'empty' }
-  // 路径允许引用上游数据（{{run.index}} / {{input.id}}）：先按发送时的上游值解析成真实
+  // 路径允许引用上游数据（如 {{input.index}}）：先按发送时的上游值解析成真实
   // JSONPath 再提取；解析不到就标「运行时解析」—— 那不是写错，是此刻还没有值
   const envVars = activeEnvVars(environment.value)
   const { text: path, unresolved } = resolveTemplatePreview(raw, {
@@ -610,7 +615,7 @@ function previewMapping(mapping: OutputMapping): MappingPreview {
     env: envVars
   })
   if (unresolved.length) return { ...none, state: 'runtime', text: unresolved.join('、') }
-  // 纯透传映射：整条路径就是一个引用（如 {{run.access_token}}），解析出的值直接作为
+  // 纯透传映射：整条路径就是一个引用（如 {{input.access_token}}），解析出的值直接作为
   // 输出端口值，不走 JSONPath 提取（与引擎 extractMappings 的透传语义一致）——
   // 引用值不是 JSONPath，拿它去 body 里匹配必然「未匹配」
   if (PURE_TEMPLATE_PATH.test(raw)) {
@@ -658,6 +663,24 @@ function addMapping(): void {
 
 function removeMapping(index: number): void {
   config.value.outputMappings.splice(index, 1)
+}
+
+/* ---------------------------------------------------------------- */
+/* 输出映射「暴露为全局变量」（$Global.名字）                          */
+/* ---------------------------------------------------------------- */
+
+/**
+ * 开关某条映射的暴露：开=直接用映射 key 作变量名（非法字符转下划线、数字开头补前缀）；
+ * 关=清掉。key 为空时无法派生名字，不开启。
+ */
+function toggleExpose(mapping: OutputMapping): void {
+  if (mapping.expose !== undefined) {
+    mapping.expose = undefined
+    return
+  }
+  const cleaned = mapping.key.trim().replace(/[^A-Za-z0-9_]/g, '_')
+  if (!cleaned) return
+  mapping.expose = /^[A-Za-z_]/.test(cleaned) ? cleaned : `_${cleaned}`
 }
 
 /* ---------------------------------------------------------------- */
@@ -761,7 +784,7 @@ const nodeCtxKey = computed(() => {
   return typeof nodeKey === 'string' && nodeKey ? nodeKey : null
 })
 
-/** KV 表格里含 {{run.x}} 的值聚合给引用预览（组件只提取其中的表达式） */
+/** KV 表格里含 {{input.x}} 的值聚合给引用预览（组件只提取其中的表达式） */
 function kvExprText(rows: KvRow[]): string {
   return rows
     .map((row) => row.value)
@@ -840,16 +863,13 @@ const breadcrumb = computed<Crumb[]>(() => {
 
         <div class="flex h-full min-h-0 flex-col gap-[12px] px-[14px] py-[12px]">
           <div class="flex flex-col gap-[6px]">
-            <div class="grid grid-cols-[108px_minmax(0,1fr)_20px_auto] items-center gap-[8px]">
+            <div class="grid grid-cols-[108px_minmax(0,1fr)_20px] items-center gap-[8px]">
               <UiSelect class="method" size="sm" :model-value="config.method" :options="methodOptions"
                 @update:model-value="config.method = $event" />
               <UiInput size="sm" block mono placeholder="https://api.example.com/items" :model-value="config.url"
                 @update:model-value="config.url = $event" @enter="send" />
               <UiIconButton :icon="urlExpanded ? 'chevron-up' : 'chevron-down'" size="xs" variant="ghost"
                 :title="urlExpanded ? t('kv.collapse') : t('kv.expandValue')" @click="urlExpanded = !urlExpanded" />
-              <UiButton variant="primary" size="sm" icon="bolt" :loading="sending" @click="send">
-                发送
-              </UiButton>
             </div>
             <!-- URL 展开编辑区：多行编辑（引用写法见右侧上游数据面板，可直接手写） -->
             <div v-if="urlExpanded"
@@ -1102,35 +1122,37 @@ const breadcrumb = computed<Crumb[]>(() => {
               <!-- map-row 是 onMapDrop 的落点锚点：缺了它「拖到已有行 = 替换该行」永远命中不了，
                    每次拖拽都会在末尾再 push 一条重复映射（拖一次变两条的根因） -->
               <div v-for="{ mapping, index, preview } in mappingPreviews" :key="index"
-                class="map-row grid grid-cols-[minmax(0,130px)_minmax(0,1fr)_minmax(0,160px)_24px] items-center gap-[6px]"
+                class="map-row grid grid-cols-[minmax(0,130px)_minmax(0,1fr)_minmax(0,160px)_24px_24px] items-center gap-[6px]"
                 :data-index="index">
-                <UiInput size="sm" block :placeholder="t('editor.http.mappingKeyPlaceholder')"
-                  :model-value="mapping.key" @update:model-value="mapping.key = $event" />
-                <div class="map-path min-w-0">
-                  <UiInput size="sm" block mono placeholder="$.data.total" :model-value="mapping.path"
-                    @update:model-value="mapping.path = $event" />
-                </div>
-                <span
-                  class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
-                  <span v-if="preview.state === 'hit'" class="text-[var(--state-success-text)]" :title="preview.full">{{
-                    preview.text }}</span>
-                  <UiBadge v-else-if="preview.state === 'miss'" tone="warning" size="sm">
-                    {{ t('editor.http.mappingMiss') }}
-                  </UiBadge>
-                  <UiBadge v-else-if="preview.state === 'invalid'" tone="danger" size="sm">
-                    {{ t('editor.http.mappingInvalid') }}
-                  </UiBadge>
-                  <UiBadge v-else-if="preview.state === 'runtime'" tone="neutral" size="sm"
-                    :title="preview.text ? t('editor.http.mappingRuntimeUnresolved', { names: preview.text }) : ''">
-                    {{ t('editor.http.mappingRuntime') }}
-                  </UiBadge>
-                  <span v-else-if="preview.state === 'none'" class="text-3">
-                    {{ t('editor.http.mappingPreviewPending') }}
+                  <UiInput size="sm" block :placeholder="t('editor.http.mappingKeyPlaceholder')"
+                    :model-value="mapping.key" @update:model-value="mapping.key = $event" />
+                  <div class="map-path min-w-0">
+                    <UiInput size="sm" block mono placeholder="$.data.total" :model-value="mapping.path"
+                      @update:model-value="mapping.path = $event" />
+                  </div>
+                  <span
+                    class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
+                    <span v-if="preview.state === 'hit'" class="text-[var(--state-success-text)]" :title="preview.full">{{
+                      preview.text }}</span>
+                    <UiBadge v-else-if="preview.state === 'miss'" tone="warning" size="sm">
+                      {{ t('editor.http.mappingMiss') }}
+                    </UiBadge>
+                    <UiBadge v-else-if="preview.state === 'invalid'" tone="danger" size="sm">
+                      {{ t('editor.http.mappingInvalid') }}
+                    </UiBadge>
+                    <UiBadge v-else-if="preview.state === 'runtime'" tone="neutral" size="sm"
+                      :title="preview.text ? t('editor.http.mappingRuntimeUnresolved', { names: preview.text }) : ''">
+                      {{ t('editor.http.mappingRuntime') }}
+                    </UiBadge>
+                    <span v-else-if="preview.state === 'none'" class="text-3">
+                      {{ t('editor.http.mappingPreviewPending') }}
+                    </span>
+                    <span v-else class="text-3">—</span>
                   </span>
-                  <span v-else class="text-3">—</span>
-                </span>
-                <UiIconButton icon="times" size="sm" variant="ghost" :title="t('editor.http.deleteMapping')"
-                  @click="removeMapping(index)" />
+                  <UiIconButton icon="globe" size="sm" variant="ghost" :active="mapping.expose !== undefined"
+                    :title="t('editor.http.exposeToggle')" @click="toggleExpose(mapping)" />
+                  <UiIconButton icon="times" size="sm" variant="ghost" :title="t('editor.http.deleteMapping')"
+                    @click="removeMapping(index)" />
               </div>
             </div>
 

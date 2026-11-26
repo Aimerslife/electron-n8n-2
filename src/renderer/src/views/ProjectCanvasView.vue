@@ -37,6 +37,7 @@ import UiLoading from '@/ui/UiLoading.vue'
 import UiInput from '@/ui/UiInput.vue'
 import type { IconName } from '@/ui/icons'
 import { useProjectStore } from '@/stores/project'
+import { useProjectPinsStore } from '@/stores/project-pins'
 import { useRunStore } from '@/stores/run'
 import { useBrowserStore } from '@/stores/browser'
 import { useUiStore } from '@/stores/ui'
@@ -57,6 +58,7 @@ type RunUiStatus = 'idle' | 'running' | 'success' | 'failed' | 'stopped'
 const route = useRoute()
 const router = useRouter()
 const store = useProjectStore()
+const pins = useProjectPinsStore()
 const run = useRunStore()
 const browser = useBrowserStore()
 const ui = useUiStore()
@@ -128,6 +130,56 @@ const errors = computed<Record<string, string | null>>(() => {
   for (const step of steps.value) map[step.nodeKey] = step.error
   return map
 })
+
+/**
+ * 条件节点实际走出的出口：引擎条件节点成功输出形如 {true:…} / {false:…}，
+ * 节点卡「是/否」标签与出口锚点据此着色——不满足时「是」不再误导性发绿。
+ */
+const branches = computed<Record<string, 'true' | 'false' | null>>(() => {
+  const map: Record<string, 'true' | 'false' | null> = {}
+  for (const step of steps.value) {
+    const output = step.output
+    if (output && typeof output === 'object' && !Array.isArray(output)) {
+      map[step.nodeKey] = 'true' in output ? 'true' : 'false' in output ? 'false' : null
+    } else {
+      map[step.nodeKey] = null
+    }
+  }
+  return map
+})
+
+/* ---------------- 钉住输出（方案 A「节点钉住输出」） ----------------
+ * 节点卡图钉 / 上游数据面板「以此输出作为固定输入」都会落到 pins store。
+ * 存引用不存数据：测试运行开跑前主进程就地从 run_record 解析真实输出，
+ * 来源运行被删除时引用失效、由主进程丢弃并随 startFull 返回提示。 */
+const pinnedKeys = computed<string[]>(() =>
+  store.canvas.nodes.filter((node) => pins.isPinned(projectId.value, node.nodeKey)).map((node) => node.nodeKey)
+)
+
+/** 当前选中节点的钉住信息（检查器展示数据来源 run_xxx @ 时间） */
+const selectedPin = computed(() => (selectedKey.value ? pins.get(projectId.value, selectedKey.value) : null))
+
+/**
+ * 钉住/取消钉住一个节点。钉住的数据源固定取项目最近一次测试运行
+ * （store.project.lastTestRunId，主进程只在测试成功后回写）：
+ * 钉住即「把这版输出冻住」，之后的测试运行不再真跑该节点及其无人消费的上游。
+ */
+function togglePin(nodeKey: string): void {
+  if (!projectId.value) return
+  if (pins.isPinned(projectId.value, nodeKey)) {
+    pins.unpin(projectId.value, nodeKey)
+    ui.toast(t('project.view.toasts.unpinned'), 'neutral', t('project.view.toasts.unpinnedDetail'))
+    return
+  }
+  const sourceRunId = store.project?.lastTestRunId
+  if (!sourceRunId) {
+    ui.toast(t('project.view.toasts.pinNoSource'), 'warning', t('project.view.toasts.pinNoSourceDetail'))
+    return
+  }
+  pins.pin(projectId.value, nodeKey, sourceRunId)
+  ui.toast(t('project.view.toasts.pinned'), 'success', t('project.view.toasts.pinnedDetail'))
+}
+provide('project:toggle-pin', togglePin)
 
 const running = computed(() => runStatus.value === 'running')
 const failedSteps = computed(() => steps.value.filter((step) => step.status === 'failed'))
@@ -312,6 +364,7 @@ function removeNode(nodeKey: string): void {
     return
   }
   store.removeNode(nodeKey)
+  pins.unpin(projectId.value, nodeKey)
   if (selectedKey.value === nodeKey) selectedKey.value = null
   ui.toast(t('project.inspector.nodeRemoved'), 'neutral')
 }
@@ -400,6 +453,7 @@ async function confirmWorkflowRemove(): Promise<void> {
     const result = await workflowStore.remove(target.workflowId)
     pendingRemove.value = null
     store.removeNode(target.nodeKey)
+    pins.unpin(projectId.value, target.nodeKey)
     if (selectedKey.value === target.nodeKey) selectedKey.value = null
     if (result.removed) {
       ui.toast(t('project.inspector.workflowDeleted', { name: target.name }), 'neutral')
@@ -514,16 +568,28 @@ async function testRun(openOutput = true, stopAtNodeKey?: string): Promise<void>
   runStatus.value = 'running'
   if (openOutput) outputOpen.value = true
   try {
-    const runId = await run.start({
+    // 钉住引用随载荷带给主进程（只存 runId+nodeKey，数据主进程就地解析）
+    const pinRefs = pins.refsOf(projectId.value)
+    const result = await run.startFull({
       projectId: projectId.value,
       isTest: true,
       trigger: 'manual',
       stopAtNodeKey,
-      headless: runHeadless.value
+      headless: runHeadless.value,
+      pins: pinRefs.length ? pinRefs : undefined
     })
-    activeRunId.value = runId
+    activeRunId.value = result.runId
+    // 来源运行被删 / 节点已移除的钉住就地失效：提示哪些节点恢复了真实执行
+    if (result.droppedPins?.length) {
+      const names = result.droppedPins.map((drop) => store.stateOf(drop.nodeKey)?.name ?? drop.nodeKey)
+      ui.toast(
+        t('project.view.toasts.droppedPins'),
+        'warning',
+        `${t('project.view.toasts.droppedPinsDetail')}：${names.join('、')}`
+      )
+    }
     // 运行画面投到内嵌舞台：无头模式就在内嵌浏览器上看运行过程
-    browser.attachRun(runId)
+    browser.attachRun(result.runId)
   } catch (error) {
     runStatus.value = 'failed'
     runError.value = error instanceof Error ? error.message : String(error)
@@ -776,8 +842,8 @@ async function runExport(): Promise<void> {
 
       <div class="flex flex-1 min-w-0 min-h-0 flex-col">
         <ProjectCanvas ref="canvasRef" :states="store.nodeStates" :statuses="statuses" :errors="errors"
-          :selected-key="selectedKey" @select="select" @remove="removeNode"
-          @undo="undo" @copy="copySelected" @paste="pasteCopied" />
+          :branches="branches" :selected-key="selectedKey" :pinned-keys="pinnedKeys" @select="select"
+          @remove="removeNode" @undo="undo" @copy="copySelected" @paste="pasteCopied" />
 
         <template v-if="outputOpen">
           <SplitHandle v-model="outputHeight" orientation="horizontal" :min="150" :max="560" reverse />

@@ -31,6 +31,10 @@ const props = defineProps<{
   statuses: Record<string, NodeStatus>
   errors: Record<string, string | null>
   selectedKey: string | null
+  /** 已钉住输出的节点 key 列表（方案 A「节点钉住输出」），节点卡据此显示钉住标记 */
+  pinnedKeys?: string[]
+  /** 条件节点实际走出的出口（null = 尚无运行数据），节点卡据此给「是/否」与出口锚点着色 */
+  branches?: Record<string, 'true' | 'false' | null>
 }>()
 
 const emit = defineEmits<{
@@ -67,6 +71,9 @@ function edgeStroke(source: string, target: string): string {
   return 'var(--text-tertiary)'
 }
 
+/** 钉住集合：节点卡显示钉住标记用 */
+const pinnedSet = computed(() => new Set(props.pinnedKeys ?? []))
+
 function syncFlow(): void {
   flowNodes.value = store.canvas.nodes.map((node, index) => ({
     id: node.nodeKey,
@@ -77,7 +84,9 @@ function syncFlow(): void {
       index,
       status: props.statuses[node.nodeKey] ?? 'pending',
       error: props.errors[node.nodeKey] ?? null,
-      active: node.nodeKey === props.selectedKey
+      active: node.nodeKey === props.selectedKey,
+      pinned: pinnedSet.value.has(node.nodeKey),
+      branch: props.branches?.[node.nodeKey] ?? null
     }
   }))
 
@@ -133,6 +142,22 @@ function patchSelection(): void {
   }
 }
 
+/** 钉住标记变化时轻量补丁（与 patchSelection 同一模式，不重建节点） */
+function patchPinned(): void {
+  for (const node of flowNodes.value) {
+    const pinned = pinnedSet.value.has(node.id)
+    if (node.data.pinned !== pinned) node.data.pinned = pinned
+  }
+}
+
+/** 条件节点分支着色变化时轻量补丁（与 patchPinned 同一模式，不重建节点） */
+function patchBranches(): void {
+  for (const node of flowNodes.value) {
+    const branch = props.branches?.[node.id] ?? null
+    if (node.data.branch !== branch) node.data.branch = branch
+  }
+}
+
 /**
  * 引用解析（resolveNodes）完成后补节点卡数据。
  *
@@ -175,6 +200,8 @@ watch(structureKey, syncFlow, { immediate: true })
 watch(() => props.states, patchStates)
 watch(() => [props.statuses, props.errors], patchStatuses, { deep: true })
 watch(() => props.selectedKey, patchSelection)
+watch(pinnedSet, patchPinned)
+watch(() => props.branches, patchBranches, { deep: true })
 
 /**
  * 当前视口中心的画布坐标：点击添加的新节点落在这里（跟随平移/缩放，

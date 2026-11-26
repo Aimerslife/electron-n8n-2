@@ -19,7 +19,15 @@ export interface OutputMapping {
   key: string
   path: string
   label?: string
+  /**
+   * 暴露为本次运行实例的全局变量名（空 = 不暴露）。
+   * 暴露后同一次运行内的其他工作流可用 `$Global.名字`（模板/表达式）免连线引用。
+   */
+  expose?: string
 }
+
+/** 暴露变量名规则：与全局变量（env）键名一致，合法 JS 标识符形态 */
+export const EXPOSE_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 
 export type HttpBodyType = 'none' | 'json' | 'form' | 'raw' | 'binary'
 
@@ -166,7 +174,13 @@ function readMappings(value: unknown): OutputMapping[] {
     const key = typeof row.key === 'string' ? row.key.trim() : ''
     const path = typeof row.path === 'string' ? row.path.trim() : ''
     if (!key && !path) continue
-    out.push({ key, path, label: typeof row.label === 'string' ? row.label : undefined })
+    const expose = typeof row.expose === 'string' ? row.expose.trim() : ''
+    out.push({
+      key,
+      path,
+      label: typeof row.label === 'string' ? row.label : undefined,
+      expose: expose || undefined
+    })
   }
   return out
 }

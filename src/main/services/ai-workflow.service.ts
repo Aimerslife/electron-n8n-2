@@ -18,6 +18,7 @@ import type {
   AiGenerateWorkflowPayload,
   AiModifyCanvasPayload,
   AiRepairPayload,
+  AiSummarizeHistoryPayload,
   AiWorkflowResult,
   AiWorkflowTurn
 } from '@shared/api'
@@ -44,7 +45,7 @@ import { EVENT_CH } from '@shared/channels'
 import { runDao } from '../store/dao/run.dao'
 import { projectDao } from '../store/dao/project.dao'
 import { workflowDao } from '../store/dao/workflow.dao'
-import { buildProjectKnowledgeText } from './ai-knowledge'
+import { buildProjectKnowledgeText, collectReferencedWorkflowIds } from './ai-knowledge'
 import {
   aiConfigured,
   broadcastAiNotice,
@@ -53,7 +54,14 @@ import {
   type ChatMessage
 } from './ai.service'
 import { turnToChatMessage } from './ai-vision'
-import { SYSTEM_PROMPT } from './ai-prompt'
+import { SYSTEM_PROMPT, extractDirectReply } from './ai-prompt'
+import {
+  MAX_TOOL_ROUNDS,
+  TOOLS_PROMPT,
+  executeAiTool,
+  extractToolDecision,
+  shouldProbeTools
+} from './ai-tools'
 import { listGlobalEnvVars } from './env-vars.service'
 
 /** 第一次输出不合规格时，把错误清单喂回去重试的次数 */
@@ -410,7 +418,21 @@ export async function generateWorkflowFromChat(payload: AiGenerateWorkflowPayloa
   let completionTokens = 0
   let cachedTokens = 0
   try {
-    const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }]
+    // 工具协议段追加在 system 尾部：仅在探测场景注入（全新生成用不上，省 token）。
+    // 两段都是稳定文本，各自场景的前缀缓存不受影响。
+    const useTools = shouldProbeTools(payload)
+    const messages: ChatMessage[] = [
+      { role: 'system', content: useTools ? SYSTEM_PROMPT + '\n\n' + TOOLS_PROMPT : SYSTEM_PROMPT }
+    ]
+    // 滚动摘要（P1-1）：被历史窗口裁掉的早期对话由渲染层低频压缩而成。
+    // 属稳定段（新增若干轮才更新一次），插在 system 后 history 前 ——
+    // 长会话仍保留早期目标与已确认决策，窗口内最近原文不受挤占。
+    if (payload.digest?.trim()) {
+      messages.push({
+        role: 'user',
+        content: `【历史摘要】（早期对话已压缩为此摘要，之后的内容才是完整原文）\n${payload.digest.trim()}`
+      })
+    }
     // 历史紧跟 system：OpenAI 兼容服务的前缀缓存按请求序列逐字节匹配，
     // 稳定内容（提示词 + 历史）必须排在最前，动态注入才能不截断命中。
     for (const turn of payload.history as AiWorkflowTurn[]) {
@@ -428,7 +450,8 @@ export async function generateWorkflowFromChat(payload: AiGenerateWorkflowPayloa
     }
     // 项目知识：与 env 同属稳定段（结构变化远低于对话轮次），紧随其后利于前缀缓存。
     // 让 AI 知道用户的项目画布与工作流库全貌 —— 例如「把新流程挂到我的亚马逊项目后面」才落得了地。
-    const knowledge = projectKnowledgeBlock()
+    // 聊天页关联了项目时传 projectId：该知识块把关联项目置顶完整展开并显式标注，AI 从第一轮就围绕它思考。
+    const knowledge = projectKnowledgeBlock(payload.projectId)
     if (knowledge) {
       messages.push({ role: 'user', content: knowledge })
     }
@@ -436,7 +459,93 @@ export async function generateWorkflowFromChat(payload: AiGenerateWorkflowPayloa
       messages.push({ role: 'user', content: renderGraphContext(payload.currentGraph) })
     }
 
+    // 用量汇总统一出口：探测循环与生成循环共用（逐轮累计后的快照）
+    const buildUsage = (): AiChatUsage => ({
+      promptTokens,
+      completionTokens,
+      totalTokens: promptTokens + completionTokens,
+      // 有命中才带：中转不支持前缀缓存时保持缺省，避免渲染层误读 0
+      ...(cachedTokens > 0 ? { cachedTokens } : {}),
+      elapsedMs: Date.now() - startedAt
+    })
+
     let lastErrors: string[] = []
+
+    // ---- P0 工具探测阶段：模型可先调只读工具收集信息再生成 ----
+    // 探测阶段不带 onDelta（静默）：模型这里输出的要么是工具决策 JSON、
+    // 要么就是最终答案——前者不该当正文流式刷给用户，后者由生成循环的
+    // 校验重试接管后自然进入流式。若模型在探测阶段就直接给出了最终答案
+    // （工作流 JSON / 直答），就地处理返回，避免重复生成一遍浪费 tokens。
+    if (useTools) {
+      for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+        const { content, usage } = await chatCompletion(messages, {
+          temperature: 0.2,
+          timeoutMs: CHAT_TIMEOUT_MS,
+          signal: controller?.signal,
+          ...(payload.model ? { model: payload.model } : {})
+        })
+        if (usage) {
+          promptTokens += usage.promptTokens ?? 0
+          completionTokens += usage.completionTokens ?? 0
+          cachedTokens += usage.cachedTokens ?? 0
+        }
+        let probeRaw: Record<string, unknown>
+        try {
+          probeRaw = extractJson(content)
+        } catch {
+          break // 没走协议：交给生成循环按「输出不是合法 JSON」带反馈重试
+        }
+        const decision = extractToolDecision(probeRaw)
+        if (!decision) {
+          // 非工具决策 = 模型直接给出了最终答案候选
+          const direct = extractDirectReply(probeRaw)
+          if (direct) {
+            // 直答形态：工作流字段为占位最小值，渲染层只消费 reply
+            return {
+              result: {
+                name: '',
+                type: 'script',
+                summary: '',
+                graph: { nodes: [], edges: [] },
+                reply: direct
+              },
+              usage: buildUsage()
+            }
+          }
+          const normalized = normalizeWorkflow(probeRaw)
+          if (normalized.ok) {
+            return { result: normalized.value, usage: buildUsage() }
+          }
+          // 校验失败：带反馈交给生成循环修正
+          lastErrors = normalized.errors
+          messages.push({ role: 'assistant', content: content.slice(0, 4_000) })
+          messages.push({
+            role: 'user',
+            content: `你的输出有以下问题，请修正后重新输出完整 JSON（保持原有正确部分）：\n- ${lastErrors.join('\n- ')}`
+          })
+          break
+        }
+        // 执行工具并把结果回填进对话（工具失败不中断：错误文本回给模型自行调整）
+        const toolResult = await executeAiTool(decision.name, decision.args)
+        if (requestId) {
+          broadcastAiDelta({
+            requestId,
+            toolStep: {
+              name: decision.name,
+              summary: toolResult.summary,
+              round: round + 1,
+              ts: new Date().toISOString()
+            }
+          })
+        }
+        messages.push({ role: 'assistant', content: content.slice(0, 4_000) })
+        messages.push({
+          role: 'user',
+          content: `【工具 ${decision.name} 结果】\n${JSON.stringify(toolResult.result)}`
+        })
+      }
+    }
+
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       // 校验重试的第二轮开始：通知渲染层清空上一轮的正文预览（否则两轮 JSON 混流），
       // 并广播重试通知——正文突然清空对用户不可解释，得让他知道「上一轮有问题、正在带反馈重试」
@@ -468,17 +577,26 @@ export async function generateWorkflowFromChat(payload: AiGenerateWorkflowPayloa
         })
         continue
       }
+      // 直答识别（在 normalize 之前）：模型判断本轮是纯提问/闲聊时只输出 {"reply": "…"}，
+      // 直接返回文本结果——跳过工作流校验与重试，简单问答不再生成完整流程 JSON
+      const direct = extractDirectReply(raw)
+      if (direct) {
+        const usage: AiChatUsage = buildUsage()
+        return {
+          // 直答形态：工作流字段为占位最小值，渲染层只消费 reply
+          result: {
+            name: '',
+            type: 'script',
+            summary: '',
+            graph: { nodes: [], edges: [] },
+            reply: direct
+          },
+          usage
+        }
+      }
       const normalized = normalizeWorkflow(raw)
       if (normalized.ok) {
-        const usage: AiChatUsage = {
-          promptTokens,
-          completionTokens,
-          totalTokens: promptTokens + completionTokens,
-          // 有命中才带：中转不支持前缀缓存时保持缺省，避免渲染层误读 0
-          ...(cachedTokens > 0 ? { cachedTokens } : {}),
-          elapsedMs: Date.now() - startedAt
-        }
-        return { result: normalized.value, usage }
+        return { result: normalized.value, usage: buildUsage() }
       }
       lastErrors = normalized.errors
       messages.push({ role: 'assistant', content: content.slice(0, 4_000) })
@@ -555,14 +673,35 @@ function stripCodeFence(text: string): string {
 /**
  * 项目知识块：每次请求实时从 DB 组装（无缓存）——项目/工作流一变，下一轮对话即生效。
  * 让 AI 看到「用户有哪些项目、画布怎么编排、库里有哪些可复用工作流」，而不是只盯当前草稿。
+ * focusProjectId：聊天页当前关联（选中）的项目——置顶完整展开并显式告知模型，其余仅列名。
  */
-function projectKnowledgeBlock(): string | null {
+function projectKnowledgeBlock(focusProjectId?: string | null): string | null {
   const text = buildProjectKnowledgeText({
     projects: projectDao.all(),
     workflows: workflowDao.summaries(),
-    draftOf: (id) => workflowDao.get(id)?.draft ?? null
+    draftOf: (id) => workflowDao.get(id)?.draft ?? null,
+    // 端口 key+dataType：AI 写连线 sourceHandle / items 表达式的事实依据，不再凭名称猜
+    outputsOf: (id) => {
+      const wf = workflowDao.get(id)
+      return wf?.draft ? deriveWorkflowPorts(wf).outputs : null
+    },
+    ...(focusProjectId ? { focusProjectId } : {})
   })
   return text || null
+}
+
+/**
+ * 工作流 → 所属项目反查：画布（含循环体递归）引用了该工作流的项目里取最近更新的一个。
+ * 编辑器问答/诊断/自愈只带 workflowId，用它聚焦知识块（完整展开所属项目、其余仅列名）。
+ * 找不到所属项目（散装工作流/未编排）返回 null → 知识块回落全部平铺。
+ */
+function focusProjectIdOfWorkflow(workflowId: string | null | undefined): string | null {
+  if (!workflowId) return null
+  const owners = projectDao
+    .all()
+    .filter((project) => collectReferencedWorkflowIds(project.canvas).has(workflowId))
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0))
+  return owners[owners.length - 1]?.id ?? null
 }
 
 /** 聊天输入框「增强提示词」：把简短想法扩写成完整工作流描述，返回纯文本 */
@@ -592,8 +731,8 @@ export async function answerContextQuestion(payload: AiAskContextPayload): Promi
     throw new Error('尚未配置 AI 服务：请到「设置 → AI 服务」填写 Base URL、模型与 API 密钥')
   }
   const lines: string[] = [`【当前画布】${payload.workflowName}`, renderGraphForAssistant(payload.graph, '画布节点')]
-  // 项目知识：问答也基于全项目结构（「这个工作流在我的项目里是干嘛的」这类问题由此可答）
-  const knowledge = projectKnowledgeBlock()
+  // 项目知识：问答也基于全项目结构（「这个工作流在我的项目里是干嘛的」这类问题由此可答）；有所属项目则聚焦展开
+  const knowledge = projectKnowledgeBlock(focusProjectIdOfWorkflow(payload.workflowId))
   if (knowledge) lines.push(knowledge)
   if (payload.selectedNode) {
     lines.push(
@@ -614,6 +753,56 @@ export async function answerContextQuestion(payload: AiAskContextPayload): Promi
     }
   )
   return content.trim()
+}
+
+/**
+ * 聊天滚动摘要（P1-1）：把「被历史窗口裁掉的旧轮次」增量压缩成要点文本。
+ * 渲染层在溢出轮次新增达到阈值时才调用（低频），previousDigest 作为压缩基数，
+ * 保证「摘要 + 最近窗口」始终覆盖完整会话，而单次请求的 token 成本有界。
+ */
+const DIGEST_SYSTEM_PROMPT = [
+  '你是会话摘要器。任务：把旧对话压缩成要点清单，供 AI 助手在只看最近若干轮原文时仍掌握早期上下文。',
+  '输出纯文本要点（不要 JSON、不要客套话），不超过 1200 字，覆盖：',
+  '1. 用户的核心目标与业务背景（涉及的项目、数据源、目标系统）；',
+  '2. 已确认的关键决策（选定的方案、命名、结构与参数）；',
+  '3. 已创建/修改的工作流与画布状态（名称、节点链、关键配置思路）；',
+  '4. 未完成事项与用户的特别要求。',
+  '只保留会影响后续编排的事实；寒暄、重复确认与已废弃的中间方案一律省略。'
+].join('\n')
+
+/** 摘要输出硬截断护栏（模型超写时兜底） */
+const DIGEST_MAX_CHARS = 3_000
+/** 单轮进入摘要请求的文本上限（长工作流 JSON 先截，结构事实已在其后的轮次中沉淀） */
+const DIGEST_TURN_CHARS = 3_000
+/** 摘要请求整体输入上限（超限从尾部保留 —— 近端轮次优先完整） */
+const DIGEST_INPUT_CHARS = 80_000
+
+export async function summarizeHistory(payload: AiSummarizeHistoryPayload): Promise<string> {
+  if (!aiConfigured()) {
+    throw new Error('尚未配置 AI 服务：请到「设置 → AI 服务」填写 Base URL、模型与 API 密钥')
+  }
+  const turnLines = payload.turns.map((turn) => {
+    const who = turn.role === 'user' ? '用户' : '助手'
+    return `${who}：${turn.content.slice(0, DIGEST_TURN_CHARS)}`
+  })
+  const body = (
+    (payload.previousDigest?.trim() ? `【上一份摘要】\n${payload.previousDigest.trim()}\n\n` : '') +
+    `【旧对话（最早在前）】\n${turnLines.join('\n\n')}` +
+    '\n\n请输出更新后的摘要（纯文本要点，≤1200 字）。'
+  ).slice(-DIGEST_INPUT_CHARS)
+  const { content } = await chatCompletion(
+    [
+      { role: 'system', content: DIGEST_SYSTEM_PROMPT },
+      { role: 'user', content: body }
+    ],
+    {
+      temperature: 0.2,
+      timeoutMs: CHAT_TIMEOUT_MS,
+      // 跟随聊天页所选模型；缺省回落设置默认
+      ...(payload.model?.trim() ? { model: payload.model.trim() } : {})
+    }
+  )
+  return content.trim().slice(0, DIGEST_MAX_CHARS)
 }
 
 /** 失败诊断与自愈共用的上下文：最近一次失败运行 + 事件行 + 输出摘要行 */
@@ -715,8 +904,8 @@ export async function diagnoseRun(payload: AiDiagnosePayload): Promise<string> {
     renderGraphForAssistant(draft, '当前画布'),
     ...failureContextLines(ctx)
   ]
-  // 项目知识：诊断时知道该工作流在项目里的位置与上下游，建议才不会脱离实际编排
-  const knowledge = projectKnowledgeBlock()
+  // 项目知识：诊断时知道该工作流在项目里的位置与上下游，建议才不会脱离实际编排；有所属项目则聚焦展开
+  const knowledge = projectKnowledgeBlock(focusProjectIdOfWorkflow(payload.workflowId))
   if (knowledge) lines.push(knowledge)
   lines.push('请诊断这次失败。输出两部分：',
     '1. 根因分析 —— 哪一步、什么条件下出错（引用节点名与字段值）',
@@ -756,8 +945,8 @@ export async function repairWorkflow(payload: AiRepairPayload): Promise<AiWorkfl
     renderGraphForAssistant(draft, '当前画布'),
     ...failureContextLines(failure)
   ]
-  // 项目知识：自愈要「把上游输出结构变化映射正确」，得先看到上游是谁、输出什么
-  const knowledge = projectKnowledgeBlock()
+  // 项目知识：自愈要「把上游输出结构变化映射正确」，得先看到上游是谁、输出什么；有所属项目则聚焦展开
+  const knowledge = projectKnowledgeBlock(focusProjectIdOfWorkflow(payload.workflowId))
   if (knowledge) taskLines.push(knowledge)
   taskLines.push('修复要求：',
     '1. 只修与这次失败直接相关的节点/连线/配置；未受影响的节点（id、name、config、连线）原样保留。',
@@ -1092,12 +1281,13 @@ function normalizeCanvasLayer(
   return { ok: true, nodes, edges }
 }
 
-/** 画布清单条目（prompt 可读名反查用） */
+/** 画布清单条目（prompt 可读名反查用）；ports=出口端口 key（连线 sourceHandle 的事实依据） */
 interface WorkflowSummaryLite {
   id: string
   name: string
   type: string
   goal: string | null
+  ports: string[]
 }
 /** 工作流在画布 prompt 里的可读名（名称+类型+卡片目标） */
 function canvasWorkflowLabel(item: { name: string; type: string; goal: string | null }): string {
@@ -1164,7 +1354,7 @@ function canvasTaskPrompt(
     '2. workflowId 必须从清单原样复制，禁止编造、禁止用名称代替 id。',
     '3. 子项目引用节点不要输出，系统自动保留。',
     '4. nodeKey 全层唯一；新增节点用未占用的 n1/n2… 编号；循环体 body 内的 nodeKey 独立命名（b1/b2…）。',
-    '5. 连线：targetHandle 一律 "input"；sourceHandle = 上游输出端口 key——工作流的端口见清单，循环节点出边用 "done"，条件节点出边用 "true" 或 "false"（两个分支想走哪个就连哪个）。',
+    '5. 连线：targetHandle 一律 "input"；sourceHandle = 上游输出端口 key——工作流的端口见清单各条目的「出口端口」，循环节点出边用 "done"，条件节点出边用 "true" 或 "false"（两个分支想走哪个就连哪个）。',
     '6. 循环节点 control.type="for"：items 是数组引用表达式；画布顶层引用上游数据用 input.xxx（input=上游节点完整输出），循环体 body 内引用迭代项/循环内上游输出用 run.xxx。body 结构与顶层相同（nodes/edges），可以为空。',
     '7. 条件节点 control.type="if"：expression 是 JS 表达式（如 input.status === 200、run.count > 0）。',
     '8. 禁止成环；节点 position 按 x 递增 300 排一行，分支另起一行（y+160）。',
@@ -1190,24 +1380,29 @@ export async function modifyProjectCanvas(payload: AiModifyCanvasPayload): Promi
   const catalogue: WorkflowSummaryLite[] = []
   for (const id of canvasRefs) {
     const summary = workflowDao.summaries().find((item) => item.id === id)
-    if (summary) catalogue.push({ id, name: summary.name, type: summary.type, goal: summary.card?.goal ?? null })
+    if (summary) catalogue.push({ id, name: summary.name, type: summary.type, goal: summary.card?.goal ?? null, ports: workflowOutputKeys(id) ?? [] })
   }
   const others = workflowDao
     .summaries()
     .filter((item) => !item.archived && !canvasRefs.includes(item.id))
     .slice(0, Math.max(0, MAX_CANVAS_CATALOGUE - catalogue.length))
   for (const item of others) {
-    catalogue.push({ id: item.id, name: item.name, type: item.type, goal: item.card?.goal ?? null })
+    catalogue.push({ id: item.id, name: item.name, type: item.type, goal: item.card?.goal ?? null, ports: workflowOutputKeys(item.id) ?? [] })
   }
   const catalogueText = catalogue
-    .map((item) => `- ${item.id}｜${canvasWorkflowLabel(item)}`)
+    .map((item) =>
+      item.ports.length
+        ? `- ${item.id}｜${canvasWorkflowLabel(item)} · 出口端口：${item.ports.join('、')}`
+        : `- ${item.id}｜${canvasWorkflowLabel(item)}`
+    )
     .join('\n')
   const labelOf = (workflowId: string): string => {
     const item = catalogue.find((entry) => entry.id === workflowId)
     return item ? canvasWorkflowLabel(item) : workflowId
   }
 
-  const workflowCache = new Map<string, string[]>()
+  // 预填端口缓存：清单构建时已逐个查过 DB，校验环节直接复用，不再重复读
+  const workflowCache = new Map<string, string[]>(catalogue.map((item) => [item.id, item.ports]))
   const taskLines = canvasTaskPrompt(project, base, catalogueText, labelOf)
   let assistantSeed = ''
   let issues: string[] = []

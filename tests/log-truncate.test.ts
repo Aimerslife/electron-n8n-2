@@ -48,12 +48,19 @@ test('深层结构保留 —— 拖引用依赖的字段路径不丢', () => {
 })
 
 test('数组只留前 N 项并附加省略哨兵', () => {
-  const out = truncateForLog({ rows: Array.from({ length: 100 }, (_, i) => `r${i}`) }) as {
+  const out = truncateForLog({ rows: Array.from({ length: 250 }, (_, i) => `r${i}`) }) as {
     rows: string[]
   }
   assert.equal(out.rows.length, LOG_MAX_ITEMS + 1)
   assert.equal(out.rows[0], 'r0')
-  assert.ok(out.rows[LOG_MAX_ITEMS].includes('80 项已省略'))
+  assert.ok(out.rows[LOG_MAX_ITEMS].includes('50 项已省略'))
+})
+
+test('21 项数组不再截断 —— 真机事故规模（飞书表）必须完整保留', () => {
+  const rows = Array.from({ length: 21 }, (_, i) => ({ fields: { SKU: [`S${i}`] } }))
+  const out = truncateForLog({ items: rows }) as { items: typeof rows }
+  assert.equal(out.items.length, 21)
+  assert.equal(out.items[20].fields.SKU[0], 'S20')
 })
 
 test('循环引用不炸并给标记', () => {

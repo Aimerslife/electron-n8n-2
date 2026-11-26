@@ -13,6 +13,7 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { runInSandbox } from '../src/main/engine/sandbox'
 import { formatScriptError, locateScriptError, SCRIPT_PREAMBLE_LINES } from '../src/main/engine/script-error'
+import { EXPOSE_NAME_PATTERN, readHttpConfig } from '../src/shared/http-config'
 import { parseCsv } from '../src/main/services/csv'
 
 const results: Array<{ name: string; error?: string }> = []
@@ -336,6 +337,54 @@ await test('parseCsv：无表头生成列名，分隔符探测分号与制表符
 await test('parseCsv：空输入返回空列与空行', () => {
   assert.deepEqual(parseCsv(''), { columns: [], rows: [] })
   assert.deepEqual(parseCsv('\r\n\r\n'), { columns: [], rows: [] })
+})
+
+/* ---------------- 沙盒：$Global 运行级全局变量 ---------------- */
+
+await test('沙盒：$Global 注入只读快照，嵌套字段可下钻', async () => {
+  const result = await runInSandbox({
+    code: 'return { v: $Global.token, n: $Global.order.items[1], keys: Object.keys($Global).length }',
+    input: null,
+    global: { token: 'T-9', order: { items: ['x', 'y'] } },
+    timeoutMs: 5000,
+    onLog: () => {}
+  })
+  assert.equal(result.ok, true)
+  const output = result.value as { v: string; n: string; keys: number }
+  assert.equal(output.v, 'T-9')
+  assert.equal(output.n, 'y')
+  assert.equal(output.keys, 2)
+})
+
+await test('沙盒：未传 global 时 $Global 为 null（不炸引用）', async () => {
+  const result = await runInSandbox({
+    code: 'return { g: $Global }',
+    input: null,
+    timeoutMs: 5000,
+    onLog: () => {}
+  })
+  assert.equal(result.ok, true)
+  assert.equal((result.value as { g: unknown }).g, null)
+})
+
+/* ---------------- HTTP 配置：输出映射暴露名归一化 ---------------- */
+
+await test('readHttpConfig：expose 字段 trim、空串归一为 undefined', async () => {
+  const cfg = readHttpConfig({
+    outputMappings: [
+      { key: ' token ', path: '$.data.token', expose: '  accessToken  ' },
+      { key: 'plain', path: '$.x', expose: '' },
+      { key: 'blank2', path: '$.y', expose: '   ' },
+      { key: 'keep', path: '$.z' }
+    ]
+  })
+  assert.equal(cfg.outputMappings[0].expose, 'accessToken', '前后空白去除')
+  assert.equal(cfg.outputMappings[1].expose, undefined, '空串 = 不暴露')
+  assert.equal(cfg.outputMappings[2].expose, undefined, '纯空白 = 不暴露')
+  assert.equal(cfg.outputMappings[3].expose, undefined, '未写 expose 字段 = 不暴露')
+  assert.ok(EXPOSE_NAME_PATTERN.test('accessToken'))
+  assert.ok(!EXPOSE_NAME_PATTERN.test('2bad'), '数字开头不合法')
+  assert.ok(!EXPOSE_NAME_PATTERN.test('has-dash'), '连字符不合法')
 })
 
 /* ---------------- 汇总 ---------------- */

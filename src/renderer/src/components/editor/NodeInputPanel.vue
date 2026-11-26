@@ -29,8 +29,8 @@ const props = defineProps<{
   nodeId: string | null
   nodeName: string
   /**
-   * 「本节点最近的数据」在模板里的引用根：统一语义恒为 `run`
-   * （`input` 是全局的工作流入参）。保留 prop 以便未来扩展。
+   * 端口数据在模板里的引用根：有入边（上游喂入）为 `run`，
+   * 无入边（端口=工作流入参）为 `input`。缺省 `run`。
    */
   refRoot?: 'run' | 'input'
 }>()
@@ -90,8 +90,8 @@ function outputOfRun(detail: RunDetailLike, nodeId: string): { found: boolean; v
 
 /**
  * 端口 → 字段行：`inputs` 的键是端口名（多为 input），路径按端口名重建。
- * `input` 端口在模板里的引用根是 `run`（本节点最近的数据）——
- * 根 `input` 已被工作流入参占用，见 template.ts 的 v2 语义。
+ * 工作流内部节点间的端口数据用 `run` 根引用（本节点最近的数据）；
+ * 画布上游传入的全局数据走 `input` 根（见上游数据面板与 template.ts 语义）。
  */
 const ports = computed(() => {
   const rows: { port: string; fields: ReturnType<typeof flattenFields> }[] = []

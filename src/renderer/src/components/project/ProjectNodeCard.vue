@@ -34,6 +34,10 @@ export interface ProjectNodeData {
   active?: boolean
   /** 循环体子画布中的卡片：显示「编辑」图标进入工作流（主画布点卡片是选中，不显示此按钮） */
   inBody?: boolean
+  /** 该节点输出是否已钉住（方案 A「节点钉住输出」）：测试运行跳过真实执行、用钉住数据喂下游 */
+  pinned?: boolean
+  /** 条件节点本次运行实际走出的出口（输出形如 {true:…}/{false:…}）；null = 尚无运行数据 */
+  branch?: 'true' | 'false' | null
 }
 
 const props = defineProps<NodeProps<ProjectNodeData>>()
@@ -157,8 +161,28 @@ const canOpenBody = computed(() => state.value.kind === 'control' && state.value
 const editNode = inject<((nodeKey: string) => void) | null>('project:edit-node', null)
 const canEditNode = computed(() => state.value.kind === 'workflow' && !!editNode)
 
+/**
+ * 「钉住输出」回调只由主画布注入（循环体子画布里的节点是工作流内部步骤，
+ * 钉住按画布顶层节点粒度生效，子画布不提供此能力）。
+ */
+const togglePin = inject<((nodeKey: string) => void) | null>('project:toggle-pin', null)
+const pinned = computed(() => !!props.data.pinned)
+const pinTitle = computed(() =>
+  pinned.value
+    ? '取消钉住：恢复真实执行'
+    : '钉住输出：画布测试运行跳过此节点，直接用最近一次运行的输出喂下游'
+)
+
 /** 条件节点双出口：true 在上、false 在下，连线时记录 sourceHandle 作为引擎路由 */
 const isIf = computed(() => state.value.kind === 'control' && state.value.control?.type === 'if')
+
+/**
+ * 本次运行实际走出的分支：引擎条件节点成功输出形如 {true:…} 或 {false:…}。
+ * 有数据时「是/否」标签与出口锚点按实际走向着色（走否时「是」不再误导性发绿）；
+ * 尚无运行数据时保持静态提示（是=绿、否=灰，标注「满足走这条」的连线语义）。
+ */
+const branch = computed(() => props.data.branch ?? null)
+const trueHit = computed(() => branch.value !== 'false')
 
 </script>
 
@@ -219,6 +243,17 @@ const isIf = computed(() => state.value.kind === 'control' && state.value.contro
         title="编辑此工作流"
         @click.stop="editNode?.(state.nodeKey)"
       />
+      <!-- 钉住输出（方案 A）：主画布才有；已钉住时常显填充图钉，未钉住悬浮出现 -->
+      <UiIconButton
+        v-if="togglePin"
+        :icon="pinned ? 'bookmark-fill' : 'bookmark'"
+        size="sm"
+        variant="ghost"
+        class="transition-opacity duration-[var(--t-fast)] focus-visible:opacity-100"
+        :class="pinned ? '!text-[var(--state-warning-text)] opacity-100' : 'opacity-0 group-hover:opacity-100'"
+        :title="pinTitle"
+        @click.stop="togglePin(state.nodeKey)"
+      />
     </header>
 
     <div class="min-w-0 overflow-hidden">
@@ -230,6 +265,15 @@ const isIf = computed(() => state.value.kind === 'control' && state.value.contro
         class="font-[var(--font-mono)] text-[9.5px]"
         :class="STATUS_TEXT_CLASS[data.status] ?? 'text-3'"
       >{{ STATUS_LABEL[data.status] }}</span>
+      <!-- 钉住徽标：常态可见，让「这次运行没真跑它」一眼可辨 -->
+      <span
+        v-if="pinned"
+        class="inline-flex h-[16px] items-center gap-[3px] rounded-[var(--r-chip)] bg-[var(--state-warning-tint)] px-[5px] text-[9.5px] font-500 leading-[16px] text-[var(--state-warning-text)]"
+        title="已钉住：测试运行跳过此节点，用钉住数据喂下游（数据来源见右侧检查器）"
+      >
+        <UiIcon name="bookmark-fill" class="text-[9px]" />
+        已钉住
+      </span>
     </div>
 
     <!-- 失败：红框 + 红色感叹号徽标 + 原因（验收硬性要求） -->
@@ -243,24 +287,31 @@ const isIf = computed(() => state.value.kind === 'control' && state.value.contro
       >{{ data.error || '执行失败，点击查看错误堆栈与上下文快照' }}</span>
     </div>
 
-    <!-- 输出锚点：条件节点双出口（满足在上 / 不满足在下，颜色区分）；其余单点 -->
+    <!-- 输出锚点：条件节点双出口（满足在上 / 不满足在下）。本次运行走出的出口着绿、
+         未走的退灰；尚无运行数据时保持「是=绿」的静态连线语义提示 -->
     <template v-if="isIf">
       <Handle
         id="true"
         type="source"
         :position="Position.Right"
-        class="!right-[-5px] !top-[38%] !h-[9px] !w-[9px] !border-[var(--surface-panel)] !rounded-full !bg-[var(--state-success)] hover:![box-shadow:0_0_8px_2px_color-mix(in_srgb,var(--state-success)_50%,transparent)]"
+        class="!right-[-5px] !top-[38%] !h-[9px] !w-[9px] !border-[var(--surface-panel)] !rounded-full"
+        :class="trueHit
+          ? '!bg-[var(--state-success)] hover:![box-shadow:0_0_8px_2px_color-mix(in_srgb,var(--state-success)_50%,transparent)]'
+          : '!bg-[var(--text-tertiary)] hover:!bg-[var(--surface-inverse)]'"
         title="满足：条件为真时走这条"
       />
       <Handle
         id="false"
         type="source"
         :position="Position.Right"
-        class="!right-[-5px] !top-[68%] !h-[9px] !w-[9px] !border-[var(--surface-panel)] !rounded-full !bg-[var(--text-tertiary)] hover:!bg-[var(--surface-inverse)]"
+        class="!right-[-5px] !top-[68%] !h-[9px] !w-[9px] !border-[var(--surface-panel)] !rounded-full"
+        :class="branch === 'false'
+          ? '!bg-[var(--state-success)] hover:![box-shadow:0_0_8px_2px_color-mix(in_srgb,var(--state-success)_50%,transparent)]'
+          : '!bg-[var(--text-tertiary)] hover:!bg-[var(--surface-inverse)]'"
         title="不满足：条件为假时走这条"
       />
-      <span class="pointer-events-none absolute top-[38%] -translate-y-1/2 font-[var(--font-mono)] text-[8.5px] text-[var(--state-success)]" style="right: 7px">是</span>
-      <span class="pointer-events-none absolute top-[68%] -translate-y-1/2 font-[var(--font-mono)] text-[8.5px] text-3" style="right: 7px">否</span>
+      <span class="pointer-events-none absolute top-[38%] -translate-y-1/2 font-[var(--font-mono)] text-[8.5px]" :class="trueHit ? 'text-[var(--state-success)]' : 'text-3'" style="right: 7px">是</span>
+      <span class="pointer-events-none absolute top-[68%] -translate-y-1/2 font-[var(--font-mono)] text-[8.5px]" :class="branch === 'false' ? 'text-[var(--state-success)]' : 'text-3'" style="right: 7px">否</span>
     </template>
     <Handle
       v-else-if="outPort"

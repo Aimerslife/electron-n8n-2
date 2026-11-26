@@ -26,8 +26,14 @@ export const LOG_LEAF_LIMIT = 16384
 export const LOG_MAX_DEPTH = 24
 /** 深层子树紧凑预览保留的字符数 */
 export const LOG_DEPTH_PREVIEW_CHARS = 600
-/** 数组最多保留前 N 项 */
-export const LOG_MAX_ITEMS = 20
+/**
+ * 数组最多保留前 N 项。200：真机事故（2026-11-23）——21 项的飞书表被截成
+ * 20 项+哨兵后，编辑器试运行把 nodeOutputs 回注为脚本输入，第 21 项变成
+ * 哨兵字符串，脚本 map 里 item.fields 直接 undefined（报 reading 'SKU'）。
+ * 20 太贴近真实业务表规模；200 覆盖常见表，体积由叶子/整体兜底护栏控制。
+ * 超过 200 的大数组仍会截 —— 试运行回注前由渲染层 stripLogSentinels 清洗哨兵兜底。
+ */
+export const LOG_MAX_ITEMS = 200
 /** 截断后整体仍超此大小时，退化为整体 preview（防字段数爆炸的极端情况） */
 export const LOG_WHOLE_LIMIT = 4 * 1024 * 1024
 /** prune 里「超大历史载荷」的判定阈值（字节），超过且早于 24h 的直接清空 */

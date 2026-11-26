@@ -85,6 +85,12 @@ export interface SandboxOptions {
    * `{{env.KEY}}` 同一份（active 环境生效）。只读快照，改了不回写。
    */
   env?: unknown
+  /**
+   * 运行实例级共享全局变量（HTTP 输出映射「暴露」写入的那份）：
+   * 脚本/表达式里通过 `$Global.名字` 访问 —— 与模板引用 `{{ $Global.名字 }}` 同一份。
+   * 只读快照（跨沙箱边界必然是序列化副本）；写入只经 HTTP 节点暴露完成。
+   */
+  global?: unknown
   timeoutMs: number
   /** 堆内存上限（MB）；0 / 未填 = 不限制（node-spec 的提示语义） */
   memoryMb?: number
@@ -257,6 +263,7 @@ const runTask = (raw) => {
       __PARAMS__: JSON.stringify(task.params ?? null),
       __ITEM__: JSON.stringify(task.item ?? null),
       __INDEX__: JSON.stringify(task.index ?? null),
+      __GLOBAL__: JSON.stringify(task.global ?? null),
       __VARS__: JSON.stringify(task.vars ?? null),
       __ENV__: JSON.stringify(task.env ?? null),
       _: LIBS._,
@@ -267,7 +274,7 @@ const runTask = (raw) => {
       console: { log: onLog('log'), info: onLog('log'), warn: onLog('warn'), error: onLog('error') }
     })
     // $index 与 $item 同一行：preamble 行数必须保持不变（script-error 的行号映射依赖它）
-    const wrapped = '(async () => {\\n"use strict";\\nconst input = JSON.parse(__INPUT__);\\nconst run = JSON.parse(__RUN__);\\nconst source = JSON.parse(__SOURCE__);\\nconst params = JSON.parse(__PARAMS__);\\nconst $item = JSON.parse(__ITEM__), $index = JSON.parse(__INDEX__);\\nconst vars = JSON.parse(__VARS__);\\nconst env = JSON.parse(__ENV__);\\n' + task.code + '\\n})()'
+    const wrapped = '(async () => {\\n"use strict";\\nconst input = JSON.parse(__INPUT__);\\nconst run = JSON.parse(__RUN__);\\nconst source = JSON.parse(__SOURCE__);\\nconst params = JSON.parse(__PARAMS__);\\nconst $item = JSON.parse(__ITEM__), $index = JSON.parse(__INDEX__), $Global = JSON.parse(__GLOBAL__);\\nconst vars = JSON.parse(__VARS__);\\nconst env = JSON.parse(__ENV__);\\n' + task.code + '\\n})()'
     vm.runInContext(wrapped, context, { timeout: task.timeoutMs, filename: 'workflow-script.js', displayErrors: true })
       .then(
         (value) => {
@@ -601,7 +608,7 @@ function runInSandboxChild(options: SandboxOptions, timeoutMs: number, libsInit:
     // 任务载荷只序列化一层；子进程内再以 JSON 字符串注入 vm，保证跨 realm 数据隔离。
     // 只写一行不 end：stdin 继续开着，用于回传 html2png 的 RPC 结果
     child.stdin.write(
-      serialize({ code: options.code, input: options.input, run: options.run ?? null, source: options.source ?? null, params: options.params ?? null, item: options.item ?? null, index: options.index ?? null, vars: options.vars ?? null, env: options.env ?? null, timeoutMs, libs: libsInit }) + '\n'
+      serialize({ code: options.code, input: options.input, run: options.run ?? null, source: options.source ?? null, params: options.params ?? null, item: options.item ?? null, index: options.index ?? null, global: options.global ?? null, vars: options.vars ?? null, env: options.env ?? null, timeoutMs, libs: libsInit }) + '\n'
     )
   })
 }
@@ -625,6 +632,7 @@ async function runInSandboxInProcess(options: SandboxOptions, timeoutMs: number,
     __PARAMS__: serialize(options.params),
     __ITEM__: serialize(options.item ?? null),
     __INDEX__: serialize(options.index ?? null),
+    __GLOBAL__: serialize(options.global ?? null),
     __VARS__: serialize(options.vars ?? null),
     __ENV__: serialize(options.env ?? null),
     console: sandboxConsole
@@ -674,7 +682,7 @@ async function runInSandboxInProcess(options: SandboxOptions, timeoutMs: number,
 
   // 用 async 包装：允许用户在脚本里直接使用 await；最后 return 的值即节点输出。
   // preamble 必须与子进程路径行数一致（script-error.ts 的 SCRIPT_PREAMBLE_LINES 依赖它）
-  const wrapped = `(async () => {\n"use strict";\nconst input = JSON.parse(__INPUT__);\nconst run = JSON.parse(__RUN__);\nconst source = JSON.parse(__SOURCE__);\nconst params = JSON.parse(__PARAMS__);\nconst $item = JSON.parse(__ITEM__), $index = JSON.parse(__INDEX__);\nconst vars = JSON.parse(__VARS__);\nconst env = JSON.parse(__ENV__);\n${options.code}\n})()`
+  const wrapped = `(async () => {\n"use strict";\nconst input = JSON.parse(__INPUT__);\nconst run = JSON.parse(__RUN__);\nconst source = JSON.parse(__SOURCE__);\nconst params = JSON.parse(__PARAMS__);\nconst $item = JSON.parse(__ITEM__), $index = JSON.parse(__INDEX__), $Global = JSON.parse(__GLOBAL__);\nconst vars = JSON.parse(__VARS__);\nconst env = JSON.parse(__ENV__);\n${options.code}\n})()`
 
   let pending: unknown
   try {

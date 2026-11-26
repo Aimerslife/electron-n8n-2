@@ -71,16 +71,13 @@ export function registerProjectIpc(): void {
     zIdPayload
   )
 
-  handle(
-    CH.project.saveCanvas,
-    ({ id, canvas }) => {
-      const next = projectService.saveCanvas(id, canvas)
-      // 已发布项目的画布一旦改动会退回草稿 → 必须同步调度计划（否则会继续按老计划跑）
-      schedulerService.syncProject(id)
-      return next
-    },
-    zProjectSaveCanvas
-  )
+  handle(CH.project.saveCanvas, ({ id, canvas }) => {
+    const next = projectService.saveCanvas(id, canvas)
+    // 画布改动让已发布项目退回草稿 → 调度门槛不满足，必须同步调度计划清掉
+    // nextRunAt（否则残留的旧计划会被 tick 当成到期继续跑）；排期点亮保留挂起
+    schedulerService.syncProject(id)
+    return next
+  }, zProjectSaveCanvas)
 
   handle(CH.project.validate, ({ id }) => projectService.validate(id), zIdPayload)
 
@@ -88,7 +85,8 @@ export function registerProjectIpc(): void {
     CH.project.publish,
     ({ id }) => {
       const published = projectService.publish(id)
-      // 发布只是同步调度计划；真正进入 cron 队列需要「已点亮」
+      // 发布同步调度计划：画布改动退草稿期间点亮（armed）保留挂起，
+      // 这里重新发布即按原排期自动恢复；从未来过 cron 队列的项目仍需先点亮
       // （正式运行一次，或经 armSchedule 显式启用）
       schedulerService.syncProject(id)
       return published
