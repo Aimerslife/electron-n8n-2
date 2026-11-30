@@ -149,64 +149,61 @@ watch(
   () => void refreshProjects()
 )
 
-/* ---------------- 启动控制面板 ---------------- */
+/* ---------------- 实例管理面板 ---------------- */
 
 const controlOpen = ref(false)
 const applying = ref(false)
-/** 每一行的期望状态：'run' = 要让它在跑，'stop' = 要让它停 */
-const desired = reactive<Record<string, 'run' | 'stop'>>({})
+/** 每个实例的期望状态：'run' = 继续运行，'pause' = 暂停 */
+const desired = reactive<Record<string, 'run' | 'pause'>>({})
 
-/** 一行 = 一个已发布项目 + 它当前活着的实例（没有则 null） */
-const controlRows = computed(() => {
-  const liveByProject = new Map<string, RunInstance>()
-  for (const instance of run.instances) {
-    if (instance.projectId) liveByProject.set(instance.projectId, instance)
-  }
-  return projects.value
-    .filter((project) => project.status === 'published')
-    .map((project) => ({ project, instance: liveByProject.get(project.id) ?? null }))
-})
+/** 一行 = 一个仍可控制的正式实例（运行/排队/暂停），不再列只有项目定义的待命应用 */
+const controlRows = computed(() =>
+  formalInstances.value.filter(
+    (instance) =>
+      instance.status === 'running' || instance.status === 'queued' || instance.status === 'paused'
+  )
+)
+
+/** 实例的默认目标：暂停中的选「启动」，其余选「暂停」 */
+function defaultDesired(instance: RunInstance): 'run' | 'pause' {
+  return instance.status === 'paused' ? 'run' : 'pause'
+}
 
 function openControl(): void {
   for (const key of Object.keys(desired)) delete desired[key]
-  // 初始值取当前实况：正在跑的选「运行」，其余选「停止」
-  for (const row of controlRows.value) {
-    desired[row.project.id] = row.instance ? 'run' : 'stop'
-  }
+  for (const instance of controlRows.value) desired[instance.runId] = defaultDesired(instance)
   controlOpen.value = true
 }
 
-function setAllDesired(value: 'run' | 'stop'): void {
-  for (const row of controlRows.value) desired[row.project.id] = value
+function setAllDesired(value: 'run' | 'pause'): void {
+  for (const instance of controlRows.value) desired[instance.runId] = value
 }
 
 /**
- * 应用选择：只对「与当前状态不同」的行执行动作——正在跑又选了「运行」的不重启，
- * 已熄灭排期又选了「停止」的不做无意义调用。单行失败不阻断其它行，最后统一汇报。
- * 「停止」覆盖两种状态：有实例在跑 → 停止实例（主进程会顺带熄灭排期）；
- * 空闲待命 → 熄灭自动调度，否则 cron 到点项目又会自己跑起来，表现为「停止不生效」。
+ * 应用选择：只管理实例本身——运行/排队的暂停，暂停的启动。
+ * 按 runId 定位，弹窗期间状态可能被其它入口改变，因此以应用时的当前状态为准；
+ * 单行失败不阻断其它行，最后统一汇报。不再触碰项目排期或启动新实例。
  */
 async function applyControl(): Promise<void> {
   applying.value = true
   let failed = 0
   try {
-    for (const row of controlRows.value) {
-      const want = desired[row.project.id] ?? 'stop'
-      const live = row.instance
+    for (const instance of controlRows.value) {
+      const want = desired[instance.runId] ?? defaultDesired(instance)
       try {
-        if (want === 'run' && !live && !run.isProjectBusy(row.project.id)) {
-          await run.start({ projectId: row.project.id, isTest: false, trigger: 'manual' })
-        } else if (want === 'stop' && live) {
-          await run.stop(live.runId)
-        } else if (want === 'stop' && !live && row.project.scheduleArmed === true) {
-          await api.project.armSchedule(row.project.id, false)
+        let ok = true
+        if (want === 'pause' && (instance.status === 'running' || instance.status === 'queued')) {
+          ok = await run.pause(instance.runId)
+        } else if (want === 'run' && instance.status === 'paused') {
+          ok = await run.resume(instance.runId)
         }
+        if (!ok) failed += 1
       } catch {
         failed += 1
       }
     }
     controlOpen.value = false
-    await Promise.all([run.refresh(), loadStats(), refreshProjects()])
+    await Promise.all([run.refresh(), loadStats()])
     if (failed) ui.toast(t('dashboard.controlFailed', { count: failed }), 'danger')
     else ui.toast(t('dashboard.controlApplied'), 'success')
   } finally {
@@ -333,7 +330,7 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
       </div>
       <template #actions>
         <UiIconButton icon="refresh" :title="t('dashboard.refresh')" @click="loadStats()" />
-        <!-- 启动控制：展开面板，逐项决定哪些实例运行、哪些停止 -->
+        <!-- 实例管理：展开面板，逐项暂停或启动仍可控制的实例 -->
         <!-- 主 CTA 用金属发光按钮（UiLaunchButton 的 pill 形态） -->
         <!-- <UiButton variant="secondary" size="sm" icon="box" @click="router.push('/workspace')">
           <span class="text-[12px]">{{ t('dashboard.workspace') }}</span>
@@ -496,7 +493,7 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
       </section>
     </div>
 
-    <!-- 启动控制：一行一个已发布项目，用分段开关决定「运行 / 停止」，点应用统一执行 -->
+    <!-- 实例管理：一行一个仍可控制的实例，用分段开关决定「启动 / 暂停」，点应用统一执行 -->
     <UiDialog
       :open="controlOpen"
       :title="t('dashboard.controlTitle')"
@@ -511,7 +508,7 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
           <UiButton variant="ghost" size="x-sm" @click="setAllDesired('run')">
             {{ t('dashboard.controlAllRun') }}
           </UiButton>
-          <UiButton variant="ghost" size="x-sm" @click="setAllDesired('stop')">
+          <UiButton variant="ghost" size="x-sm" @click="setAllDesired('pause')">
             {{ t('dashboard.controlAllStop') }}
           </UiButton>
         </div>
@@ -519,27 +516,30 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
         <div class="flex max-h-[420px] flex-col gap-[6px] overflow-y-auto scroll-area">
           <div
             v-for="row in controlRows"
-            :key="row.project.id"
+            :key="row.runId"
             class="flex items-center justify-between gap-[12px] border border-hairline rounded-[var(--r-card)] px-[12px] py-[9px]"
           >
             <div class="flex min-w-0 items-center gap-[8px]">
-              <UiStatusDot :status="row.instance ? 'running' : 'idle'" :size="6" />
+              <UiStatusDot :status="row.status" :size="6" />
               <span class="overflow-hidden text-ellipsis whitespace-nowrap text-[12.5px] font-500 text-1">
-                {{ row.project.name }}
+                {{ row.projectName || row.workflowName }}
               </span>
-              <UiBadge :tone="row.instance ? (STATUS_TONE[row.instance.status] ?? 'neutral') : 'neutral'" size="sm">
-                {{ row.instance ? (STATUS_LABEL[row.instance.status] ?? row.instance.status) : t('dashboard.standbyBadge') }}
+              <UiBadge :tone="STATUS_TONE[row.status] ?? 'neutral'" size="sm">
+                {{ STATUS_LABEL[row.status] ?? row.status }}
               </UiBadge>
+              <span class="shrink-0 whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
+                {{ t('dashboard.cardElapsed', { time: formatDuration(row.elapsedMs) }) }}
+              </span>
             </div>
 
             <UiSegmented
               size="sm"
-              :model-value="desired[row.project.id] ?? 'stop'"
+              :model-value="desired[row.runId] ?? defaultDesired(row)"
               :items="[
                 { value: 'run', label: t('dashboard.controlRun') },
-                { value: 'stop', label: t('dashboard.controlStop') }
+                { value: 'pause', label: t('dashboard.controlStop') }
               ]"
-              @update:model-value="desired[row.project.id] = $event as 'run' | 'stop'"
+              @update:model-value="desired[row.runId] = $event as 'run' | 'pause'"
             />
           </div>
         </div>
