@@ -2,6 +2,7 @@
  * ApiMap —— IPC 的类型契约唯一定义源。
  * preload 依据它生成 `window.api.*` 的类型化签名，渲染层 100% 获得类型推导。
  */
+import type { ChannelName, EventChannelName } from './channels'
 import type {
   AiSettings,
   AppInfo,
@@ -157,7 +158,7 @@ export interface AiGenerateWorkflowPayload {
    */
   currentGraph?: {
     nodes: Array<{ id: string; type: string; name: string; config?: Record<string, unknown> }>
-    edges: Array<{ source: string; target: string }>
+    edges: Array<{ source: string; target: string; sourceHandle?: string; targetHandle?: string }>
   }
   /**
    * 滚动摘要（P1-1）：超出 buildHistory 保留窗口（29 轮）的早期对话由渲染层低频压缩而成，
@@ -205,6 +206,8 @@ export interface AiAskContextPayload {
 /** 失败诊断：主进程找该工作流最近一次失败/停止的运行，结合当前图给出原因分析与修复建议 */
 export interface AiDiagnosePayload {
   workflowId: string
+  /** 指定要诊断的那次运行（聊天页试运行）；缺省取该工作流最近一次失败 */
+  runId?: string
   /** 指定模型（跟随聊天页的模型选择）；缺省用设置默认 */
   model?: string
 }
@@ -215,6 +218,8 @@ export interface AiDiagnosePayload {
  */
 export interface AiRepairPayload {
   workflowId: string
+  /** 指定要修复的那次运行（聊天页试运行）；缺省取该工作流最近一次失败 */
+  runId?: string
   /** 指定模型（跟随聊天页的模型选择）；缺省用设置默认 */
   model?: string
 }
@@ -729,6 +734,20 @@ export interface ApiMap {
 
 export type Channel = keyof ApiMap
 
+/**
+ * 编译期审计：ApiMap 键集合必须与 CH 常量派生的通道全集（ChannelName）完全一致。
+ * - CH 新增通道而 ApiMap 漏写 → 报「CH 有 ApiMap 缺失的通道」并列出通道名；
+ * - ApiMap 键 typo / 未在 CH 注册 → 报「ApiMap 有未在 CH 注册的通道」。
+ * 漂移从「运行时通道不存在」提前到编译期。
+ */
+type AssertChannelSetsAligned<MapT, ChT extends string> = [Exclude<ChT, keyof MapT>] extends [never]
+  ? [Exclude<keyof MapT, ChT>] extends [never]
+    ? true
+    : { 'ApiMap 有未在 CH 注册的通道': Exclude<keyof MapT, ChT> }
+  : { 'CH 有 ApiMap 缺失的通道': Exclude<ChT, keyof MapT> }
+
+export const _apiChannelAudit: AssertChannelSetsAligned<ApiMap, ChannelName> = true
+
 /** 主进程 → 渲染进程 的事件表 */
 export interface EventMap {
   'run:event': RunEvent
@@ -751,6 +770,9 @@ export interface EventMap {
   /** 主窗口导航请求（来自独立窗口的跨页动作）：主窗口 router.push 并前置 */
   'app:navigate': { route: string }
 }
+
+/** 事件通道同款审计：EventMap 键集合必须与 EVENT_CH 全集完全一致 */
+export const _eventChannelAudit: AssertChannelSetsAligned<EventMap, EventChannelName> = true
 
 /** AI 工具步骤：模型请求的只读工具已在主进程执行完成（P0 agent 化），聊天页展示查询轨迹 */
 export interface AiToolStep {

@@ -71,7 +71,7 @@ const AI_HTML_BUDGET = 48_000
  * 正则级处理即可——快照只用于语义理解，不参与任何 DOM 解析。
  */
 function compactHtmlForAi(raw: string): string {
-  let html = raw
+  const html = raw
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<(script|style|noscript|svg|head)\b[\s\S]*?<\/\1>/gi, '')
     .replace(/\s(?:data-[a-z-]+|aria-[a-z-]+)="[^"]{80,}"/gi, '')

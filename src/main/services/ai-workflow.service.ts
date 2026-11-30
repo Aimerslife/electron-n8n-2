@@ -23,7 +23,7 @@ import type {
   AiWorkflowTurn
 } from '@shared/api'
 import { createNodeFromSpec, getNodeSpec } from '@shared/node-spec'
-import type { NodeFieldSpec } from '@shared/node-spec'
+import type { NodeFieldSpec, NodeSpec } from '@shared/node-spec'
 import {
   checkConnection,
   controlPorts,
@@ -54,7 +54,7 @@ import {
   type ChatMessage
 } from './ai.service'
 import { turnToChatMessage } from './ai-vision'
-import { SYSTEM_PROMPT, extractDirectReply } from './ai-prompt'
+import { REPAIR_SYSTEM_PROMPT, SYSTEM_PROMPT, extractDirectReply } from './ai-prompt'
 import {
   MAX_TOOL_ROUNDS,
   TOOLS_PROMPT,
@@ -115,18 +115,20 @@ function compactConfig(config: Record<string, unknown>, maxChars = 600): Record<
   return out
 }
 
-/** 把画布现有链路渲染成一段 user 上下文（放在历史之前，模型可做增量生成） */
+/** 把画布现有链路渲染成一段 user 上下文（作为最后一条 user 注入，模型可做增量生成） */
 function renderGraphContext(graph: NonNullable<AiGenerateWorkflowPayload['currentGraph']>): string {
   const nodeLines = graph.nodes.map((n) => {
     const config = n.config && Object.keys(n.config).length ? ` config=${JSON.stringify(compactConfig(n.config))}` : ''
     return `- id=${n.id} type=${n.type} name=${n.name}${config}`
   })
-  const edgeLines = graph.edges.map((e) => `- ${e.source} → ${e.target}`)
+  const edgeLines = graph.edges.map(
+    (e) => `- ${e.source} → ${e.target}${e.sourceHandle ? ` (sourceHandle=${e.sourceHandle})` : ''}${e.targetHandle ? ` (targetHandle=${e.targetHandle})` : ''}`
+  )
   return [
     '【参考：当前画布上已有的链路】',
     ...(nodeLines.length ? ['节点：', ...nodeLines] : []),
     ...(edgeLines.length ? ['连线：', ...edgeLines] : []),
-    '用户接下来会说想怎么调整；你的输出仍必须是完整图（保留没被要求修改的节点与配置原样输出）。'
+    '用户接下来可能要求调整，也可能只是提问。提问请按直答规则回答；要求调整时输出完整图（未提及的节点与配置原样保留）。'
   ].join('\n')
 }
 
@@ -225,10 +227,97 @@ function normalizeTextFields(fields: NodeFieldSpec[], config: Record<string, unk
 }
 
 /**
+ * 模型省略 sourceHandle 时的语义默认出口：优先 dataType='any' 的业务数据端口。
+ * 不能再用 outputs[0] —— http.request 的首出口是 status（number），接到下游
+ * 会因 number→any 兼容而静静通过校验，运行时脚本却拿到状态码（生成成功但结果不对）。
+ * 分支/循环没有安全默认（true/false、each/done 语义相反），必须显式指定。
+ */
+function defaultSourceHandle(node: WorkflowNode, edgeIndex: number, errors: string[]): string | undefined {
+  if (node.type === 'flow.branch') {
+    errors.push(
+      `edges[${edgeIndex}] 来自条件分支，必须显式指定 sourceHandle: "true" 或 "false"（省略会被静默当成 true）`
+    )
+    return undefined
+  }
+  if (node.type === 'flow.loop') {
+    errors.push(
+      `edges[${edgeIndex}] 来自循环节点，必须显式指定 sourceHandle: "each"（循环体）或 "done"（循环完成后）`
+    )
+    return undefined
+  }
+  const dataPort = node.outputs.find((p) => p.dataType === 'any')
+  return (dataPort ?? node.outputs[0])?.key
+}
+
+/**
+ * config 语义校验：必填非空、枚举合法、未知字段。
+ * 这些错误在运行时才暴露（或静默取默认值），必须在生成/修复阶段拦下并喂回模型。
+ */
+function validateNodeConfig(
+  node: WorkflowNode,
+  spec: NodeSpec,
+  baseConfig: Record<string, unknown>,
+  index: number,
+  errors: string[]
+): void {
+  const allowed = new Set([...spec.fields.map((f) => f.key), ...Object.keys(baseConfig)])
+  for (const key of Object.keys(node.config)) {
+    if (!allowed.has(key)) {
+      errors.push(
+        `nodes[${index}]（${node.type}）config 出现未知字段 "${key}"（可用：${[...allowed].join('、')}），请检查字段名`
+      )
+    }
+  }
+  for (const field of spec.fields) {
+    const value = node.config[field.key]
+    if (field.required) {
+      const empty =
+        value === undefined ||
+        value === null ||
+        (typeof value === 'string' && !value.trim()) ||
+        (Array.isArray(value) && value.length === 0)
+      if (empty) {
+        errors.push(`nodes[${index}]（${node.type}）必填字段 "${field.key}"（${field.label}）不能为空`)
+      }
+    }
+    if (field.options?.length && value !== undefined && value !== null) {
+      const values = field.options.map((o) => o.value)
+      if (!values.includes(String(value))) {
+        errors.push(
+          `nodes[${index}]（${node.type}）字段 "${field.key}" 的值 "${String(value)}" 不在可选项 ${values.join('/')} 中`
+        )
+      }
+    }
+  }
+  // 看着非空但等于模板默认值：运行时必然失败或产出无意义数据
+  if (node.type === 'http.request' && typeof node.config.url === 'string' && node.config.url.trim() === 'https://') {
+    errors.push(`nodes[${index}]（http.request）url 还是默认值 "https://"，请填真实接口地址`)
+  }
+  if (node.type === 'browser.goto' && typeof node.config.url === 'string' && node.config.url.trim() === 'https://') {
+    errors.push(`nodes[${index}]（打开网页）url 还是默认值 "https://"，请填真实网址`)
+  }
+  if (
+    node.type === 'script.js' &&
+    typeof node.config.code === 'string' &&
+    node.config.code.trim() === String(baseConfig.code ?? '').trim()
+  ) {
+    errors.push(`nodes[${index}]（JS 数据加工）code 还是默认示例，请写实际业务脚本`)
+  }
+  // spec 未声明 fields 但运行时必需的子工作流引用
+  if (node.type === 'flow.workflow' && !String(node.config.workflowId ?? '').trim()) {
+    errors.push(`nodes[${index}]（调用工作流）缺少 workflowId，请指定要调用的工作流`)
+  }
+  // 循环的 items 是 JS 表达式，运行时明确拒绝 {{ }} 模板语法
+  if (node.type === 'flow.loop' && typeof node.config.items === 'string' && node.config.items.includes('{{')) {
+    errors.push(`nodes[${index}]（循环）items 是 JS 表达式，不要用 {{ }} 模板语法（写 run.list，不要写 {{run.list}}）`)
+  }
+}
+
+/**
  * 模型原始输出 → 合法图。任何一步不符合都收集成错误清单（喂回模型可读懂的中文），
  * 绝不部分成功 —— 一张「半合法」的图落到画布上比明确报错更伤用户。
  */
-function normalizeWorkflow(raw: Record<string, unknown>): NormalizeResult {
+export function normalizeWorkflow(raw: Record<string, unknown>): NormalizeResult {
   const errors: string[] = []
 
   const typeParse = zWorkflowType.safeParse(raw.type)
@@ -276,6 +365,7 @@ function normalizeWorkflow(raw: Record<string, unknown>): NormalizeResult {
         ? deepMerge(base.config, item.config)
         : base.config
     normalizeTextFields(spec.fields, config)
+    validateNodeConfig({ ...base, config }, spec, base.config, index, errors)
     if (JSON.stringify(config).length > MAX_CONFIG_JSON_LENGTH) {
       errors.push(`nodes[${index}]（${nodeType}）的 config 过大，请精简字段值`)
       return
@@ -309,7 +399,10 @@ function normalizeWorkflow(raw: Record<string, unknown>): NormalizeResult {
     const sourceNode = nodes[source]
     const targetNode = nodes[target]
     const sourceHandle =
-      typeof item.sourceHandle === 'string' && item.sourceHandle ? item.sourceHandle : sourceNode.outputs[0]?.key
+      typeof item.sourceHandle === 'string' && item.sourceHandle.trim()
+        ? item.sourceHandle.trim()
+        : defaultSourceHandle(sourceNode, index, errors)
+    if (!sourceHandle) return // 分支/循环缺 handle：defaultSourceHandle 已写入可读错误
     const targetHandle =
       typeof item.targetHandle === 'string' && item.targetHandle ? item.targetHandle : targetNode.inputs[0]?.key
     if (!sourceHandle || !sourceNode.outputs.some((p) => p.key === sourceHandle)) {
@@ -348,6 +441,18 @@ function normalizeWorkflow(raw: Record<string, unknown>): NormalizeResult {
       .join('、')
     errors.push(`连线构成环（涉及：${names}），请去掉多余的回边`)
     return { ok: false, errors }
+  }
+
+  // 孤立节点：既无入边也无出边，运行时永远不会被调度（单节点图合法）
+  if (nodes.length > 1) {
+    const touched = new Set(edges.flatMap((e) => [e.source, e.target]))
+    const isolated = nodes.filter((n) => !touched.has(n.id))
+    if (isolated.length) {
+      errors.push(
+        `以下节点没有任何连线，运行时不会执行：${isolated.slice(0, 5).map((n) => n.name).join('、')}；请接上数据流或删除`
+      )
+      return { ok: false, errors }
+    }
   }
 
   autoLayout(nodes, edges)
@@ -420,23 +525,23 @@ export async function generateWorkflowFromChat(payload: AiGenerateWorkflowPayloa
   try {
     // 工具协议段追加在 system 尾部：仅在探测场景注入（全新生成用不上，省 token）。
     // 两段都是稳定文本，各自场景的前缀缓存不受影响。
-    const useTools = shouldProbeTools(payload)
+    const lastUserQuestion = [...payload.history].reverse().find((turn) => turn.role === 'user')?.content ?? ''
+    const useTools = shouldProbeTools({ ...payload, question: lastUserQuestion })
     const messages: ChatMessage[] = [
       { role: 'system', content: useTools ? SYSTEM_PROMPT + '\n\n' + TOOLS_PROMPT : SYSTEM_PROMPT }
     ]
-    // 滚动摘要（P1-1）：被历史窗口裁掉的早期对话由渲染层低频压缩而成。
-    // 属稳定段（新增若干轮才更新一次），插在 system 后 history 前 ——
-    // 长会话仍保留早期目标与已确认决策，窗口内最近原文不受挤占。
+    // 历史紧跟 system：OpenAI 兼容服务的前缀缓存按请求序列逐字节匹配，
+    // 稳定内容（提示词 + 历史）必须排在最前，动态注入才能不截断命中。
+    for (const turn of payload.history as AiWorkflowTurn[]) {
+      messages.push(turnToChatMessage(turn))
+    }
+    // 滚动摘要属动态尾部段：每次刷新摘要都会变，插在 history 之前会让后面几十轮
+    // 的缓存全部 miss，恰好在长会话阶段把 token 成本推高 —— 放在历史之后与之隔离。
     if (payload.digest?.trim()) {
       messages.push({
         role: 'user',
         content: `【历史摘要】（早期对话已压缩为此摘要，之后的内容才是完整原文）\n${payload.digest.trim()}`
       })
-    }
-    // 历史紧跟 system：OpenAI 兼容服务的前缀缓存按请求序列逐字节匹配，
-    // 稳定内容（提示词 + 历史）必须排在最前，动态注入才能不截断命中。
-    for (const turn of payload.history as AiWorkflowTurn[]) {
-      messages.push(turnToChatMessage(turn))
     }
     // 动态上下文压到序列尾部：草稿快照几乎每轮都变，若插在历史之前，
     // 变化点之后的全部历史缓存都会 miss（长对话正是成本大头）。
@@ -577,22 +682,31 @@ export async function generateWorkflowFromChat(payload: AiGenerateWorkflowPayloa
         })
         continue
       }
-      // 直答识别（在 normalize 之前）：模型判断本轮是纯提问/闲聊时只输出 {"reply": "…"}，
-      // 直接返回文本结果——跳过工作流校验与重试，简单问答不再生成完整流程 JSON
+      // 直答识别（在 normalize 之前）：仅首轮允许。校验重试轮若「放弃输出图」改回纯文字，
+      // 直接返回会让用户既拿不到图、又看不到「重试失败」的原因，前面几轮的 token 也白烧。
       const direct = extractDirectReply(raw)
       if (direct) {
-        const usage: AiChatUsage = buildUsage()
-        return {
-          // 直答形态：工作流字段为占位最小值，渲染层只消费 reply
-          result: {
-            name: '',
-            type: 'script',
-            summary: '',
-            graph: { nodes: [], edges: [] },
-            reply: direct
-          },
-          usage
+        if (attempt === 0) {
+          const usage: AiChatUsage = buildUsage()
+          return {
+            // 直答形态：工作流字段为占位最小值，渲染层只消费 reply
+            result: {
+              name: '',
+              type: 'script',
+              summary: '',
+              graph: { nodes: [], edges: [] },
+              reply: direct
+            },
+            usage
+          }
         }
+        lastErrors = ['重试轮必须输出完整工作流 JSON，不能改回纯文字回答']
+        messages.push({ role: 'assistant', content: content.slice(0, 4_000) })
+        messages.push({
+          role: 'user',
+          content: `${lastErrors[0]}。请重新输出完整 JSON（所有字段：name/type/summary/nodes/edges）。`
+        })
+        continue
       }
       const normalized = normalizeWorkflow(raw)
       if (normalized.ok) {
@@ -605,14 +719,20 @@ export async function generateWorkflowFromChat(payload: AiGenerateWorkflowPayloa
         content: `你的输出有以下问题，请修正后重新输出完整 JSON（保持原有正确部分）：\n- ${lastErrors.join('\n- ')}`
       })
     }
-    throw new Error(`AI 生成的流程未通过校验，请换一种描述再试：\n- ${lastErrors.join('\n- ')}`)
+    // 失败也要让用户看到这一轮烧了多少 token：usage 只在成功返回路径回传，
+    // 探测最多 4 轮 + 生成 2 轮全失败时聊天页统计仍是 0，无法判断重试开销。
+    const failedUsage = buildUsage()
+    throw new Error(
+      `AI 生成的流程未通过校验，请换一种描述再试：\n- ${lastErrors.join('\n- ')}\n（本次请求已消耗 ${failedUsage.totalTokens.toLocaleString()} tokens，用时 ${Math.round(failedUsage.elapsedMs / 1000)} 秒）`
+    )
   } catch (error) {
     // fetch 抛 AbortError（name 判定）有两个来源：停止按钮掐外部 signal、超时闸掐内部 signal，
     // 用外部 controller 是否已 aborted 区分，给不同的用户话术而不是堆栈
     if (error instanceof Error && error.name === 'AbortError') {
-      if (controller?.signal.aborted) throw new Error('已停止生成')
+      if (controller?.signal.aborted) throw new Error('已停止生成', { cause: error })
       throw new Error(
-        `AI 请求超时（${Math.round(CHAT_TIMEOUT_MS / 1000)} 秒未完成）。推理型模型生成较慢时可重试一次，或到「设置 → AI 服务」切换更快的模型`
+        `AI 请求超时（${Math.round(CHAT_TIMEOUT_MS / 1000)} 秒未完成）。推理型模型生成较慢时可重试一次，或到「设置 → AI 服务」切换更快的模型`,
+        { cause: error }
       )
     }
     throw error
@@ -630,7 +750,7 @@ const ASSISTANT_SYSTEM_PROMPT = [
   '回答要求：',
   '- 用中文；直接、可操作 —— 涉及配置修改时，明确指出哪个节点、哪个字段、应填什么值',
   '- 纯文本输出：用短段落和「1. 2. 3.」编号列表；禁止 markdown 记号（**、#、``` 等）',
-  '- 数据在节点间流动：上游节点的输出字段用 {{run.字段}}（最近一跳）在下游 config 里引用；工作流入参用 {{input.字段}}（全局，循环体内也能用）；{{env.变量名}} 引用环境变量',
+  '- 数据根口径：{{input.字段}} = 工作流直接的上游数据（全局，循环体内不变）；{{run.字段}} = 循环体内部上游的数据（最近一跳的上游节点输出，循环体首节点为当前迭代项）；{{env.变量名}} 引用环境变量',
   '- 与画布无关的通用自动化问题也正常回答，但优先结合当前画布给建议'
 ].join('\n')
 
@@ -815,31 +935,86 @@ interface FailureContext {
   durationMs: number | null
   errorText: string
   eventLines: string[]
+  inputLines: string[]
+  statusLines: string[]
   outputLines: string[]
 }
 
-/** 找到该工作流最近一次失败/停止的运行，收集「事件 + 输出摘要」给模型看 */
-function collectFailureContext(workflowId: string, workflow: { name: string; type: string }, draft: WorkflowGraph): FailureContext {
-  const { items } = runDao.query({
-    workflowId,
-    onlyFailures: true,
-    limit: 1,
-    offset: 0
-  })
-  const record = items[0]
+/**
+ * 找到失败运行并收集「事件 + 失败时输入 + 节点状态 + 输出摘要」给模型看。
+ * 指定 runId 时精确取那一次（聊天页试运行 → 修复必须同一次运行，否则可能拿错历史记录）。
+ */
+function collectFailureContext(
+  workflowId: string,
+  workflow: { name: string; type: string },
+  draft: WorkflowGraph,
+  runId?: string
+): FailureContext {
+  let record: ReturnType<typeof runDao.get>
+  if (runId?.trim()) {
+    record = runDao.get(runId.trim())
+    if (!record || record.workflowId !== workflowId) {
+      throw new Error('指定的运行记录不存在或不属于这条工作流 —— 请重新试运行后再诊断')
+    }
+  } else {
+    const { items } = runDao.query({
+      workflowId,
+      onlyFailures: true,
+      limit: 1,
+      offset: 0
+    })
+    record = items[0] ?? null
+  }
   if (!record) throw new Error('这条工作流还没有失败或被停止的运行记录 —— 先跑一次遇到问题再来诊断')
   // 列表查询已瘦掉 context_json，需要 nodeOutputs 时按 id 反查全量记录
   const fullRecord = runDao.get(record.id) ?? record
 
   // 节点事件：出错的与带消息的优先，只看最近 40 条（再早的与本轮失败关系不大）
-  const eventLines = runDao
-    .events(record.id)
+  const events = runDao.events(record.id)
+  const eventLines = events
     .filter((event) => event.status === 'failed' || event.message)
     .slice(-40)
     .map(
       (event) =>
         `- [${event.ts.slice(11, 19)}] ${event.nodeName || event.nodeKey}（${event.nodeKey}）${event.event} ${event.status ?? ''}: ${String(event.message ?? '').slice(0, 300)}`
     )
+
+  // 失败瞬间的输入快照：UI 的失败详情面板也读这份 payload，模型此前完全看不到
+  // 「它是拿着什么数据失败的」，只能靠输出摘要倒推，是「修不好」的直接原因之一。
+  const inputLines: string[] = []
+  for (const event of events) {
+    if (event.event !== 'failed' || inputLines.length >= 8) continue
+    const payload = isPlainObject(event.payload) ? event.payload : null
+    if (!payload || payload.inputs === undefined) continue
+    let text: string
+    try {
+      text = JSON.stringify(payload.inputs)
+    } catch {
+      text = String(payload.inputs)
+    }
+    if (text.length > 1_500) text = `${text.slice(0, 1_500)}…（截断）`
+    inputLines.push(`- ${event.nodeName || event.nodeKey} 失败时收到的输入：${text}`)
+  }
+
+  // 节点状态：区分「失败」与「因上游失败被跳过」，避免模型去修一个根本没执行的节点。
+  // 顶层异常终止时 run.service 的 catch 只写 error、不写 context；从事件回补状态，
+  // 否则 AI 只能看到一句顶层错误，看不到是哪个节点挂的。
+  const statusLines: string[] = []
+  const nodeStatuses = (fullRecord.context?.nodeStatuses ?? {}) as Record<string, unknown>
+  if (Object.keys(nodeStatuses).length) {
+    for (const [key, value] of Object.entries(nodeStatuses).slice(0, 40)) {
+      if (value === 'success') continue
+      statusLines.push(`- ${key}: ${String(value)}`)
+    }
+  } else {
+    const recovered = new Map<string, string>()
+    for (const event of events) {
+      if (event.status && event.status !== 'success') {
+        recovered.set(event.nodeKey, `${event.status}（${event.event}${event.message ? `：${String(event.message).slice(0, 120)}` : ''}）`)
+      }
+    }
+    for (const [key, value] of [...recovered].slice(0, 40)) statusLines.push(`- ${key}: ${value}`)
+  }
 
   // 输出摘要：每个节点的最后一跳输出截 400 字符，让模型看到「数据到哪一步长什么样」
   const outputs = (fullRecord.context?.nodeOutputs ?? {}) as Record<string, unknown>
@@ -865,6 +1040,8 @@ function collectFailureContext(workflowId: string, workflow: { name: string; typ
     durationMs: record.durationMs ?? null,
     errorText: record.error ? JSON.stringify(record.error).slice(0, 1_500) : '',
     eventLines,
+    inputLines,
+    statusLines,
     outputLines
   }
 }
@@ -875,6 +1052,8 @@ function failureContextLines(ctx: FailureContext): string[] {
     `【失败运行】${ctx.recordId} 于 ${ctx.startedAt}（${ctx.status}${ctx.durationMs ? `，${Math.round(ctx.durationMs / 1000)}s` : ''}）`,
     `【运行错误】${ctx.errorText || '（无顶层错误信息，看下方节点事件）'}`,
     ...(ctx.eventLines.length ? ['【节点事件】', ...ctx.eventLines] : []),
+    ...(ctx.inputLines.length ? ['【失败时输入快照】', ...ctx.inputLines] : []),
+    ...(ctx.statusLines.length ? ['【非成功节点状态】', ...ctx.statusLines] : []),
     ...(ctx.outputLines.length ? ['【节点输出摘要】', ...ctx.outputLines] : [])
   ]
 }
@@ -897,7 +1076,7 @@ export async function diagnoseRun(payload: AiDiagnosePayload): Promise<string> {
     throw new Error('尚未配置 AI 服务：请到「设置 → AI 服务」填写 Base URL、模型与 API 密钥')
   }
   const { workflow, draft } = requireWorkflowDraft(payload.workflowId)
-  const ctx = collectFailureContext(payload.workflowId, workflow, draft)
+  const ctx = collectFailureContext(payload.workflowId, workflow, draft, payload.runId)
 
   const lines = [
     `【工作流】${workflow.name}（${workflow.type} 型）`,
@@ -937,7 +1116,7 @@ export async function repairWorkflow(payload: AiRepairPayload): Promise<AiWorkfl
     throw new Error('尚未配置 AI 服务：请到「设置 → AI 服务」填写 Base URL、模型与 API 密钥')
   }
   const { workflow, draft } = requireWorkflowDraft(payload.workflowId)
-  const failure = collectFailureContext(payload.workflowId, workflow, draft)
+  const failure = collectFailureContext(payload.workflowId, workflow, draft, payload.runId)
 
   const taskLines = [
     `【任务】工作流「${workflow.name}」最近一次运行失败了。请修复它：输出修正后的完整工作流 JSON（不是分析文字）。`,
@@ -959,7 +1138,7 @@ export async function repairWorkflow(payload: AiRepairPayload): Promise<AiWorkfl
   let issues: string[] = []
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const messages: ChatMessage[] = [
-      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'system', content: REPAIR_SYSTEM_PROMPT },
       ...(assistantSeed
         ? [
             { role: 'assistant' as const, content: assistantSeed.slice(0, 4000) },
@@ -977,10 +1156,18 @@ export async function repairWorkflow(payload: AiRepairPayload): Promise<AiWorkfl
       // 跟随聊天页所选模型；缺省回落设置默认
       ...(payload.model?.trim() ? { model: payload.model.trim() } : {})
     })
-    const parsed = extractJson(content)
-    if (!parsed) {
+    let parsed: Record<string, unknown>
+    try {
+      parsed = extractJson(content)
+    } catch {
       assistantSeed = content
       issues = ['输出不是合法 JSON（应是一个工作流对象，可被 ```json 包裹）']
+      continue
+    }
+    // 修复复用 SYSTEM_PROMPT（含直答规则），模型可能只回一句解释；明确要求完整图再重试
+    if (extractDirectReply(parsed)) {
+      assistantSeed = content
+      issues = ['修复必须输出完整工作流 JSON，不能只输出 {"reply": "…"} 的文字回答']
       continue
     }
     const normalized = normalizeWorkflow(parsed)
@@ -1157,7 +1344,7 @@ function normalizeCanvasLayer(
         return
       }
       const name = typeof control.name === 'string' && control.name.trim() ? control.name.trim().slice(0, 60) : undefined
-      let config: NonNullable<ProjectCanvasNode['control']> = { type, ...(name ? { name } : {}) }
+      const config: NonNullable<ProjectCanvasNode['control']> = { type, ...(name ? { name } : {}) }
 
       if (type === 'for') {
         const items = typeof control.items === 'string' ? control.items.trim() : ''
@@ -1231,7 +1418,7 @@ function normalizeCanvasLayer(
 
   // ---- 连线 ----
   const nodeByKey = new Map(nodes.map((node) => [node.nodeKey, node]))
-  const inputKeysOf = (node: ProjectCanvasNode): string[] => ['input']
+  const inputKeysOf = (_node: ProjectCanvasNode): string[] => ['input']
   const edgeIds = new Set<string>()
   const edges: WorkflowEdge[] = []
   rawEdges.forEach((raw, index) => {
@@ -1355,7 +1542,7 @@ function canvasTaskPrompt(
     '3. 子项目引用节点不要输出，系统自动保留。',
     '4. nodeKey 全层唯一；新增节点用未占用的 n1/n2… 编号；循环体 body 内的 nodeKey 独立命名（b1/b2…）。',
     '5. 连线：targetHandle 一律 "input"；sourceHandle = 上游输出端口 key——工作流的端口见清单各条目的「出口端口」，循环节点出边用 "done"，条件节点出边用 "true" 或 "false"（两个分支想走哪个就连哪个）。',
-    '6. 循环节点 control.type="for"：items 是数组引用表达式；画布顶层引用上游数据用 input.xxx（input=上游节点完整输出），循环体 body 内引用迭代项/循环内上游输出用 run.xxx。body 结构与顶层相同（nodes/edges），可以为空。',
+    '6. 循环节点 control.type="for"：items 是数组引用表达式；数据根口径——画布顶层引用工作流直接的上游数据用 input.xxx（=上游节点完整输出），循环体 body 内引用迭代项/循环体内上游输出用 run.xxx。body 结构与顶层相同（nodes/edges），可以为空。',
     '7. 条件节点 control.type="if"：expression 是 JS 表达式（如 input.status === 200、run.count > 0）。',
     '8. 禁止成环；节点 position 按 x 递增 300 排一行，分支另起一行（y+160）。',
     '9. summary 用中文一句话说明改动（这是给用户看的说明）。'
@@ -1426,8 +1613,10 @@ export async function modifyProjectCanvas(payload: AiModifyCanvasPayload): Promi
       // 跟随聊天页所选模型；缺省回落设置默认
       ...(payload.model?.trim() ? { model: payload.model.trim() } : {})
     })
-    const parsed = extractJson(content) as { summary?: unknown; nodes?: unknown; edges?: unknown } | null
-    if (!parsed) {
+    let parsed: { summary?: unknown; nodes?: unknown; edges?: unknown }
+    try {
+      parsed = extractJson(content) as { summary?: unknown; nodes?: unknown; edges?: unknown }
+    } catch {
       assistantSeed = content
       issues = ['输出不是合法 JSON（应包含 summary/nodes/edges，可被 ```json 包裹）']
       continue

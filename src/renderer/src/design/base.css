@@ -210,6 +210,33 @@ a {
   background-size: 16px 16px;
 }
 
+/* ---- 全局背景层：淡橙网格 + 双径向光晕 ----
+   网格 46×46px、线透明度 0.045；主色（琥珀 #f59e0b）光晕锚定右上角与左下角，
+   营造科技感但不干扰阅读。层级契约：.ig-grid 恒为 z-index:0 且 pointer-events:none，
+   页面内容一律包在 .ig-wrap（z-index:1）内 —— 文字永远在网格之上。
+   网格层锚定工作区容器自身（容器不滚动、各视图内部滚动），因此不随滚动错位。
+   显示时机：网格属于机器人灯光场景 —— App.vue 将 opacity 绑定为全局灯光强度
+   （stores/robot 的 light 0~1，Lab 页点亮动画逐帧同步），灯亮渐显、灯灭完全隐藏；
+   transition 只为兜底归零（Lab 页卸载中断动画）不闪断，与 RobotGlow 角落光斑同参数。 */
+.ig-grid {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.45s ease;
+  background-image: linear-gradient(to right, rgba(245, 158, 11, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(245, 158, 11, 0.045) 1px, transparent 1px),
+    radial-gradient(58% 46% at 100% 0%, rgba(245, 158, 11, 0.1), transparent 72%),
+    radial-gradient(62% 50% at 0% 100%, rgba(245, 158, 11, 0.08), transparent 72%);
+  background-size: 46px 46px, 46px 46px, auto, auto;
+}
+
+.ig-wrap {
+  position: relative;
+  z-index: 1;
+}
+
 /* ------------------------------------------------------------------ */
 /* 画布光标                                                            */
 /*                                                                     */

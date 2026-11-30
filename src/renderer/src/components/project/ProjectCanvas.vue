@@ -9,6 +9,7 @@
  *  3. 端口类型不匹配时**给出原因**（拖到不兼容端口时画布底部即时提示），而不是默默拒绝。
  */
 import { computed, markRaw, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import {
   MarkerType,
   VueFlow,
@@ -46,6 +47,7 @@ const emit = defineEmits<{
 }>()
 
 const store = useProjectStore()
+const { t } = useI18n()
 const nodeTypes = { prj: markRaw(ProjectNodeCard) }
 const edgeTypes = { prj: markRaw(ProjectEdge) }
 const { screenToFlowCoordinate, zoomIn, zoomOut, fitView } = useVueFlow()
@@ -111,9 +113,9 @@ function fallbackState(node: ProjectCanvasNode): ProjectNodeState {
     workflowId: node.workflowId,
     projectId: node.projectId,
     workflow: null,
-    name: '加载中…',
+    name: t('project.canvas.loading'),
     type: null,
-    ports: { inputs: [{ key: 'input', label: '输入', dataType: 'any' }], outputs: [] },
+    ports: { inputs: [{ key: 'input', label: t('project.canvas.inputPort'), dataType: 'any' }], outputs: [] },
     control: null
   }
 }
@@ -198,10 +200,15 @@ const structureKey = computed(() =>
 
 watch(structureKey, syncFlow, { immediate: true })
 watch(() => props.states, patchStates)
-watch(() => [props.statuses, props.errors], patchStatuses, { deep: true })
+/**
+ * statuses / errors / branches 的宿主全是 computed 每次生成的新 Record（引用替换），
+ * 浅 watch 即可捕捉；deep: true 会额外深度遍历追踪整个 map，纯属浪费。
+ * （若未来宿主改为原地 mutate 同一对象，这里才需要恢复 deep。）
+ */
+watch(() => [props.statuses, props.errors], patchStatuses)
 watch(() => props.selectedKey, patchSelection)
 watch(pinnedSet, patchPinned)
-watch(() => props.branches, patchBranches, { deep: true })
+watch(() => props.branches, patchBranches)
 
 /**
  * 当前视口中心的画布坐标：点击添加的新节点落在这里（跟随平移/缩放，
@@ -389,9 +396,9 @@ function autoLayout(): void {
     @drop="onDrop"
   >
     <header class="flex h-[34px] flex-none items-center gap-[10px] border-b border-hairline bg-surface px-[10px]">
-      <span class="section-label">编排画布</span>
+      <span class="section-label">{{ t('project.canvas.title') }}</span>
       <span class="font-[var(--font-mono)] text-[10.5px] text-3">
-        {{ store.canvas.nodes.length }} 节点 · {{ store.canvas.edges.length }} 连线
+        {{ t('project.canvas.count', { nodes: store.canvas.nodes.length, edges: store.canvas.edges.length }) }}
       </span>
       <span class="flex-1" />
       <span
@@ -401,11 +408,11 @@ function autoLayout(): void {
         <UiIcon name="exclamation-triangle" />
         {{ rejection }}
       </span>
-      <span v-else-if="!store.canvas.nodes.length" class="text-[11px] text-3">从左侧拖入工作流开始编排</span>
-      <UiIconButton icon="list" size="sm" title="按拓扑自动排列" @click="autoLayout" />
-      <UiIconButton icon="search-minus" size="sm" title="缩小" @click="zoomOut()" />
-      <UiIconButton icon="search-plus" size="sm" title="放大" @click="zoomIn()" />
-      <UiIconButton icon="expand" size="sm" title="适配视图" @click="fitView({ padding: 0.2 })" />
+      <span v-else-if="!store.canvas.nodes.length" class="text-[11px] text-3">{{ t('project.canvas.dragHint') }}</span>
+      <UiIconButton icon="list" size="sm" :title="t('project.canvas.autoLayout')" @click="autoLayout" />
+      <UiIconButton icon="search-minus" size="sm" :title="t('project.canvas.zoomOut')" @click="zoomOut()" />
+      <UiIconButton icon="search-plus" size="sm" :title="t('project.canvas.zoomIn')" @click="zoomIn()" />
+      <UiIconButton icon="expand" size="sm" :title="t('project.canvas.fitView')" @click="fitView({ padding: 0.2 })" />
     </header>
 
     <div ref="paneEl" class="dot-grid relative flex-1 min-h-0 bg-[var(--surface-sunken)] [&_.vue-flow__edge-labels]:z-[1]">
@@ -435,8 +442,8 @@ function autoLayout(): void {
         v-else
         compact
         icon="th-large"
-        title="画布还是空的"
-        description="从左侧「工作流库」把请求流、加工流、页面工作流拖进来，再从输出端口拉线到下一个节点的输入端口。"
+        :title="t('project.canvas.emptyTitle')"
+        :description="t('project.canvas.emptyDesc')"
       />
     </div>
   </section>

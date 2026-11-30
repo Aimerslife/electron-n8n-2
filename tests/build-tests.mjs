@@ -11,6 +11,18 @@
  * 真实实现不受影响：typecheck 与应用运行仍走原模块。
  */
 import { build } from 'esbuild'
+import { readdirSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+/**
+ * 自动扫描 tests/*.test.ts 作为入口：新增测试文件不再需要同时改
+ * build-tests.mjs 与 package.json 两处硬编码清单（漏一处就静默不跑）。
+ */
+const testsDir = fileURLToPath(new URL('.', import.meta.url))
+const testEntries = readdirSync(testsDir)
+  .filter((f) => f.endsWith('.test.ts'))
+  .sort()
+  .map((f) => `tests/${f}`)
 
 /** 命中 runner → browser / index → browser 的相对导入，整文件替换为 stub */
 const stubBrowser = {
@@ -84,6 +96,14 @@ const stubElectron = {
         '  }',
         '}',
         'export const app = { getPath: () => process.cwd(), isPackaged: false, on() {} }',
+        // IPC 契约测试：捕获 handle() 注册的 handler，供测试直接调用（不启真实 Electron）
+        'export const ipcMain = {',
+        '  handlers: new Map(),',
+        '  handle(channel, fn) { this.handlers.set(channel, fn) }',
+        '}',
+        'export const shell = { openExternal: async () => {} }',
+        'export const clipboard = { writeText() {}, readText: () => "" }',
+        'export const dialog = { showSaveDialog: async () => ({ canceled: true }), showOpenDialog: async () => ({ canceled: true }) }',
         // env-vars.service 进入引擎测试链（executors/workflow → activeEnvVars），
         // 假实现用对称字符串包装：语义测试只需要「加密后能解回原值」，不关心强度
         'export const safeStorage = {',
@@ -91,7 +111,7 @@ const stubElectron = {
         '  encryptString: (s) => Buffer.from("__ENC__" + s, "utf8"),',
         '  decryptString: (b) => Buffer.from(String(b.toString("utf8")).slice(7), "utf8")',
         '}',
-        'export default { BrowserWindow, app, safeStorage }'
+        'export default { BrowserWindow, app, safeStorage, ipcMain, shell, clipboard, dialog }'
       ].join('\n')
     }))
   }
@@ -151,7 +171,7 @@ const stubDao = {
         kind === 'workflow'
           ? 'export const workflowDao = { summaries: (...a) => (mock().summaries ?? (() => []))(...a), get: (...a) => (mock().get ?? (() => null))(...a) }'
           : kind === 'run'
-            ? 'export const runDao = { query: (...a) => (mock().query ?? (() => ({ items: [], total: 0 })))(...a), get: (...a) => (mock().get ?? (() => null))(...a) }'
+            ? 'export const runDao = { query: (...a) => (mock().query ?? (() => ({ items: [], total: 0 })))(...a), get: (...a) => (mock().get ?? (() => null))(...a), events: (...a) => (mock().events ?? (() => []))(...a) }'
             : 'export const projectDao = { all: (...a) => (mock().all ?? (() => []))(...a) }'
       ].join('\n')
     b.onLoad({ filter: /.*/, namespace: 'dao-stub-workflow' }, () => ({ loader: 'js', contents: contents('workflow') }))
@@ -161,23 +181,7 @@ const stubDao = {
 }
 
 await build({
-  entryPoints: [
-    'tests/smoke.test.ts',
-    'tests/engine.test.ts',
-    'tests/engine-runner.test.ts',
-    'tests/vars.test.ts',
-    'tests/ai-vision.test.ts',
-    'tests/ai-errors.test.ts',
-    'tests/ai-prompt.test.ts',
-    'tests/log-truncate.test.ts',
-    'tests/log-sentinel.test.ts',
-    'tests/env-vars.test.ts',
-    'tests/ai-knowledge.test.ts',
-    'tests/preview-display.test.ts',
-    'tests/mcp.test.ts',
-    'tests/ai-tools.test.ts',
-    'tests/ai-digest.test.ts'
-  ],
+  entryPoints: testEntries,
   bundle: true,
   platform: 'node',
   format: 'esm',

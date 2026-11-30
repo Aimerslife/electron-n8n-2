@@ -210,7 +210,15 @@ export function buildProjectKnowledgeText(input: ProjectKnowledgeInput): string 
   if (focus) pushProject(focus, true)
   for (const project of projects) pushProject(project, !focus)
 
-  // 画布引用工作流的组成详情（跨项目去重）
+  // 工作流库清单优先排在详情之前：尾部截断时 id/名称清单必须保住，
+  // 否则用户点名「用库里那个 XX」时模型看不到它，只能编造 workflowId。
+  const loose = workflows.filter((item) => !item.archived && !referenced.has(item.id)).slice(0, MAX_LOOSE_WORKFLOWS)
+  if (loose.length) {
+    lines.push('■ 工作流库（未被项目引用，可直接编排进项目）：')
+    for (const item of loose) lines.push(`- ${item.name}（${workflowIdentity(item)}）`)
+  }
+
+  // 画布引用工作流的组成详情（跨项目去重）——放最后，预算不足时先被截掉
   const detailLines: string[] = []
   for (const item of workflows) {
     if (!referenced.has(item.id) || item.archived) continue
@@ -224,13 +232,6 @@ export function buildProjectKnowledgeText(input: ProjectKnowledgeInput): string 
   if (detailLines.length) {
     lines.push('■ 项目内工作流组成：')
     lines.push(...detailLines)
-  }
-
-  // 散装工作流（未被任何项目引用、未归档）
-  const loose = workflows.filter((item) => !item.archived && !referenced.has(item.id)).slice(0, MAX_LOOSE_WORKFLOWS)
-  if (loose.length) {
-    lines.push('■ 工作流库（未被项目引用，可直接编排进项目）：')
-    for (const item of loose) lines.push(`- ${item.name}（${workflowIdentity(item)}）`)
   }
 
   // 聚焦模式预算翻倍：只展开一个项目，宁可多注入上下文，也不要组成/端口这些语义段被拦腰截断

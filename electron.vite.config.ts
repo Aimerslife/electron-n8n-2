@@ -16,7 +16,12 @@ export default defineConfig({
     resolve: { alias },
     build: {
       rollupOptions: {
-        input: { index: resolve('src/main/index.ts') }
+        input: {
+          index: resolve('src/main/index.ts'),
+          // 启动期 VACUUM worker：独立 bundle，避免 Vite 的浏览器 worker 插件
+          // 把 node:module / better-sqlite3 当成浏览器模块外置掉
+          'db-maintenance.worker': resolve('src/main/store/db-maintenance.worker.ts')
+        }
       }
     }
   },

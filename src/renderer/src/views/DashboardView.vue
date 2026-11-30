@@ -4,11 +4,11 @@
  * 顶部 KPI 芯片 + 运行实例卡片网格 + 最近运行列表。
  */
 import ContextBar from '@/components/shell/ContextBar.vue'
+import { createFreshnessGate } from '@/lib/freshness'
 import RunCard from '@/components/run/RunCard.vue'
 import UiButton from '@/ui/UiButton.vue'
 import UiBadge from '@/ui/UiBadge.vue'
 import UiChip from '@/ui/UiChip.vue'
-import UiMeter from '@/ui/UiMeter.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import UiSegmented from '@/ui/UiSegmented.vue'
@@ -19,19 +19,16 @@ import UiLaunchButton from '@/ui/UiLaunchButton.vue'
 import { useI18n } from 'vue-i18n'
 import { useRunStore } from '@/stores/run'
 import { useLogStore } from '@/stores/log'
-import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
-import { useRobotStore } from '@/stores/robot'
 import { api } from '@/lib/api'
 import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
-import { formatDuration, formatMemory, formatPercent, formatRelative, formatTime } from '@/lib/format'
-import type { Project, ProjectStatus, RunInstance, RunRecord, WorkspaceStats } from '@shared/types'
+import { formatDuration, formatRelative, formatTime } from '@/lib/format'
+import type { Project, RunInstance, RunRecord, WorkspaceStats } from '@shared/types'
 
 const router = useRouter()
 const run = useRunStore()
 const log = useLogStore()
-const settings = useSettingsStore()
 const ui = useUiStore()
 const { t } = useI18n()
 
@@ -128,6 +125,11 @@ function nextRunText(project: Project): string {
 
 /** 立即运行：已发布项目按快照正式运行 */
 async function runProject(project: Project): Promise<void> {
+  // 实例广播前的启动空窗也由 store 兜住，防止连点产生同一项目的重复实例
+  if (run.isProjectBusy(project.id)) {
+    ui.toast(t('dashboard.standbyBusy'), 'warning', project.name)
+    return
+  }
   startingId.value = project.id
   try {
     await run.start({ projectId: project.id, isTest: false, trigger: 'manual' })
@@ -192,7 +194,7 @@ async function applyControl(): Promise<void> {
       const want = desired[row.project.id] ?? 'stop'
       const live = row.instance
       try {
-        if (want === 'run' && !live) {
+        if (want === 'run' && !live && !run.isProjectBusy(row.project.id)) {
           await run.start({ projectId: row.project.id, isTest: false, trigger: 'manual' })
         } else if (want === 'stop' && live) {
           await run.stop(live.runId)
@@ -211,8 +213,6 @@ async function applyControl(): Promise<void> {
     applying.value = false
   }
 }
-
-const memLimit = computed(() => settings.settings?.memoryLimitMb ?? 0)
 
 /**
  * 顶部状态灯：一眼看出「引擎现在有没有在正常干活」。
@@ -261,8 +261,12 @@ async function bootstrap(): Promise<void> {
 }
 
 onMounted(() => void bootstrap())
-// KeepAlive 缓存页面再进入时不触发 onMounted：重拉项目与实例，避免看到过期的发布/运行台账
-onActivated(() => void bootstrap())
+// KeepAlive 缓存页面再进入时不触发 onMounted：重拉项目与实例，避免看到过期的发布/运行台账。
+// 3s 新鲜度门：快速来回切页不重拉（run/log 事件订阅已保持数据更新），仅兜底。
+const activationFresh = createFreshnessGate()
+onActivated(() => {
+  if (activationFresh()) void bootstrap()
+})
 
 async function stop(runId: string): Promise<void> {
   const ok = await run.stop(runId)
@@ -334,7 +338,7 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
         <!-- <UiButton variant="secondary" size="sm" icon="box" @click="router.push('/workspace')">
           <span class="text-[12px]">{{ t('dashboard.workspace') }}</span>
         </UiButton> -->
-         <UiLaunchButton shape="pill" size="md" :label="t('dashboard.control')" @click="openControl">
+         <UiLaunchButton shape="pill" size="md" :label="t('dashboard.control')" :loading="applying" @click="openControl">
           <template #icon><UiIcon name="box" /></template>
         </UiLaunchButton>
       </template>
@@ -406,8 +410,12 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
             <div class="flex items-center justify-end gap-[2px]">
               <UiIconButton v-if="row.instance" icon="play" size="md" :title="t('dashboard.resume')"
                 @click="resume(row.instance.runId)" />
-              <UiIconButton v-else icon="play" size="md" :disabled="startingId === row.project.id"
-                :title="t('dashboard.standbyRunNow')" @click="runProject(row.project)" />
+              <UiIconButton v-else :icon="startingId === row.project.id ? 'spinner' : 'play'" size="md"
+                :icon-class="startingId === row.project.id ? 'animate-spin' : undefined"
+                :disabled="startingId === row.project.id || applying || run.isProjectBusy(row.project.id)"
+                :title="startingId === row.project.id || run.isProjectBusy(row.project.id)
+                  ? t('dashboard.standbyBusy')
+                  : t('dashboard.standbyRunNow')" @click="runProject(row.project)" />
               <UiIconButton icon="align-left" size="md" :title="t('dashboard.viewLogs')"
                 @click="router.push({ path: '/logs', query: row.instance ? { runId: row.instance.runId } : {} })" />
             </div>

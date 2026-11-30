@@ -28,7 +28,8 @@ import { lookup, resolveTemplate, unresolvedTemplates } from '../template'
 const KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 /** 一个值「只由一个占位符构成」：此时保留原始类型，而不是字符串化 */
-const ONLY_PLACEHOLDER = /^\s*\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}\s*$/
+// 与 template.ts 的根路径字符类保持一致：$Global.x 这类整值占位必须保留原始类型（数组/对象）
+const ONLY_PLACEHOLDER = /^\s*\{\{\s*([a-zA-Z0-9_.$]+)\s*\}\}\s*$/
 
 /** 引擎内部键前缀（如 `__browserSessionId`）：既不允许用户覆盖，也不对外输出 */
 const RESERVED_PREFIX = '__'
@@ -119,7 +120,8 @@ function parseJson(raw: string): Record<string, unknown> {
     parsed = JSON.parse(raw)
   } catch (error) {
     throw new Error(
-      `变量内容不是合法 JSON：${messageOf(error)}。页面文本里带双引号或换行时，改用每行一个 key=value 的写法`
+      `变量内容不是合法 JSON：${messageOf(error)}。页面文本里带双引号或换行时，改用每行一个 key=value 的写法`,
+      { cause: error }
     )
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {

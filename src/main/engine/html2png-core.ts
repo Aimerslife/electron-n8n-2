@@ -69,7 +69,7 @@ export function wrapHtmlDocument(html: string, background: string): string {
  *   只会放大内容裁窄视野、帧尺寸不变，nativeImage.resize 是拉伸会糊，都不用）。
  */
 export async function renderHtmlToPng(options: Html2PngParams, signal: AbortSignal): Promise<Html2PngResult> {
-  const { html, viewportWidth, scale, background } = options
+  const { html, viewportWidth, scale } = options
   const win = new BrowserWindow({
     width: viewportWidth,
     height: 800,

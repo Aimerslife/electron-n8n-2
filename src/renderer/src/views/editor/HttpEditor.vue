@@ -858,7 +858,7 @@ const breadcrumb = computed<Crumb[]>(() => {
       <!-- 请求定义 -->
       <UiPanel :title="t('editor.http.tabs.query')" flush>
         <template #actions>
-          <span v-if="dirty" class="h-[8px] w-[8px] rounded-full bg-[var(--state-warning)]" title="有未保存的修改" />
+          <span v-if="dirty" class="h-[8px] w-[8px] rounded-full bg-[var(--state-warning)]" :title="t('editor.http.unsavedDot')" />
         </template>
 
         <div class="flex h-full min-h-0 flex-col gap-[12px] px-[14px] py-[12px]">
@@ -883,16 +883,16 @@ const breadcrumb = computed<Crumb[]>(() => {
           <UiSegmented v-model="requestTab" :items="requestTabs" block />
 
           <div class="flex-1 min-h-0 scroll-area">
-            <KeyValueEditor v-if="requestTab === 'query'" v-model="config.query" key-placeholder="参数名"
-              value-placeholder="参数值" empty-hint="没有 Query 参数" expandable />
+            <KeyValueEditor v-if="requestTab === 'query'" v-model="config.query" :key-placeholder="t('editor.http.kvKeyPlaceholder')"
+              :value-placeholder="t('editor.http.kvValuePlaceholder')" :empty-hint="t('editor.http.kvQueryEmpty')" expandable />
 
-            <KeyValueEditor v-else-if="requestTab === 'headers'" v-model="config.headers" key-placeholder="Header 名"
-              value-placeholder="Header 值" empty-hint="没有自定义请求头（默认已带 Accept 与 Content-Type）"
+            <KeyValueEditor v-else-if="requestTab === 'headers'" v-model="config.headers" :key-placeholder="t('editor.http.kvHeaderKeyPlaceholder')"
+              :value-placeholder="t('editor.http.kvHeaderValuePlaceholder')" :empty-hint="t('editor.http.kvHeaderEmpty')"
               :key-suggestions="COMMON_HEADER_KEYS" expandable />
 
             <template v-else-if="requestTab === 'body'">
               <div class="flex h-full min-h-0 flex-col gap-[12px]">
-                <UiField label="Body 类型">
+                <UiField :label="t('editor.http.bodyTypeLabel')">
                   <UiSegmented v-model="config.bodyType" :items="bodyTypeItems" block />
                 </UiField>
                 <UiField class="flex-1 min-h-[160px] [&_.ui-field-body]:flex-1 [&_.ui-field-body]:min-h-0"
@@ -902,7 +902,7 @@ const breadcrumb = computed<Crumb[]>(() => {
                   <!-- fill：跟随面板拉伸，rows 只是初始/最小高度 -->
                   <UiInput v-else-if="config.bodyType !== 'none'" v-model="config.body" multiline fill mono :rows="10"
                     block placeholder='{ "key": "value" }' />
-                  <p v-if="config.bodyType === 'none'" class="m-0 text-[11px] text-3">该请求不带请求体。</p>
+                  <p v-if="config.bodyType === 'none'" class="m-0 text-[11px] text-3">{{ t('editor.http.bodyNoneHint') }}</p>
                 </UiField>
               </div>
             </template>
@@ -914,8 +914,8 @@ const breadcrumb = computed<Crumb[]>(() => {
                     @update:model-value="setActiveEnv" />
                 </UiField>
                 <UiField :label="t('editor.http.envVars')" :hint="t('editor.http.envVarsHint')">
-                  <KeyValueEditor v-model="envRows" key-placeholder="变量名，如 API_BASE"
-                    value-placeholder="值，如 https://dev.example.com" empty-hint="当前环境还没有变量" />
+                  <KeyValueEditor v-model="envRows" :key-placeholder="t('editor.http.envKeyPlaceholder')"
+                    :value-placeholder="t('editor.http.envValuePlaceholder')" :empty-hint="t('editor.http.envEmpty')" />
                 </UiField>
                 <p class="m-0 text-[11px] leading-[1.6] text-3">
                   {{ t('editor.http.envTipBefore') }}<code
@@ -1000,12 +1000,12 @@ const breadcrumb = computed<Crumb[]>(() => {
 
               <UiField :label="t('editor.http.preScript')" :hint="t('editor.http.preScriptHint')">
                 <UiInput v-model="config.preRequestScript" multiline :rows="5" mono block
-                  placeholder="// 例：input.request.headers['X-Timestamp'] = Date.now()" />
+                  :placeholder="t('editor.http.preScriptPlaceholder')" />
               </UiField>
 
               <UiField :label="t('editor.http.postScript')" :hint="t('editor.http.postScriptHint')">
                 <UiInput v-model="config.postResponseScript" multiline :rows="5" mono block
-                  placeholder="// 例：return { data: input.response.body.data }" />
+                  :placeholder="t('editor.http.postScriptPlaceholder')" />
               </UiField>
             </template>
           </div>

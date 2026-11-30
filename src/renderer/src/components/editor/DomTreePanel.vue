@@ -6,7 +6,6 @@
  * 选中态的层级（行底色 → 标签 → id → class → 文本）逐级减弱，用条件类表达；
  * 缩进深度是运行时数据，继续走内联 padding-left。
  */
-import type { PickedElement } from '@shared/browser'
 import {
   DOM_ROLE_COLOR,
   defaultExpandedKeys,

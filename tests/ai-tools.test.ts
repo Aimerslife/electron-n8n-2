@@ -124,6 +124,25 @@ assert.equal(
   '选中已有草稿进探测'
 )
 assert.equal(shouldProbeTools({ currentGraph: { nodes: [] } }), false, '空草稿不算选中目标')
+assert.equal(
+  shouldProbeTools({ question: '我那条亚马逊工作流为什么失败？' }),
+  true,
+  '首轮诊断类问题也进探测（否则模型没有运行历史依据）'
+)
+assert.equal(shouldProbeTools({ question: '帮我做一个抓取订单的流程' }), true, '点名外部数据抓取也进探测（查库内同类接口）')
+assert.equal(
+  shouldProbeTools({ question: '使用数据请求卡片获取 https://www.mingdao.com/app/xxx 的表列信息' }),
+  true,
+  '首轮给了 URL 的数据请求必须进探测，否则只能编造接口'
+)
+assert.equal(shouldProbeTools({ question: '帮我写一个 JS 脚本把数组去重' }), false, '纯本地加工首轮不开工具')
+assert.equal(
+  shouldProbeTools({ question: '参考我库里那个亚马逊流程改一下' }),
+  true,
+  '点名复用已有流程也必须进探测，否则硬规则空转'
+)
+assert.equal(shouldProbeTools({ question: '照抄现有的飞书表格流程' }), true, '「照抄现有流程」进探测')
+assert.equal(shouldProbeTools({ question: '帮我做个数独游戏' }), false, '无关的本地小工具仍不进探测')
 
 /* ---------- 决策解析 ---------- */
 
@@ -240,5 +259,8 @@ for (const def of AI_TOOL_DEFS) {
 assert.ok(TOOLS_PROMPT.includes('"tool"'), 'TOOLS_PROMPT 含决策格式示例')
 assert.ok(TOOLS_PROMPT.includes('workflowId'), 'TOOLS_PROMPT 说明 id 优先')
 assert.ok(TOOLS_PROMPT.includes('4 轮'), 'TOOLS_PROMPT 说明轮次上限')
+assert.ok(TOOLS_PROMPT.includes('必须先 list_workflows'), '外部 API 请求必须先查库内同类工作流')
+assert.ok(TOOLS_PROMPT.includes('禁止凭记忆'), '明确禁止编造接口地址/方法/请求头')
+assert.ok(TOOLS_PROMPT.includes('需与实际接口文档核对'), '无同类工作流时必须声明接口是推断的')
 
 console.log('ai-tools.test: all assertions passed')

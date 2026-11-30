@@ -5,6 +5,7 @@ import { runDao } from './store/dao/run.dao'
 import { getSettings } from './services/config.service'
 import { runService } from './services/run.service'
 import { cleanupRunArtifacts } from './services/artifact-cleanup'
+import { reclaimSpaceAsync } from './services/db-maintenance.service'
 import { schedulerService } from './services/scheduler.service'
 import { mcpService } from './services/mcp.service'
 import { startDataSourcePolling } from './services/datasource.service'
@@ -73,9 +74,13 @@ if (!app.requestSingleInstanceLock()) {
       setTimeout(() => {
         if (quitting) return
         try {
-          // 日志保留策略：按天数 + 条数清理增长最快的两张表
-          const removed = runDao.prune(settings.logRetentionDays, settings.logRetentionCount)
+          // 日志保留策略：按天数 + 条数清理增长最快的两张表。
+          // VACUUM 跳过同步路径，交给 worker 独立连接跑，大库不再冻住主进程。
+          const removed = runDao.prune(settings.logRetentionDays, settings.logRetentionCount, {
+            skipVacuum: true
+          })
           if (removed > 0) mainLog.info(`按保留策略清理了 ${removed} 条运行记录`)
+          void reclaimSpaceAsync()
           // 磁盘侧保留策略：上传产物（uploads/）与 html2png 截图超期清理
           const artifacts = cleanupRunArtifacts(settings.downloadDir, settings.logRetentionDays)
           if (artifacts > 0) mainLog.info(`按保留策略清理了 ${artifacts} 个运行产物文件`)

@@ -4,7 +4,6 @@ import type {
   ProjectFailurePolicy,
   ProjectResourceQuota,
   ProjectRetryPolicy,
-  ProjectStatus,
   TriggerType
 } from '@shared/types'
 import { normalizePopupPolicy } from '@shared/popup'

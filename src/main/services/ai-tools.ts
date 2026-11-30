@@ -157,7 +157,7 @@ const TOOL_NAMES = new Set(AI_TOOL_DEFS.map((t) => t.name))
 export const TOOLS_PROMPT = [
   '## 前置工具（可选）',
   '',
-  '输出最终 JSON 前，你可以调用只读工具查询用户的工作流库与运行历史。典型场景：用户提到某个已有流程/某次运行、要求基于现状修改、询问库里有什么。信息已经足够时不要调用工具，直接输出最终 JSON。',
+  '输出最终 JSON 前，你可以调用只读工具查询用户的工作流库与运行历史。典型场景：用户提到某个已有流程/某次运行、要求基于现状修改、询问库里有什么。纯本地加工且不涉及任何外部接口时不要调用工具，直接输出最终 JSON。',
   '',
   '需要调用工具时，每轮输出且只输出一个 JSON 对象：',
   '{"tool": "工具名", "args": {参数}}',
@@ -167,6 +167,8 @@ export const TOOLS_PROMPT = [
   ...AI_TOOL_DEFS.map((t) => '- ' + t.signature + '　' + t.description),
   '',
   '规则：',
+  '- 硬性规则：只要涉及具体外部平台/API（用户给了 URL、点名平台、要求数据请求/调用接口/获取某平台的数据），必须先 list_workflows 查库里有没有同类工作流；有用同类工作流就必须 get_workflow 读它的草稿，照抄里面的真实接口地址（含 /v3/ 这类版本路径）、请求方法、鉴权头键名和参数结构。禁止凭记忆或官网页面路径编造 API 地址/方法/请求头——用户给的网页 URL 不等于接口地址。',
+  '- 库里确实没有同类工作流时，也要在 summary 里写明「接口地址/方法按用户描述推断，需与实际接口文档核对」，不得伪装成已验证。',
   '- 每轮只能调用一个工具；最多连续调用 4 轮，信息足够后立即输出最终 JSON（完整工作流定义，或纯提问时 {"reply": "…"}）',
   '- workflowId 与 name 同时给出时优先 workflowId；name 按「精确 → 忽略大小写 → 唯一包含」匹配，歧义时系统会列出候选',
   '- 不要调用不存在的工具、不要虚构工具结果；工具报错时先检查参数（例如先用 list_workflows 拿到 id 再重试）或放弃工具直接回答',
@@ -176,17 +178,30 @@ export const TOOLS_PROMPT = [
 /* ---------------- 探测触发与决策解析（纯函数，供测试直测） ---------------- */
 
 /**
- * 是否进入工具探测阶段：只在「信息可能不足」的场景启用——
- * 多轮对话（history>=2）、关联项目、选中已有草稿/卡片。
- * 全新生成（首轮空库语境）零开销，直接进生成循环。
+ * 是否进入工具探测阶段：信息可能不足的场景才启用——
+ * 多轮对话（history>=2）、关联项目、选中已有草稿/卡片，
+ * 以及首轮的诊断类问题或具体外部 API / 数据请求。
+ *
+ * 首轮为什么也要查：
+ * - 诊断类：失败/报错/为什么…—— 答案来自运行记录；
+ * - 外部 API 类：给了 URL、点名平台、要「数据请求 / 获取某表数据 / 调用接口」——
+ *   答案来自库内同类工作流（真实接口路径/方法/鉴权头）。不查就只能凭记忆编造，
+ *   这正是「AI 生成的简单数据请求全部 405」的根因。
+ * 纯本地加工（如写个数组去重脚本）首轮零开销，直接进生成循环。
  */
+const LOOKUP_WHEN_ASKED =
+  /失败|报错|出错|诊断|排查|修不好|运行记录|上次运行|卡住|为什么.{0,12}(不|没|错)|https?:\/\/|\bapi\b|接口|数据请求|获取.{0,12}(数据|信息|列表|字段|列)|抓取|调用.{0,12}(接口|服务)|参考.{0,12}(流程|工作流)|复用.{0,12}(流程|工作流)|照抄.{0,12}(流程|工作流)|库里.{0,12}(流程|工作流)|已有的?流程|现有的?流程|按之前|同上/i
+
 export function shouldProbeTools(payload: {
   history?: unknown[]
   projectId?: string
   currentGraph?: { nodes: unknown[] } | null
+  /** 本轮用户原话：首轮问「为什么失败」/给了外部 API 地址时也要查库 */
+  question?: string
 }): boolean {
   const historyLen = Array.isArray(payload.history) ? payload.history.length : 0
-  return historyLen >= 2 || !!payload.projectId || !!(payload.currentGraph && payload.currentGraph.nodes.length)
+  if (historyLen >= 2 || payload.projectId || payload.currentGraph?.nodes.length) return true
+  return LOOKUP_WHEN_ASKED.test(payload.question ?? '')
 }
 
 /**

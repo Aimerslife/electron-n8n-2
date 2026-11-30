@@ -9,6 +9,7 @@
  * 这块是工作流内部某个节点的端口数据，会随点选卡片切换。
  */
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { RunNodeEvent, RunRecord } from '@shared/types'
 import { api } from '@/lib/api'
 import { useRunStore } from '@/stores/run'
@@ -37,20 +38,21 @@ const props = defineProps<{
 
 /** 输入端口的引用根 */
 const dataRoot = computed(() => props.refRoot ?? 'run')
+const { t } = useI18n()
 /** 工作流入参的引用根（与 dataRoot 互为反向） */
 const globalRoot = computed(() => (dataRoot.value === 'run' ? 'input' : 'run'))
 /** 提示里要显示的字面量占位符（模板直接写 `{{...}}` 会被解析，用插值渲染） */
 const dataHint = computed(() => `{{${dataRoot.value}.x}}`)
 const globalHint = computed(() => `{{${globalRoot.value}.x}}`)
 const varsHint = computed(() => '{{vars.x}}')
-const globalLabel = computed(() => (dataRoot.value === 'run' ? '工作流入参' : '前一节点的数据'))
+const globalLabel = computed(() => (dataRoot.value === 'run' ? t('editor.nodeInput.runInputLabel') : t('editor.nodeInput.prevNodeData')))
 
 /**
  * 「本次输入」的语义描述随引用根变化：
  *  - run：端口数据是上游喂来的（上游输出 / 循环迭代项）；
  *  - input：节点没有上游连线，端口数据就是工作流入参本身（全局数据）。
  */
-const dataDesc = computed(() => (dataRoot.value === 'run' ? '前一节点流入的数据' : '工作流入参，全局数据'))
+const dataDesc = computed(() => (dataRoot.value === 'run' ? t('editor.nodeInput.runInputDesc') : t('editor.nodeInput.canvasInputDesc')))
 
 type PanelState = 'idle' | 'loading' | 'no-run' | 'no-event' | 'no-data' | 'ready'
 
@@ -164,7 +166,7 @@ async function load(): Promise<void> {
       if (!hit) continue
 
       runLabel.value = `${new Date(detail.record.startedAt).toLocaleString()}${
-        detail.record.isTest ? ' · 测试运行' : ''
+        detail.record.isTest ? t('editor.nodeInput.testRunTag') : ''
       }`
       const produced = outputOfRun(detail as unknown as RunDetailLike, props.nodeId)
       hasOutput.value = produced.found
@@ -202,13 +204,13 @@ const tableTitle = ref('')
 const tableData = ref<unknown>(null)
 
 function openTable(): void {
-  tableTitle.value = `${props.nodeName || '本节点'}收到的数据`
+  tableTitle.value = t('editor.nodeInput.receivedTitle', { name: props.nodeName || t('editor.nodeInput.thisNode') })
   tableData.value = inputs.value
   tableOpen.value = true
 }
 
 function openOutputTable(): void {
-  tableTitle.value = `${props.nodeName || '本节点'}的产出`
+  tableTitle.value = t('editor.nodeInput.outputTitle', { name: props.nodeName || t('editor.nodeInput.thisNode') })
   tableData.value = output.value
   tableOpen.value = true
 }
@@ -238,70 +240,80 @@ watch(
       class="flex h-[32px] flex-none items-center gap-[6px] border-b border-hairline px-[10px] text-[11.5px] font-600 text-2"
     >
       <UiIcon name="inbox" />
-      <span>本节点收取</span>
+      <span>{{ t('editor.nodeInput.title') }}</span>
       <span
         v-if="nodeName"
         class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[10px] font-400 text-3"
         :title="nodeName"
       >{{ nodeName }}</span>
       <div class="ml-auto flex flex-none items-center gap-[6px]">
-        <span v-if="state === 'loading'" class="font-[var(--font-mono)] text-[10px] font-400 text-3">读取中…</span>
-        <UiIconButton icon="refresh" size="xs" title="重新读取" @click="load" />
+        <span v-if="state === 'loading'" class="font-[var(--font-mono)] text-[10px] font-400 text-3">{{ t('editor.nodeInput.reading') }}</span>
+        <UiIconButton icon="refresh" size="xs" :title="t('editor.nodeInput.refresh')" @click="load" />
       </div>
     </header>
 
     <div class="flex-1 min-h-0 p-[10px] scroll-area">
-      <p v-if="state === 'ready'" class="mb-[10px] text-[10.5px] leading-[1.55] text-3">
-        下面列出的是<strong class="text-2">本次输入（{{ dataHint }}，{{ dataDesc }}）</strong>：该节点进入执行时
-        引擎实际喂给它的数据（含端口收窄与循环迭代项），<strong class="text-2">不是本节点的产出</strong>。
-        字段可拖到左侧输入框插入
-        <code class="font-[var(--font-mono)] text-[10px] text-2">{{ dataHint }}</code> 引用。
-        {{ globalLabel }}用
-        <code class="font-[var(--font-mono)] text-[10px] text-2">{{ globalHint }}</code>
-        <template v-if="dataRoot === 'run'">（全局可见，循环体内也能用）</template>；
-        「设置变量」保存的变量用
-        <code class="font-[var(--font-mono)] text-[10px] text-2">{{ varsHint }}</code>。
-      </p>
+      <i18n-t v-if="state === 'ready'" keypath="editor.nodeInput.readyIntro" tag="p" class="mb-[10px] text-[10.5px] leading-[1.55] text-3">
+        <template #inputLabel>
+          <strong class="text-2">{{ t('editor.nodeInput.currentInput', { hint: dataHint, desc: dataDesc }) }}</strong>
+        </template>
+        <template #notOutput>
+          <strong class="text-2">{{ t('editor.nodeInput.notOutput') }}</strong>
+        </template>
+        <template #hintRef>
+          <code class="font-[var(--font-mono)] text-[10px] text-2">{{ dataHint }}</code>
+        </template>
+        <template #globalLabel>{{ globalLabel }}</template>
+        <template #globalRef>
+          <code class="font-[var(--font-mono)] text-[10px] text-2">{{ globalHint }}</code>
+        </template>
+        <template #globalNote>
+          <template v-if="dataRoot === 'run'">{{ t('editor.nodeInput.globalNote') }}</template>
+        </template>
+        <template #varsRef>
+          <code class="font-[var(--font-mono)] text-[10px] text-2">{{ varsHint }}</code>
+        </template>
+      </i18n-t>
 
-      <p v-if="state === 'loading'" class="m-0 text-[11px] text-3">正在读取运行记录…</p>
+      <p v-if="state === 'loading'" class="m-0 text-[11px] text-3">{{ t('editor.nodeInput.loadingRun') }}</p>
       <UiEmpty
         v-else-if="state === 'idle'"
         compact
         icon="inbox"
-        title="还没有选中节点"
-        description="点一下画布上的节点卡片，这里显示它收到的数据。"
+        :title="t('editor.nodeInput.noSelectionTitle')"
+        :description="t('editor.nodeInput.noSelectionDesc')"
       />
       <UiEmpty
         v-else-if="state === 'no-run'"
         compact
         icon="play-circle"
-        title="还没有运行记录"
-        description="先测试运行一次，每个节点收到的数据会记录在事件流里。"
+        :title="t('editor.nodeInput.noRunTitle')"
+        :description="t('editor.nodeInput.noRunDesc')"
       />
       <UiEmpty
         v-else-if="state === 'no-event'"
         compact
         icon="ban"
-        title="这个节点本次没有执行"
-        description="它可能落在未命中的分支上，或因中止 / 失败被跳过。"
+        :title="t('editor.nodeInput.noEventTitle')"
+        :description="t('editor.nodeInput.noEventDesc')"
       />
       <UiEmpty
         v-else-if="state === 'no-data' && !hasOutput"
         compact
         icon="inbox"
-        title="该节点没有收到数据"
-        description="它是首个节点且本次运行没有输入，或上游端口没有产出。"
+        :title="t('editor.nodeInput.noDataTitle')"
+        :description="t('editor.nodeInput.noDataDesc')"
       />
 
       <template v-if="(state === 'ready' && inputs) || (state === 'no-data' && hasOutput)">
         <p v-if="state === 'no-data'" class="m-0 mb-[8px] text-[10px] text-3">
-          该节点本次没有收到输入数据，下面是它的产出。
+          {{ t('editor.nodeInput.noInputButOutput') }}
         </p>
         <template v-if="state === 'ready' && inputs">
           <div class="mb-[8px] flex items-center justify-between gap-[8px]">
-            <span class="text-[9.5px] text-3">输入 · 最近一次运行 {{ runLabel }}</span>
+            <span class="text-[9.5px] text-3">{{ t('editor.nodeInput.inputSection', { time: runLabel }) }}</span>
             <span class="flex-none rounded-[3px] bg-subtle px-[4px] py-[1px] text-[9px] font-600 leading-none text-3">
-              {{ fieldCount }} 个字段
+              {{ t('editor.nodeInput.fieldCount', { count: fieldCount }) }}
             </span>
           </div>
 
@@ -310,7 +322,7 @@ watch(
             :key="field.path"
             class="flex cursor-grab select-none items-center gap-[6px] rounded-[var(--r-chip)] px-[6px] py-[4px] text-[10.5px] hover:bg-subtle active:cursor-grabbing"
             draggable="true"
-            :title="`拖到输入框引用 ${field.path}`"
+            :title="t('editor.nodeInput.dragRefTitle', { path: field.path })"
             @dragstart="onDragStart($event, field.path)"
           >
             <span class="max-w-[48%] flex-none overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-1">{{ field.path }}</span>
@@ -320,10 +332,10 @@ watch(
 
           <div class="mt-[6px] flex flex-wrap items-center gap-[6px]">
             <UiButton variant="ghost" size="x-sm" @click="showRaw = !showRaw">
-              {{ showRaw ? '收起完整数据' : '查看完整数据' }}
+              {{ showRaw ? t('editor.nodeInput.collapseRaw') : t('editor.nodeInput.expandRaw') }}
             </UiButton>
             <UiButton v-if="hasTableData(inputs)" variant="ghost" size="x-sm" icon="grid-2" @click="openTable">
-              表格查看
+              {{ t('editor.nodeInput.tableView') }}
             </UiButton>
           </div>
           <div
@@ -337,14 +349,15 @@ watch(
         <!-- 本次产出：面板叫「收取」，用户很容易把输入当成结果（如提取节点的输入恰好是上一步的网址） -->
         <section class="mt-[14px] border-t pt-[10px] [border-color:var(--border-subtle)]">
           <div class="mb-[6px] flex items-center justify-between gap-[8px]">
-            <span class="text-[10.5px] font-600 text-1">本次产出</span>
-            <span class="flex-none text-[9px] text-3">
-              下游经 input 端口接收，写
-              <code class="font-[var(--font-mono)] text-[9px] text-2">{{ dataHint }}</code>
-            </span>
+            <span class="text-[10.5px] font-600 text-1">{{ t('editor.nodeInput.outputSection') }}</span>
+            <i18n-t keypath="editor.nodeInput.outputHint" tag="span" class="flex-none text-[9px] text-3">
+              <template #ref>
+                <code class="font-[var(--font-mono)] text-[9px] text-2">{{ dataHint }}</code>
+              </template>
+            </i18n-t>
           </div>
           <p v-if="!hasOutput" class="m-0 text-[10px] leading-[1.5] text-3">
-            本次没有产出（节点未成功执行或输出为空）。
+            {{ t('editor.nodeInput.noOutput') }}
           </p>
           <template v-else>
             <div class="max-h-[240px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[10px] py-[8px]">
@@ -358,7 +371,7 @@ watch(
               icon="grid-2"
               @click="openOutputTable"
             >
-              表格查看
+              {{ t('editor.nodeInput.tableView') }}
             </UiButton>
           </template>
         </section>

@@ -13,6 +13,7 @@
  * 比例结果不受祖先 transform 缩放影响，无需除以 stageScale。
  */
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { CronExpressionParser, type CronExpression } from 'cron-parser'
 import { api } from '@/lib/api'
 import { cnCron } from '@/lib/cron'
@@ -49,6 +50,8 @@ const emit = defineEmits<{
   open: [{ projectId: string }]
 }>()
 
+const { t } = useI18n()
+
 /** 与主图同口径：单实例最多枚举 32 个触发点 */
 const MAX_OCCURRENCES = 32
 /** 相位平移的钳制范围（分钟）：超出一小时后 mod 60 等效，钳在 ±59 内语义最直观 */
@@ -78,7 +81,7 @@ const shiftedPoints = computed<number[]>(() => {
   if (!plan.value || delta.value === 0) return props.basePoints
   const expr = shiftCron(props.cronExpr, delta.value)
   if (!expr) return props.basePoints
-  let parser: CronExpression | null = null
+  let parser: CronExpression | null
   try {
     parser = props.timezone
       ? CronExpressionParser.parse(expr, { currentDate: new Date(props.nowMs), tz: props.timezone })
@@ -198,11 +201,11 @@ async function apply(): Promise<void> {
 </script>
 
 <template>
-  <div class="sa-panel" role="region" :aria-label="`微调排期 · ${name}`">
+  <div class="sa-panel" role="region" :aria-label="t('scheduleAdjust.title', { name })">
     <div class="flex items-center justify-between gap-[8px]">
       <div class="min-w-0">
         <div class="truncate text-[11.5px] font-500 text-[var(--text-primary)]">
-          微调排期 · {{ name }}
+          {{ t('scheduleAdjust.title', { name }) }}
         </div>
         <div class="mt-[2px] truncate font-[var(--font-mono)] text-[10px] text-[var(--text-tertiary)]"
           :title="cronExpr">
@@ -212,14 +215,14 @@ async function apply(): Promise<void> {
       <div class="flex flex-none items-center gap-[4px]">
         <button type="button"
           class="inline-flex h-[22px] items-center gap-[4px] rounded-[var(--r-field)] border border-[var(--border-default)] px-[8px] text-[10px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          title="打开该项目页"
+          :title="t('scheduleAdjust.openProjectTitle')"
           @click="emit('open', { projectId })">
           <UiIcon name="pencil" size="10" />
-          打开项目
+          {{ t('scheduleAdjust.openProject') }}
         </button>
         <button type="button"
           class="inline-flex h-[22px] w-[22px] items-center justify-center rounded-[var(--r-field)] border border-transparent text-[var(--text-tertiary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-          title="收起面板" aria-label="收起面板" @click="emit('close')">
+          :title="t('scheduleAdjust.collapse')" :aria-label="t('scheduleAdjust.collapse')" @click="emit('close')">
           <UiIcon name="times" size="11" />
         </button>
       </div>
@@ -228,9 +231,9 @@ async function apply(): Promise<void> {
     <template v-if="plan">
       <!-- 调整轴：点击/拖动任意位置 = 把相位吸附到该时刻；键盘左右微调 -->
       <div ref="trackEl" class="sa-axis" role="slider" tabindex="0"
-        :aria-label="`拖动平移 ${name} 的触发时刻`"
+        :aria-label="t('scheduleAdjust.sliderLabel', { name })"
         :aria-valuemin="-DELTA_LIMIT" :aria-valuemax="DELTA_LIMIT" :aria-valuenow="delta"
-        :aria-valuetext="delta === 0 ? '未平移' : `平移 ${delta} 分钟`"
+        :aria-valuetext="delta === 0 ? t('scheduleAdjust.notShifted') : t('scheduleAdjust.shifted', { delta })"
         :class="{ 'is-dragging': dragging }"
         @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
         @pointercancel="onPointerUp" @keydown.left.prevent="nudge(-1)" @keydown.right.prevent="nudge(1)">
@@ -254,16 +257,16 @@ async function apply(): Promise<void> {
       <div class="mt-[6px] flex min-h-[16px] flex-wrap items-center gap-x-[10px] gap-y-[2px]">
         <span class="font-[var(--font-mono)] text-[10.5px]"
           :class="delta === 0 ? 'text-[var(--text-tertiary)]' : 'text-[var(--state-warning)]'">
-          {{ delta === 0 ? '拖动把手（或点轴任意位置）平移触发时刻' : `相位平移 ${delta > 0 ? '+' : ''}${delta} 分钟` }}
+          {{ delta === 0 ? t('scheduleAdjust.dragHint') : t('scheduleAdjust.shiftLabel', { value: `${delta > 0 ? '+' : ''}${delta}` }) }}
         </span>
         <span v-if="delta !== 0" class="truncate text-[10px] text-[var(--text-secondary)]" :title="previewExpr">
-          新排期：{{ cnCron(previewExpr) }}
+          {{ t('scheduleAdjust.newSchedule', { expr: cnCron(previewExpr) }) }}
         </span>
         <span v-if="conflicts.length" class="text-[10px] text-[var(--state-danger)]">
-          ⚠ 仍会与 {{ conflicts.map((item) => item.name).join('、') }} 同时触发
+          {{ t('scheduleAdjust.conflictWarn', { names: conflicts.map((item) => item.name).join('、') }) }}
         </span>
         <span v-else-if="delta !== 0" class="text-[10px] text-[var(--state-success)]">
-          ✓ 已错开：不再与其他实例同时到点
+          {{ t('scheduleAdjust.separated') }}
         </span>
       </div>
 
@@ -273,18 +276,18 @@ async function apply(): Promise<void> {
         <button type="button"
           class="inline-flex h-[24px] items-center rounded-[var(--r-field)] border border-[var(--border-default)] px-[10px] text-[10.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
           :disabled="delta === 0 || applying" @click="delta = 0">
-          重置
+          {{ t('scheduleAdjust.reset') }}
         </button>
         <button type="button"
           class="inline-flex h-[24px] items-center gap-[4px] rounded-[var(--r-field)] border border-transparent bg-[var(--surface-inverse)] px-[10px] text-[10.5px] text-[var(--text-inverse)] transition-[filter] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
           :disabled="delta === 0 || applying" @click="apply">
-          {{ applying ? '应用中…' : '应用新排期' }}
+          {{ applying ? t('scheduleAdjust.applying') : t('scheduleAdjust.apply') }}
         </button>
       </div>
     </template>
 
     <p v-else class="m-0 mt-[6px] text-[10.5px] text-[var(--text-tertiary)]">
-      该排期不是固定间隔的周期触发（如每天固定时刻），无法在此平移相位；请到项目页调整定时配置。
+      {{ t('scheduleAdjust.notShiftable') }}
     </p>
   </div>
 </template>

@@ -8,9 +8,12 @@
 import { Handle, Position, type NodeProps } from '@vue-flow/core'
 import { DOM_IN_HANDLE, DOM_OUT_HANDLE, type DomNodeData } from '@/lib/dom-node-data'
 import { DOM_ROLE_COLOR, domElementRole } from '@/lib/dom-tree'
+import { useI18n } from 'vue-i18n'
 import UiIcon from '@/ui/UiIcon.vue'
 
 const props = defineProps<NodeProps<DomNodeData>>()
+
+const { t } = useI18n()
 
 const classes = computed(() => props.data.el.classes.slice(0, 2).join('.'))
 
@@ -43,7 +46,7 @@ const roleColor = computed(() => DOM_ROLE_COLOR[role.value])
         v-if="data.hasChildren"
         class="expander"
         type="button"
-        :title="data.expanded ? '折叠子元素' : '展开子元素'"
+        :title="data.expanded ? t('editor.domTree.collapseChildren') : t('editor.domTree.expandChildren')"
         @click.stop="data.onToggle(data.el.treePath)"
       >
         <UiIcon :name="data.expanded ? 'chevron-down' : 'chevron-right'" />

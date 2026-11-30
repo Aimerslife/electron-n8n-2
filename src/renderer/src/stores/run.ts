@@ -10,8 +10,6 @@ export const useRunStore = defineStore('run', () => {
   const timeline = ref<RunEvent[]>([])
   /** `${runId}:${nodeKey}` → NodeStatus，供流程图实时着色 */
   const nodeStatus = reactive<Record<string, NodeStatus>>({})
-  /** `${runId}:${nodeKey}` → node:success 的输出摘要，供「数据流向」视图查看每一步的产物 */
-  const nodeOutputs = reactive<Record<string, unknown>>({})
   const currentNodes = reactive<Record<string, string>>({})
 
   /**
@@ -32,8 +30,30 @@ export const useRunStore = defineStore('run', () => {
    * 用事件流补上这个窗口：run:start 记上、run:end 摘掉。
    */
   const pendingRuns = ref<string[]>([])
+  /** runId → projectId：实例广播还没到达时，用事件流补住「启动中」这一段 */
+  const pendingProjects = new Map<string, string | null>()
 
   const pendingCount = computed(() => pendingRuns.value.length)
+
+  /**
+   * 某个项目此刻是否正在运行/排队/暂停（正式运行）。
+   *
+   * 测试运行不进入运行墙，由画布页自己的 activeRunId 管；这里只服务实例入口的
+   * 防重入：实例列表按采样节拍刷新，刚点运行的几百毫秒里列表还是空的，
+   * 所以要同时看 pendingRuns 里记下的 projectId。
+   */
+  function isProjectBusy(projectId: string | null | undefined): boolean {
+    if (!projectId) return false
+    for (const runId of pendingRuns.value) {
+      if (pendingProjects.get(runId) === projectId) return true
+    }
+    return instances.value.some(
+      (item) =>
+        item.projectId === projectId &&
+        !item.isTest &&
+        (item.status === 'running' || item.status === 'queued' || item.status === 'paused')
+    )
+  }
 
   /**
    * 刚结束运行的余晖（工作区类型徽标绿光用）。
@@ -56,14 +76,6 @@ export const useRunStore = defineStore('run', () => {
     for (const ref of live?.orchestrated ?? []) ids.add(ref.workflowId)
     if (ids.size) runWorkflows[runId] = [...ids]
     void projectId
-  }
-
-  function markRunEnded(runId: string): void {
-    const ids = runWorkflows[runId]
-    delete runWorkflows[runId]
-    if (!ids) return
-    const now = Date.now()
-    for (const id of ids) recentGlow[id] = now
   }
 
   /** 余晖是否仍然有效（视图的时钟跳动的驱动下查询） */
@@ -224,9 +236,11 @@ export const useRunStore = defineStore('run', () => {
       }
       if (!pendingRuns.value.includes(event.runId)) {
         pendingRuns.value = [...pendingRuns.value, event.runId]
+        pendingProjects.set(event.runId, event.projectId ?? null)
         // 兜底：万一 run:end 丢失（进程崩溃等），60s 后自动摘掉，避免状态灯永远停在「运行中」
         window.setTimeout(() => {
           pendingRuns.value = pendingRuns.value.filter((id) => id !== event.runId)
+          pendingProjects.delete(event.runId)
         }, 60_000)
       }
       trackRunWorkflows(event.runId, event.projectId, event.workflowId)
@@ -235,6 +249,7 @@ export const useRunStore = defineStore('run', () => {
     }
     if (event.type === 'run:end') {
       pendingRuns.value = pendingRuns.value.filter((id) => id !== event.runId)
+      pendingProjects.delete(event.runId)
       const snapshot = instances.value.find((item) => item.runId === event.runId)
       // 余晖：该 run 涉及的工作流在结束后一小段时间内继续亮（快速运行也看得见）
       const glowIds = new Set(runWorkflows[event.runId] ?? [])
@@ -246,17 +261,16 @@ export const useRunStore = defineStore('run', () => {
       for (const id of glowIds) recentGlow[id] = endedAt
       if (snapshot && event.status === 'success') {
         /**
-         * 只有点击运行（manual）的实例才常驻运行墙：
-         * 计划触发（cron）/ 上游触发（upstream）跑完即回「发布的实例」列表待命，
-         * 不在墙上占位 —— 发布的实例待命不等于在运行。
+         * 正式运行成功后一律常驻运行墙（manual / cron / upstream 同等对待）：
+         * 定时触发的运行跑完同样留在「运行中的实例」区域展示结果，
+         * 不再落回「发布的实例」待命区（用户视角里跑完一轮是运行结果，必须可回看）。
+         * 常驻卡片按项目去重（cardKey）；新一轮 run:start 清掉上轮卡片由实时卡片接手。
          */
-        if (snapshot.trigger === 'manual') {
-          upsertFinished({
-            ...snapshot,
-            status: 'success',
-            elapsedMs: event.durationMs ?? snapshot.elapsedMs
-          })
-        }
+        upsertFinished({
+          ...snapshot,
+          status: 'success',
+          elapsedMs: event.durationMs ?? snapshot.elapsedMs
+        })
       } else if (snapshot) {
         dropFinished(snapshot.projectId, snapshot.runId)
       }
@@ -291,6 +305,7 @@ export const useRunStore = defineStore('run', () => {
     currentNodes,
     recentGlow,
     inGlowAfterglow,
+    isProjectBusy,
     runningCount,
     queuedCount,
     pausedCount,

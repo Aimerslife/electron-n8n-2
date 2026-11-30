@@ -443,7 +443,7 @@ const OUTPUT_EMPTY_CLASS =
           <div class="mt-[10px] flex items-center gap-[6px]">
             <!-- 条件节点不显示此按钮：条件配置表单就在下方，点了反而会打开空的循环体编辑器 -->
             <UiButton v-if="!(isControl && controlConfig?.type === 'if')" variant="secondary" size="sm" icon="pen-line" @click="openWorkflow">
-              {{ isControl ? '编辑循环体' : state.kind === 'project' ? t('project.inspector.openProject') : t('project.inspector.editWorkflow') }}
+              {{ isControl ? t('project.inspector.control.editBody') : state.kind === 'project' ? t('project.inspector.openProject') : t('project.inspector.editWorkflow') }}
             </UiButton>
             <UiIconButton
               icon="trash"
@@ -462,8 +462,8 @@ const OUTPUT_EMPTY_CLASS =
 
         <!-- 控制节点配置：循环（迭代表达式） / 条件（分支表达式） -->
         <section v-if="isControl && controlConfig" :class="BLOCK_CLASS">
-          <h4 :class="BLOCK_TITLE_CLASS">{{ controlConfig.type === 'if' ? '条件配置' : '循环配置' }}</h4>
-          <UiField :label="controlConfig.type === 'if' ? '条件表达式' : '迭代数组表达式'" hint="脚本沙盒求值：input 代表上游节点的输出，run 代表本次运行入参">
+          <h4 :class="BLOCK_TITLE_CLASS">{{ controlConfig.type === 'if' ? t('project.inspector.control.ifConfigTitle') : t('project.inspector.control.loopConfigTitle') }}</h4>
+          <UiField :label="controlConfig.type === 'if' ? t('project.inspector.control.ifExprLabel') : t('project.inspector.control.loopItemsLabel')" :hint="t('project.inspector.control.exprHint')">
             <UiInput
               :model-value="controlConfig.type === 'if' ? expressionDraft : itemsDraft"
               mono fill
@@ -471,11 +471,11 @@ const OUTPUT_EMPTY_CLASS =
               @update:model-value="(value: string) => { if (controlConfig?.type === 'if') expressionDraft = value; else itemsDraft = value; queueControlSave() }"
             />
           </UiField>
-          <UiField label="显示名" hint="节点卡与运行记录里显示的名称">
-            <UiInput v-model="controlNameDraft" fill placeholder="默认按类型命名" @update:model-value="queueControlSave" />
+          <UiField :label="t('project.inspector.control.nameLabel')" :hint="t('project.inspector.control.nameHint')">
+            <UiInput v-model="controlNameDraft" fill :placeholder="t('project.inspector.control.namePlaceholder')" @update:model-value="queueControlSave" />
           </UiField>
           <template v-if="controlConfig.type === 'for'">
-            <UiField label="最多迭代次数" hint="超过次数直接结束循环，防止大数据集拖垮运行">
+            <UiField :label="t('project.inspector.control.maxIterLabel')" :hint="t('project.inspector.control.maxIterHint')">
               <UiInput v-model="maxIterDraft" mono fill @update:model-value="queueControlSave" />
             </UiField>
             <label class="mt-[8px] flex cursor-pointer items-start gap-[8px] text-[11px] leading-[1.5] text-2">
@@ -485,17 +485,17 @@ const OUTPUT_EMPTY_CLASS =
                 :checked="!!controlConfig.continueOnError"
                 @change="store.updateControl(props.selectedKey ?? '', { continueOnError: ($event.target as HTMLInputElement).checked }); queueControlSave()"
               />
-              <span>某一项失败时继续跑剩余项<br /><span class="text-3">关闭后：任何一项失败立即中断整个循环</span></span>
+              <span>{{ t('project.inspector.control.continueOnFail') }}<br /><span class="text-3">{{ t('project.inspector.control.continueOnFailOff') }}</span></span>
             </label>
             <div class="mt-[10px] flex items-center rounded-[var(--r-card)] border border-hairline px-[10px] py-[8px]">
               <div class="min-w-0">
-                <p class="m-0 text-[11px] font-600 text-1">循环体</p>
-                <p class="m-0 mt-[2px] text-[11px] text-3">{{ bodyCount }} 个内部步骤，每一项数据都会按链路执行一遍</p>
+                <p class="m-0 text-[11px] font-600 text-1">{{ t('project.inspector.control.bodyTitle') }}</p>
+                <p class="m-0 mt-[2px] text-[11px] text-3">{{ t('project.inspector.control.bodyCount', { count: bodyCount }) }}</p>
               </div>
             </div>
           </template>
           <p v-else class="m-0 mt-[10px] text-[11px] leading-[1.6] text-3">
-            条件为真走「满足」出口、为假走「不满足」出口；未接线的出口会被直接跳过。
+            {{ t('project.inspector.control.ifNote') }}
           </p>
         </section>
 

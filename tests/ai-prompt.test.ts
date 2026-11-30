@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { NODE_SPECS } from '../src/shared/node-spec'
 import { SYSTEM_PROMPT, buildNodeCatalogue, extractDirectReply } from '../src/main/services/ai-prompt'
+import { normalizeWorkflow } from '../src/main/services/ai-workflow.service'
 
 test('节点清单：可解析、节点数与内置 spec 一致、基本字段齐全', () => {
   const catalogue = JSON.parse(buildNodeCatalogue()) as Array<Record<string, unknown>>
@@ -78,10 +79,13 @@ test('SYSTEM_PROMPT：关键规则锚点齐全（输出格式 / 卡片 / 多轮�
     '{{run.',
     '{{input.',
     '{{env.',
+    // 数据根口径（唯一事实）：input=工作流直接的上游数据，run=循环体内部上游的数据
+    '工作流直接的上游数据',
+    '循环体内部上游的数据',
     'flow.loop',
     'flow.branch',
-    'sourceHandle: "true"',
-    'required: true 的字段必须给值',
+    '必须显式指定 sourceHandle',
+    'required: true 的字段必须给出真实值',
     '0 基下标',
     '无环',
     // 直答规则（轻问轻答）：纯提问只回极简 reply JSON
@@ -96,8 +100,9 @@ test('SYSTEM_PROMPT：关键规则锚点齐全（输出格式 / 卡片 / 多轮�
 test('extractDirectReply：reply 非空字符串才算直答，其余一律返回 null', () => {
   // 有效直答（可被 ```json 包裹后 parse 出的裸对象）
   assert.equal(extractDirectReply({ reply: ' 这个流程是定时抓取亚马逊订单的。 ' }), '这个流程是定时抓取亚马逊订单的。')
-  // 带工作流字段的混合输出：只要 reply 合法就按直答处理（模型偶尔多给字段不炸）
-  assert.equal(extractDirectReply({ reply: '你好', name: 'x' }), '你好')
+  // 带工作流字段的混合输出：必须按工作流处理，否则整张图被静默丢弃
+  assert.equal(extractDirectReply({ reply: '你好', name: 'x' }), null)
+  assert.equal(extractDirectReply({ reply: '你好', nodes: [], edges: [] }), null)
   // 非法形态全部拒绝
   assert.equal(extractDirectReply({ reply: '   ' }), null)
   assert.equal(extractDirectReply({ reply: '' }), null)
@@ -113,6 +118,101 @@ test('extractDirectReply：带 nodes 的纯工作流输出不受影响（不会�
   // reply 缺失 + 工作流字段齐全 → 返回 null，调用方继续走 normalizeWorkflow
   const workflowOut = { name: '抓取订单', type: 'page', summary: 's', nodes: [], edges: [] }
   assert.equal(extractDirectReply(workflowOut), null)
+})
+
+test('normalizeWorkflow：省略 sourceHandle 时取业务数据端口，不取 status', () => {
+  const result = normalizeWorkflow({
+    name: '请求串联',
+    type: 'http',
+    summary: 's',
+    nodes: [
+      { type: 'http.request', name: '第一步', config: { url: 'https://a.example.com' } },
+      { type: 'http.request', name: '第二步', config: { url: 'https://b.example.com' } }
+    ],
+    edges: [{ source: 0, target: 1 }]
+  })
+  assert.equal(result.ok, true)
+  if (result.ok) assert.equal(result.value.graph.edges[0].sourceHandle, 'body')
+})
+
+test('normalizeWorkflow：分支/循环必须显式指定出口 handle', () => {
+  const branchBase = {
+    name: '分支',
+    type: 'page' as const,
+    summary: 's',
+    nodes: [
+      { type: 'flow.branch', name: '判断', config: { expression: 'run.ok === true' } },
+      { type: 'browser.goto', name: '打开', config: { url: 'https://a.example.com' } }
+    ]
+  }
+  const missing = normalizeWorkflow({ ...branchBase, edges: [{ source: 0, target: 1 }] })
+  assert.equal(missing.ok, false)
+  if (!missing.ok) assert.ok(missing.errors.some((e) => e.includes('必须显式指定 sourceHandle')))
+  const explicit = normalizeWorkflow({
+    ...branchBase,
+    edges: [{ source: 0, target: 1, sourceHandle: 'false' }]
+  })
+  assert.equal(explicit.ok, true)
+  if (explicit.ok) assert.equal(explicit.value.graph.edges[0].sourceHandle, 'false')
+})
+
+test('normalizeWorkflow：config 未知字段 / 必填空值 / 枚举非法值都被拦下', () => {
+  const base = { name: 't', type: 'page' as const, summary: 's' }
+  const typo = normalizeWorkflow({
+    ...base,
+    nodes: [{ type: 'browser.goto', name: '打开', config: { url: 'https://a.example.com', selektor: 'a' } }],
+    edges: []
+  })
+  assert.equal(typo.ok, false)
+  if (!typo.ok) assert.ok(typo.errors.some((e) => e.includes('未知字段')))
+
+  const empty = normalizeWorkflow({
+    ...base,
+    nodes: [{ type: 'browser.click', name: '点击', config: {} }],
+    edges: []
+  })
+  assert.equal(empty.ok, false)
+  if (!empty.ok) assert.ok(empty.errors.some((e) => e.includes('必填字段')))
+
+  const method = normalizeWorkflow({
+    ...base,
+    type: 'http',
+    nodes: [{ type: 'http.request', name: '请求', config: { url: 'https://a.example.com', method: 'FOO' } }],
+    edges: []
+  })
+  assert.equal(method.ok, false)
+  if (!method.ok) assert.ok(method.errors.some((e) => e.includes('不在可选项')))
+})
+
+test('normalizeWorkflow：占位默认值 / 孤立节点 / 循环模板语法被拦下', () => {
+  const base = { name: 't', type: 'http' as const, summary: 's' }
+  const placeholder = normalizeWorkflow({
+    ...base,
+    nodes: [{ type: 'http.request', name: '请求', config: {} }],
+    edges: []
+  })
+  assert.equal(placeholder.ok, false)
+  if (!placeholder.ok) assert.ok(placeholder.errors.some((e) => e.includes('默认值')))
+
+  const isolated = normalizeWorkflow({
+    ...base,
+    nodes: [
+      { type: 'http.request', name: 'A', config: { url: 'https://a.example.com' } },
+      { type: 'http.request', name: 'B', config: { url: 'https://b.example.com' } }
+    ],
+    edges: []
+  })
+  assert.equal(isolated.ok, false)
+  if (!isolated.ok) assert.ok(isolated.errors.some((e) => e.includes('没有任何连线')))
+
+  const loop = normalizeWorkflow({
+    ...base,
+    type: 'page',
+    nodes: [{ type: 'flow.loop', name: '循环', config: { items: '{{run.list}}' } }],
+    edges: []
+  })
+  assert.equal(loop.ok, false)
+  if (!loop.ok) assert.ok(loop.errors.some((e) => e.includes('不要用 {{ }}')))
 })
 
 test('SYSTEM_PROMPT：体积防回涨阈值（裁剪后 ~9k 字符，回涨超 12k 即失败）', () => {

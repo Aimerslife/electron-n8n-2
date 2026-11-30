@@ -47,8 +47,18 @@ export const aiChatExecutor: NodeExecutor = {
       throw new Error(`提示词里有未解析的引用：${unresolved.join('、')} —— 检查上游是否产出了这些字段`)
     }
     if (!prompt) throw new Error('提示词解析后为空 —— 检查引用是否指向了空值')
+    // 模板前校验挡不住「配置里只有一个 {{run.bigBody}}、上游却注入几 MB」的情况：
+    // 真正送到模型的内容在解析后才有意义，这里复检防止意外 token 消耗与 API 拒绝。
+    if (prompt.length > PROMPT_MAX_CHARS) {
+      throw new Error(
+        `提示词解析后过长（${prompt.length} 字符，上限 ${PROMPT_MAX_CHARS}）—— 上游注入的数据太多，请缩小引用范围或在脚本节点先裁剪`
+      )
+    }
 
     const system = asText(config.system).trim() ? resolveTemplate(asText(config.system), ctx).trim() : undefined
+    if (system && system.length > PROMPT_MAX_CHARS) {
+      throw new Error(`系统提示词解析后过长（${system.length} 字符，上限 ${PROMPT_MAX_CHARS}）`)
+    }
     const model = asText(config.model).trim()
     const temperature = Number.isFinite(Number(config.temperature))
       ? Math.min(Math.max(Number(config.temperature), 0), 2)

@@ -1,0 +1,361 @@
+TOTAL_FILES=51 TOTAL_LINES=308
+
+## src/renderer/src/components/editor/UpstreamDataPanel.vue (25 行)
+  191: '循环体内上游',
+  205: name: '循环迭代项（第 1 项）',
+  208: originLabel: '首节点 run',
+  252: return { name: nested?.name ?? '已删除的项目', mappedKeys: new Set<string>() }
+  256: const label = target.node.control?.type === 'if' ? '条件节点' : '循环节点'
+  262: return { name: workflow?.name ?? '已删除的工作流', mappedKeys: mappingKeysOf(workflow) }
+  331: <span>上游数据</span>
+  333: <span v-if="loading" class="font-[var(--font-mono)] text-[10px] font-400 text-3">加载中…</span>
+  338: title="收起上游数据"
+  346: 把字段拖到左侧输入框，插入 <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{input.x}}</code> 引用（上游传入的全局数据，循环体内也可直接用）；脚本里拖入为 <code class="font-[var(
+  347: <span class="text-[var(--state-warning-text)]">「映射」</span>= 上游自定义输出映射产生的字段；<span class="text-2">「自动」</span>= 状态 / 响应体等自动输出。
+  350: 当前节点在<strong class="text-2">循环体内部</strong>，引用根按组分、永不变形：
+  351: 「首节点 run / 循环体内上游」→
+  353: （迭代项与前序节点输出）；循环入口的整份数据 →
+  355: （工作流入参，全局不随迭代变化）；变量 →
+  363: title="该节点没有上游连线"
+  364: description="回到项目画布，把上游节点的输出端口连到本节点的输入端口。"
+  369: <UiEmpty compact icon="box" title="还没有运行数据" description="在项目画布上测试运行一次，上游输出会显示在这里。" />
+  384: {{ node.hasRun ? '最近测试运行' : '无运行数据' }}
+  394: :title="`拖到输入框引用 ${field.path}`"
+  402: :title="isMapped(node, field) ? '来自上游的自定义输出映射' : '自动输出字段'"
+  404: {{ isMapped(node, field) ? '映射' : '自动' }}
+  413: {{ showRaw[node.nodeKey] ? '收起完整数据' : '查看完整数据' }}
+  422: 表格查看
+  431: 上游节点尚未成功运行，先在项目画布上跑一次。
+## src/renderer/src/components/run/RunTimeline.vue (21 行)
+  36: { label: '5分', ms: 5 * 60_000 },
+  37: { label: '10分', ms: 10 * 60_000 },
+  38: { label: '20分', ms: 20 * 60_000 },
+  39: { label: '30分', ms: 30 * 60_000 }
+  278: if (!item.isRun) return `下次触发 ${formatClock(item.ts, true)}`
+  280: return '运行中（窗口内暂无下一次计划触发）'
+  285: if (item.isRun) return `${lane.name} · 正在运行 · 点击微调排期`
+  286: return `${lane.name} · ${item.isNext ? '下次触发' : '计划触发'} · ${formatClock(item.ts, true)} · 点击微调排期`
+  395: <section class="flex w-full flex-col gap-[8px]" aria-label="实例排期时序图">
+  398: <h3 class="m-0 text-[12.5px] font-500 text-[var(--text-primary)]">实例排期时序</h3>
+  400: 未来{{ activeWindow.label }} · {{ lanes.length }} 个运行中的定时实例 · 峰值并发
+  403: · 点横条微调排期
+  410: role="group" aria-label="时间窗口">
+  425: 刷新
+  432: <span class="absolute left-0 top-0 font-[var(--font-mono)] text-[9px] text-[var(--text-secondary)]">现在</span>
+  458: :title="`停止 ${lane.name} 的自动运行（不再按 cron 自动触发）`"
+  461: {{ disarming === lane.projectId ? '停止中…' : '停止自动运行' }}
+  477: ? '加载中…'
+  479: ? `有 ${formalRunningCount} 个实例正在运行，但均未启用定时排期（泳道只为已点亮排期的实例显示）`
+  481: ? `当前没有实例在运行 · ${standbyNext.name} 将在 ${formatClock(standbyNext.ts, true)} 自动触发`
+  482: : '没有已启用的定时实例（已发布 + cron + 正式运行过一次才会启用定时；纯待命的发布项目不会被自动触发）' }}
+## src/renderer/src/views/ChatView.vue (21 行)
+  144: 类型定色（page 青 / http 蓝 / script 紫 / 控制流琥珀），卡片间箭头连线示意流向；
+  145: 工作流卡 hover 显示编辑/重命名/打开/删除、双击重命名，选中后聊天上下文即这张卡片；
+  146: 控制流卡（循环/条件）仅展示，点击跳项目画布编辑 -->
+  587: 文字区与底部工具行分离（ChatGPT 式）：输入自动增高，按钮不遮挡文字 -->
+  1035: '请以流程诊断专家身份处理这条消息：优先分析失败/异常的根本原因（节点类型、输入数据、选择器、等待时机等），给出结论后再输出修复后的完整工作流 JSON。'
+  1043: '请先不要直接生成工作流：把这条需求拆解成编号的执行步骤清单（业务语言），列出需要用户确认的关键信息与默认假设，然后按拆解结果生成完整工作流。'
+  1051: '请以网页自动化专家身份处理这条消息：选择器优先用文本/结构定位（:has-text、层级）而非易变的 class，补齐合理的等待策略（等待元素出现/消失），并考虑弹窗遮挡的处理。'
+  1059: '请以数据加工专家身份处理这条消息：优先使用 script 节点完成清洗、映射、聚合等逻辑，明确每个节点的输入输出字段结构，避免在模板里做复杂计算。'
+  1538: ? control.expression?.trim() || '未配置条件表达式'
+  1592: if (!project) throw new Error('项目不存在')
+  2005: const lines: string[] = [`【工作流卡片】业务目标：${spec.goal}`]
+  2007: lines.push('当前抽象步骤：')
+  2012: lines.push('当前抽象步骤：尚无（请结合对话内容补齐）')
+  2015: lines.push(`参考文档《${doc.name}》：`)
+  2018: lines.push('请基于这张卡片继续：先修正 steps（覆盖回填，业务语言），再给出完整工作流。')
+  2066: reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+  2111: return attachments.map((a) => (a.kind === 'image' ? `[图片: ${a.name}]` : `[文件: ${a.name}]`)).join(' ')
+  2171: content: `【技能：${t(skill.titleKey)}】${skill.prompt}\n\n用户输入：${history[lastUserIdx].content}`
+  2782: 不透明底色遮住从下方滑过的卡片，z-index 抬到普通流内容之上 */
+  2820: 卡片间箭头连线示意流向；未生成工作流用虚线描边 */
+  2986: 用户/AI 正文可框选复制；按钮类交互件保持不可选，避免拖选时把按钮文字框进去。 */
+## src/renderer/src/components/run/RunCard.vue (20 行)
+  38: running: '运行中',
+  39: paused: '已暂停',
+  40: queued: '排队中',
+  41: success: '成功',
+  42: failed: '失败',
+  43: stopped: '已停止'
+  80: return mins < 1 ? '刚刚' : `${mins} 分钟`
+  118: 超限
+  132: >{{ instance.currentNodeName || '等待开始' }}</span>
+  142: <span class="text-[11px] text-3">内存</span>
+  160: 待人工处理
+  165: <span class="flex-none font-[var(--font-mono)] text-[10px] text-3">已等待 {{ waitingMinutes(req.since) }}</span>
+  171: :placeholder="req.requireNote ? '备注（确认时必填）' : '备注（可选）'"
+  174: <UiButton variant="bare" size="sm" @click="respond(req, 'reject')">拒绝</UiButton>
+  182: 确认继续
+  198: title="该运行打开的浏览器进程数（内存为这些进程的合计）"
+  218: title="暂停"
+  225: title="继续"
+  233: title="停止"
+  239: title="查看日志"
+## src/renderer/src/ui/UiLaunchButton.vue (17 行)
+  126: 两种形态共用：拟物渲染（金属面板/霓虹光斑）不随主题变化，
+  127: 与 Monaco 主题内置 hex 同理；集中定义，不散落各处。 */
+  130: --dev-back-hi: #5e5e61;     /* 外环金属亮面 */
+  131: --dev-back-lo: #212123;     /* 外环金属暗面 */
+  132: --dev-edge: #7c7c7c;        /* 外缘投影 */
+  133: --dev-black: #000;          /* 深井 */
+  134: --dev-spot: #66a7fb;        /* 蓝色扫光 */
+  135: --dev-face: #424242;        /* 按钮面 */
+  136: --dev-face-deep: #232323;   /* 按钮芯 */
+  137: --dev-text: #595959;        /* 未点亮文字 */
+  138: --dev-text-active: #333;    /* 点亮文字 */
+  139: --dev-text-hint: #737373;   /* 副文案 */
+  140: --dev-pill-hi: #4a4a4d;     /* 胶囊亮面 */
+  141: --dev-pill-mid: #232325;    /* 胶囊中部 */
+  142: --dev-pill-lo: #2e2e31;     /* 胶囊底 */
+  143: --dev-pill-text: #d8d8d8;   /* 胶囊文字 */
+  144: --dev-wave: #c6c6c6;        /* 波浪峰色 */
+## src/renderer/src/components/project/ProjectPalette.vue (16 行)
+  53: page: { label: '页面工作流', icon: 'globe' },
+  54: http: { label: '数据请求流', icon: 'arrow-right-arrow-left' },
+  55: script: { label: '数据加工流', icon: 'code' }
+  88: draft: '草稿',
+  89: tested: '测试通过',
+  90: published: '已发布'
+  99: <UiInput v-model="keyword" size="sm" block prefix-icon="search" placeholder="搜索工作流" clearable />
+  100: <UiIconButton icon="plus" size="sm" title="新增工作流（选类型后自动加入画布）" @click="emit('create')" />
+  110: <span>子项目</span>
+  117: :title="`拖到画布或点击加入为子项目：${item.name}`"
+  142: :title="`拖到画布或点击添加：${item.name}`"
+  149: <SidebarMenuBadge><span class="whitespace-nowrap text-[10px]">{{ item.nodeCount }}步</span></SidebarMenuBadge>
+  157: <UiEmpty compact icon="search" :title="workflows.length || projects.length ? '没有匹配的条目' : '还没有可用的工作流'"
+  159: ? '换个关键词试试。'
+  160: : '新增一条工作流（页面 / 请求 / 加工），创建后会自动加入画布。'
+  163: 新增工作流
+## src/renderer/src/components/run/ScheduleAdjust.vue (14 行)
+  201: <div class="sa-panel" role="region" :aria-label="`微调排期 · ${name}`">
+  205: 微调排期 · {{ name }}
+  215: title="打开该项目页"
+  218: 打开项目
+  222: title="收起面板" aria-label="收起面板" @click="emit('close')">
+  231: :aria-label="`拖动平移 ${name} 的触发时刻`"
+  233: :aria-valuetext="delta === 0 ? '未平移' : `平移 ${delta} 分钟`"
+  257: {{ delta === 0 ? '拖动把手（或点轴任意位置）平移触发时刻' : `相位平移 ${delta > 0 ? '+' : ''}${delta} 分钟` }}
+  260: 新排期：{{ cnCron(previewExpr) }}
+  263: ⚠ 仍会与 {{ conflicts.map((item) => item.name).join('、') }} 同时触发
+  266: ✓ 已错开：不再与其他实例同时到点
+  276: 重置
+  281: {{ applying ? '应用中…' : '应用新排期' }}
+  287: 该排期不是固定间隔的周期触发（如每天固定时刻），无法在此平移相位；请到项目页调整定时配置。
+## src/renderer/src/components/shell/AppRail.vue (13 行)
+  7: aria-label="打开测试页"
+  16: 带 padding 与 999px 圆角的 .p-button，反而把方形导航块变成圆形 -->
+  35: title="AI 聊天"
+  36: aria-label="AI 聊天"
+  49: aria-label="切换主题"
+  93: { key: 'run', label: '运行', icon: 'home', to: '/dashboard', match: '/dashboard' },
+  94: { key: 'workspace', label: '空间', icon: 'sparkles', to: '/workspace', match: '/workspace' },
+  95: { key: 'logs', label: '日志', icon: 'clipboard', to: '/logs', match: '/logs' },
+  96: { key: 'datasources', label: '数据源', icon: 'database', to: '/datasources', match: '/datasources' },
+  97: { key: 'settings', label: '设置', icon: 'cog', to: '/settings', match: '/settings' }
+  109: light: { label: '切换到明亮主题', icon: 'sun' },
+  110: dark: { label: '切换到暗色主题', icon: 'moon' },
+  111: chipGray: { label: '切换到暖色调主题', icon: 'palette' }
+## src/renderer/src/components/shell/CommandPalette.vue (12 行)
+  102: { id: 'nav.dashboard', group: 'navigate', title: t('nav.run'), keywords: 'dashboard run 运行 面板', icon: 'home', run: () => navTo('/dashboard') },
+  103: { id: 'nav.workspace', group: 'navigate', title: t('nav.workspace'), keywords: 'workspace 空间 工作流列表', icon: 'sparkles', run: () => navTo('/workspace') 
+  104: { id: 'nav.logs', group: 'navigate', title: t('nav.logs'), keywords: 'logs 日志 历史', icon: 'clipboard', run: () => navTo('/logs') },
+  105: { id: 'nav.datasources', group: 'navigate', title: t('nav.datasources'), keywords: 'datasource 数据源 database', icon: 'database', run: () => navTo('/dat
+  106: { id: 'nav.settings', group: 'navigate', title: t('nav.settings'), keywords: 'settings 设置 偏好', icon: 'cog', run: () => navTo('/settings') },
+  107: { id: 'nav.lab', group: 'navigate', title: t('commandPalette.lab'), keywords: 'lab test 测试页 实验', icon: 'ethereum', run: () => navTo('/lab') },
+  109: { id: 'new.page', group: 'actions', title: t('commandPalette.newPage'), keywords: 'new page workflow 新建 流程', icon: 'grid-2', run: () => createWorkflow
+  110: { id: 'new.http', group: 'actions', title: t('commandPalette.newHttp'), keywords: 'new http workflow 新建 请求', icon: 'share-alt', run: () => createWorkf
+  111: { id: 'new.script', group: 'actions', title: t('commandPalette.newScript'), keywords: 'new script workflow 新建 脚本', icon: 'file-edit', run: () => creat
+  113: { id: 'theme.light', group: 'theme', title: t('nav.toLight'), keywords: 'theme light 明亮 亮色', icon: 'sun', run: () => switchTheme('light') },
+  114: { id: 'theme.dark', group: 'theme', title: t('nav.toDark'), keywords: 'theme dark 暗色 深色', icon: 'moon', run: () => switchTheme('dark') },
+  115: { id: 'theme.next', group: 'theme', title: t('commandPalette.nextTheme'), keywords: 'theme next 切换主题 循环', icon: 'palette', run: () => nextTheme() }
+## src/renderer/src/views/editor/HttpEditor.vue (12 行)
+  861: <span v-if="dirty" class="h-[8px] w-[8px] rounded-full bg-[var(--state-warning)]" title="有未保存的修改" />
+  886: <KeyValueEditor v-if="requestTab === 'query'" v-model="config.query" key-placeholder="参数名"
+  887: value-placeholder="参数值" empty-hint="没有 Query 参数" expandable />
+  889: <KeyValueEditor v-else-if="requestTab === 'headers'" v-model="config.headers" key-placeholder="Header 名"
+  890: value-placeholder="Header 值" empty-hint="没有自定义请求头（默认已带 Accept 与 Content-Type）"
+  895: <UiField label="Body 类型">
+  905: <p v-if="config.bodyType === 'none'" class="m-0 text-[11px] text-3">该请求不带请求体。</p>
+  917: <KeyValueEditor v-model="envRows" key-placeholder="变量名，如 API_BASE"
+  918: value-placeholder="值，如 https://dev.example.com" empty-hint="当前环境还没有变量" />
+  1003: placeholder="// 例：input.request.headers['X-Timestamp'] = Date.now()" />
+  1008: placeholder="// 例：return { data: input.response.body.data }" />
+  1123: 每次拖拽都会在末尾再 push 一条重复映射（拖一次变两条的根因） -->
+## src/renderer/src/components/project/ProjectCanvas.vue (11 行)
+  114: name: '加载中…',
+  116: ports: { inputs: [{ key: 'input', label: '输入', dataType: 'any' }], outputs: [] },
+  397: <span class="section-label">编排画布</span>
+  399: {{ store.canvas.nodes.length }} 节点 · {{ store.canvas.edges.length }} 连线
+  409: <span v-else-if="!store.canvas.nodes.length" class="text-[11px] text-3">从左侧拖入工作流开始编排</span>
+  410: <UiIconButton icon="list" size="sm" title="按拓扑自动排列" @click="autoLayout" />
+  411: <UiIconButton icon="search-minus" size="sm" title="缩小" @click="zoomOut()" />
+  412: <UiIconButton icon="search-plus" size="sm" title="放大" @click="zoomIn()" />
+  413: <UiIconButton icon="expand" size="sm" title="适配视图" @click="fitView({ padding: 0.2 })" />
+  443: title="画布还是空的"
+  444: description="从左侧「工作流库」把请求流、加工流、页面工作流拖进来，再从输出端口拉线到下一个节点的输入端口。"
+## src/renderer/src/components/shell/AppTitlebar.vue (11 行)
+  80: title: '选择工作空间目录',
+  85: ui.toast('工作空间已切换，重启后生效', 'warning')
+  100: 工作空间切换器：白底 + hairline + 10px 圆角（Aura 的 White Outline 语言）。
+  101: 这里刻意用原生 <button>：PrimeVue Button 会把子节点包进 `.p-button-label`，
+  102: 名称与路径在那个 span 里没有 flex 上下文，gap 不生效、路径也无法省略号截断，
+  103: 表现就是「FlowPilotC:\Users\…」粘在一起。
+  108: title="切换工作空间目录"
+  123: title="在文件管理器中打开工作空间"
+  159: title="双击重命名"
+  165: title="关闭标签页（中键同效）"
+  172: <UiIconButton icon="plus" size="sm" variant="ghost" title="新建标签页" @click="newTab" />
+## src/renderer/src/components/project/ProjectInspector.vue (10 行)
+  446: {{ isControl ? '编辑循环体' : state.kind === 'project' ? t('project.inspector.openProject') : t('project.inspector.editWorkflow') }}
+  465: <h4 :class="BLOCK_TITLE_CLASS">{{ controlConfig.type === 'if' ? '条件配置' : '循环配置' }}</h4>
+  466: <UiField :label="controlConfig.type === 'if' ? '条件表达式' : '迭代数组表达式'" hint="脚本沙盒求值：input 代表上游节点的输出，run 代表本次运行入参">
+  474: <UiField label="显示名" hint="节点卡与运行记录里显示的名称">
+  475: <UiInput v-model="controlNameDraft" fill placeholder="默认按类型命名" @update:model-value="queueControlSave" />
+  478: <UiField label="最多迭代次数" hint="超过次数直接结束循环，防止大数据集拖垮运行">
+  488: <span>某一项失败时继续跑剩余项<br /><span class="text-3">关闭后：任何一项失败立即中断整个循环</span></span>
+  492: <p class="m-0 text-[11px] font-600 text-1">循环体</p>
+  493: <p class="m-0 mt-[2px] text-[11px] text-3">{{ bodyCount }} 个内部步骤，每一项数据都会按链路执行一遍</p>
+  498: 条件为真走「满足」出口、为假走「不满足」出口；未接线的出口会被直接跳过。
+## src/renderer/src/stores/tabs.ts (10 行)
+  22: dashboard: '运行',
+  23: workspace: '空间',
+  24: 'workflow-editor': '工作流',
+  25: 'project-canvas': '编排',
+  26: logs: '日志',
+  27: datasources: '数据源',
+  28: settings: '设置',
+  29: lab: '测试页'
+  39: return ROUTE_TITLES[String(route.name ?? '')] ?? '页面'
+  65: function open(path = '/dashboard', title = '运行'): void {
+## src/renderer/src/stores/browser.ts (9 行)
+  25: { value: 'desktop', label: '桌面 1440×900', width: 1440, height: 900 },
+  26: { value: 'laptop', label: '笔记本 1280×800', width: 1280, height: 800 },
+  27: { value: 'tablet', label: '平板 1024×768', width: 1024, height: 768 },
+  28: { value: 'mobile', label: '手机 390×844', width: 390, height: 844 }
+  157: pushStatus('info', `已选中 <${event.element.tag}> · 置信度 ${(event.element.confidence * 100).toFixed(0)}%`)
+  235: pushStatus('info', '内嵌浏览器已启动（CDP 截图流）')
+  305: pushStatus('info', `登录态已保存（${result.cookies} 个 Cookie）`)
+  355: if (!sessionId.value) throw new Error('内嵌浏览器未启动')
+  370: if (!sessionId.value) throw new Error('内嵌浏览器未启动')
+## src/renderer/src/components/editor/ExprRefPreview.vue (8 行)
+  71: console.error('[expr-preview] 加载失败', error)
+  165: ? `连线源端口是「${inputPortKey.value ?? '无'}」，input 已被收窄为它的值；该引用按上游完整输出（「${viaPort ?? '?'}」）解析`
+  168: text: alt !== undefined ? previewText(alt) : '未在上游数据中找到',
+  208: :title="`复制 ${item.path} 的实际值`"
+  217: 该节点没有上游连线，引用将解析为空。
+  221: 尚无运行数据：在项目画布上测试运行一次后，这里会显示引用的实际值。
+  225: 该工作流未被任何编排项目引用，input 暂无上游数据可预览。
+  229: 预览加载失败，请重试（详情见控制台）。
+## src/renderer/src/views/WorkflowEditorView.vue (8 行)
+  102: <span>加载工作流…</span>
+  127: title="展开上游数据"
+  128: aria-label="展开上游数据"
+  132: <span class="text-[10px] tracking-[0.08em] [writing-mode:vertical-rl]">上游数据</span>
+  168: 没有编排上下文时（从工作流库或聊天页直接打开），上游数据无从谈起，
+  169: 但「这个节点本次收到了什么」依然成立 —— 右栏只放这一块，随点选卡片切换。
+  191: <UiEmpty icon="question-circle" title="找不到这个工作流" description="它可能已被删除，或链接里的 ID 不正确。">
+  193: 返回空间面板
+## src/renderer/src/App.vue (7 行)
+  72: 属于机器人灯光场景：opacity 绑定全局灯光强度（stores/robot），Lab 页灯点亮时
+  73: 与橙色背光同节奏渐亮浮现，熄灭后完全隐藏 —— 灯不亮则无网格。 -->
+  79: 下有两种死法 —— mode="out-in" 每次切换报 insertBefore/parentNode 并在真实数据
+  80: 下打断渲染白屏（面包屑返回上级的复现路径实测踩坑）；交叉模式则残留旧页面 DOM。
+  81: 页面切换改为瞬时替换，稳定性优先。 -->
+  83: max 兜底 LRU 上限，超出的旧标签实例按最久未用淘汰 -->
+  95: ConfirmDialog 由各页 useConfirm() 驱动。两者都必须在根层挂载一次。 -->
+## src/renderer/src/lib/cron.ts (7 行)
+  33: { key: 'every-5m', label: '每 5 分钟', expression: '*/5 * * * *' },
+  34: { key: 'every-30m', label: '每 30 分钟', expression: '*/30 * * * *' },
+  35: { key: 'hourly', label: '每小时整点', expression: '0 * * * *' },
+  36: { key: 'daily-9', label: '每天 09:00', expression: '0 9 * * *' },
+  37: { key: 'daily-18', label: '每天 18:00', expression: '0 18 * * *' },
+  38: { key: 'weekday-9', label: '工作日 09:00', expression: '0 9 * * 1-5' },
+  39: { key: 'weekly-mon', label: '每周一 09:00', expression: '0 9 * * 1' }
+## src/renderer/src/stores/project.ts (6 行)
+  113: name: nested?.name ?? '已删除的项目',
+  126: name: workflow?.name ?? '已删除的工作流',
+  145: name: control?.name || (control?.type === 'if' ? '条件节点' : '循环节点'),
+  173: message: `画布校验失败：${error instanceof Error ? error.message : String(error)}`
+  274: name: display ?? '循环节点',
+  280: : { type: 'if', name: display ?? '条件节点', expression: '' }
+## src/renderer/src/views/LabView.vue (6 行)
+  810: 运行中的流程
+  813: <div class="mt-[16px] flex w-full items-center" role="list" aria-label="工作流节点">
+  817: 触发器
+  829: 条件判断
+  841: AI 处理 · 运行中
+  853: 回写
+## src/renderer/src/ui/UiResultPreview.vue (5 行)
+  25: const KIND_LABEL: Record<'image' | 'html', string> = { image: '图片', html: 'HTML' }
+  32: <span class="text-[11px] font-medium text-2">输出预览</span>
+  33: <UiBadge size="sm" tone="neutral">{{ previews.length }} 项</UiBadge>
+  52: alt="输出图片预览"
+  62: title="HTML 预览"
+## src/renderer/src/components/shell/WindowControls.vue (3 行)
+  29: <button :class="BTN_CLASS" title="最小化" type="button" @click="api.window.minimize()">
+  34: :title="ui.maximized ? '向下还原' : '最大化'"
+  43: title="关闭"
+## src/renderer/src/design/primevue.ts (3 行)
+  42: 与 tokens.css 的 --surface-inverse / --text-primary 同步；边框走语义变量 */
+  81: 下拉/弹出层不再是一成不变的纯白；亮色下 --surface-app 仍是纯白，外观不变 */
+  273: 与次要按钮（白底描边）拉开层级；不用硬编码色值，深浅主题各自反转为对应变量 */
+## src/renderer/src/lib/log-sentinel.ts (3 行)
+  16: /^…\[(?:其余 \d+ 项已省略|循环引用已省略|层级过深已省略)\]$/
+  18: const SENTINEL_PREFIX = '…[层级过深，保留前 '
+  20: const REDACTED_SENTINEL = '***[已脱敏]'
+## src/renderer/src/components/editor/FlowNodeCard.vue (2 行)
+  205: 多出口节点（登录状态检测 / 条件分支 / 循环）必须把出口名写在画布上：
+  206: 两个锚点长得一模一样，只靠 hover 的 title 根本分不清该连哪一条。
+## src/renderer/src/lib/api.ts (2 行)
+  69: `IPC ${String(channel)} 调用失败：${err?.name ?? 'Error'} · ${err?.message ?? String(error)}`,
+  73: if (!raw) throw new Error(`IPC 无响应：${String(channel)}`)
+## src/renderer/src/stores/run.ts (2 行)
+  126: ui.toast(`「${label}」内存超出项目配额`, 'warning', '可在项目检查器调高配额，或排查页面是否泄漏内存')
+  130: ui.toast(`「${label}」触及全局内存水位`, 'warning', '已按设置中的内存策略处理，可在设置页调整上限')
+## src/renderer/src/ui/UiButton.vue (2 行)
+  84: 注意：类名绝不能用 size- 前缀加档位（如 size- 前缀 + xs）——UnoCSS 扫描整个文件文本，
+  85: 会把它当内置 size-* 工具类生成 width+height:20rem，把按钮撑成 320px 方块 */
+## src/renderer/src/components/common/MonacoEditor.vue (1 行)
+  308: <span>编辑器加载中…</span>
+## src/renderer/src/components/editor/CustomNodeManagerDialog.vue (1 行)
+  58: const SCRIPT_TEMPLATE = '// 可用：run（上游数据，最近一跳）、input（工作流入参，全局含循环体）、params（节点参数）\nreturn run;'
+## src/renderer/src/components/editor/DomNodeCard.vue (1 行)
+  46: :title="data.expanded ? '折叠子元素' : '展开子元素'"
+## src/renderer/src/components/editor/DomTreePanel.vue (1 行)
+  145: id / class / 文本仍是中性色阶：它们是「属性」，不该和元素类型抢注意力 -->
+## src/renderer/src/components/editor/NodeConfigPanel.vue (1 行)
+  466: 表达不了「循环里做什么」，必须给一条进子图的通道 -->
+## src/renderer/src/components/project/ProjectNodeCard.vue (1 行)
+  295: 未走的退灰；尚无运行数据时保持「是=绿」的静态连线语义提示 -->
+## src/renderer/src/components/workflow/AiAssistantPanel.vue (1 行)
+  520: if (!graph) throw new Error('画布尚未就绪')
+## src/renderer/src/components/workflow/CardEditorDialog.vue (1 行)
+  89: docs: draft.docs.filter((d) => d.content.trim()).map((d) => ({ name: d.name.trim() || '文档', content: d.content })),
+## src/renderer/src/lib/ai-chat.ts (1 行)
+  25: out[key] = text.length > 800 ? `${text.slice(0, 800)}…（截断）` : value
+## src/renderer/src/lib/expr-drop.ts (1 行)
+  25: if (value === null || value === undefined) return '空'
+## src/renderer/src/lib/preview.ts (1 行)
+  178: const LEAF_TRUNCATION_TAIL = /…\[已截断，原 \d+ 字符\]\s*$/
+## src/renderer/src/lib/table-view.ts (1 行)
+  122: return text.length > limit ? `${text.slice(0, limit)}…（${text.length} 字符）` : text
+## src/renderer/src/lib/upstream-refs.ts (1 行)
+  312: if (Array.isArray(value)) return `[${value.length} 项]`
+## src/renderer/src/router/index.ts (1 行)
+  89: `[route] 进入 "${to?.fullPath ?? '?'}" 失败：${error?.name ?? 'Error'} · ${error?.message ?? String(error)}`,
+## src/renderer/src/ui/UiField.vue (1 行)
+  29: （UnoCSS 的 [&_.ui-field-body]:flex-1 依赖它，替代原来的 :deep(.body)） -->
+## src/renderer/src/ui/UiIcon.vue (1 行)
+  35: console.warn(`[UiIcon] 未登记的图标名「${props.name}」，请在 ui/icons.ts 的 ICONS 中登记`)
+## src/renderer/src/ui/UiInput.vue (1 行)
+  134: title="清空"
+## src/renderer/src/ui/UiMono.vue (1 行)
+  41: title="复制"
+## src/renderer/src/views/editor/ScriptEditorView.vue (1 行)
+  203: ui.toast('保存失败', 'danger', error instanceof Error ? error.message : String(error))
+## src/renderer/src/views/LogsView.vue (1 行)
+  412: 工作流被删后两者都为空，给一个明确说法而不是「—」 -->
+## src/renderer/src/views/SettingsView.vue (1 行)
+  87: { value: 'zh-CN', label: '简体中文' },
+## src/renderer/src/views/WorkspaceView.vue (1 行)
+  713: 白底浮块，静态无影保持干净，hover 时右下投影浮现（box-shadow 过渡平滑渐入） -->

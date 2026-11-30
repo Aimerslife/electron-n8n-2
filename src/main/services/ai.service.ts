@@ -145,7 +145,9 @@ async function chatAttempt(
   const streaming = Boolean(opts?.onDelta)
   const onDelta = opts?.onDelta
     ? (delta: ChatDelta) => {
-        streamedAny.v = true
+        // 只把「正文已流给用户」记为 streamedAny —— reasoning 是思考面板里的内容，
+        // 正文一字未出时超时/5xx 仍可换模型或重试，不该被误判成「已流式」而放弃转移
+        if (delta.content) streamedAny.v = true
         opts.onDelta!(delta)
       }
     : undefined
@@ -300,7 +302,7 @@ export async function chatCompletion(
     const streamedAny = { v: false }
     attempted++
     let result: ChatResult | null = null
-    let attemptError: unknown = null
+    let attemptError: unknown
     // 网络层重试：瞬时抖动（连接失败/限流/5xx）对同一模型退避后原样重发，耗尽才进入故障转移
     for (let retry = 0; ; retry++) {
       try {

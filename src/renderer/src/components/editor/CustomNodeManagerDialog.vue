@@ -55,7 +55,7 @@ const KIND_OPTIONS = [
   { value: 'boolean', label: () => t('customNode.kindBoolean') }
 ] as Array<{ value: CustomNodeFieldDef['kind']; label: string | (() => string) }>
 
-const SCRIPT_TEMPLATE = '// 可用：run（上游数据，最近一跳）、input（工作流入参，全局含循环体）、params（节点参数）\nreturn run;'
+const SCRIPT_TEMPLATE = '// 数据根：input（工作流直接的上游数据，全局，循环体内不变）、run（循环体内部上游的数据，最近一跳）、params（节点参数）\nreturn run;'
 
 const mode = ref<'list' | 'edit'>('list')
 const editing = ref<CustomNodeDef | null>(null)
@@ -303,7 +303,7 @@ function fieldLabel(option: { label: string | (() => string) }): string {
                 />
                 <UiInput
                   v-else-if="field.kind === 'number'"
-                  :model-value="field.defaultValue as number | undefined"
+                  :model-value="(field.defaultValue as number) ?? undefined"
                   size="sm"
                   type="number"
                   :placeholder="t('customNode.fieldDefault')"

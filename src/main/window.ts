@@ -2,6 +2,7 @@ import { BrowserWindow, app, shell } from 'electron'
 import { join } from 'node:path'
 import { writeFileSync } from 'node:fs'
 import { EVENT_CH } from '@shared/channels'
+import { isSafeExternalUrl } from '@shared/http-config'
 import type { WindowState } from '@shared/api'
 import { mainLog } from './utils/logger'
 import { bootMark } from './utils/boot'
@@ -14,6 +15,18 @@ let chatWindow: BrowserWindow | null = null
 
 function chatWindowAlive(win: BrowserWindow | null): win is BrowserWindow {
   return win !== null && !win.isDestroyed()
+}
+
+/**
+ * 所有窗口的外链统一入口：只把 http(s) 交给系统浏览器，其余一律拒绝。
+ * 与 app:openExternal IPC 共用 isSafeExternalUrl，避免两处白名单漂移。
+ */
+function openExternalSafely(url: string): void {
+  if (!isSafeExternalUrl(url)) {
+    mainLog.warn('已拒绝打开非 http(s) 外链', { url: url.slice(0, 200) })
+    return
+  }
+  void shell.openExternal(url)
 }
 
 /**
@@ -102,9 +115,9 @@ export function createMainWindow(): BrowserWindow {
   win.on('focus', notify)
   win.on('blur', notify)
 
-  // 外链一律交给系统浏览器，坚决不在应用内开新窗口
+  // 外链一律交给系统浏览器且只放行 http(s)，坚决不在应用内开新窗口
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url)
+    openExternalSafely(url)
     return { action: 'deny' }
   })
 
@@ -246,9 +259,9 @@ export function openChatWindow(): void {
     focusMainWindow()
   })
 
-  // 与主窗口一致：外链交系统浏览器，绝不在应用内开新窗口
+  // 与主窗口一致：外链交系统浏览器且只放行 http(s)，绝不在应用内开新窗口
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url)
+    openExternalSafely(url)
     return { action: 'deny' }
   })
 

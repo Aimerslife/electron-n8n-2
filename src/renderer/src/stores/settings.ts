@@ -63,11 +63,24 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  /** 主进程广播设置变更（例如从菜单或其他窗口改动）后同步到本地；空载荷直接忽略 */
+  /**
+   * 主进程广播设置变更（例如从菜单或其他窗口改动）后同步到本地；空载荷直接忽略。
+   * 广播是脱敏 DTO（令牌/密钥密文被清空）：合并时保留本地已有的敏感字段，
+   * 否则设置页的令牌展示与「按模型配置密钥」会被空串冲掉。
+   */
   function bindEvents(): () => void {
     return onEvent(ev.settingChanged, (next) => {
       if (!next) return
-      settings.value = next
+      const current = settings.value
+      settings.value = {
+        ...next,
+        ai: {
+          ...next.ai,
+          ...(current?.ai?.apiKeyEnc ? { apiKeyEnc: current.ai.apiKeyEnc } : {}),
+          ...(current?.ai?.apiKeyEncByModel ? { apiKeyEncByModel: current.ai.apiKeyEncByModel } : {})
+        },
+        mcp: { ...next.mcp, ...(current?.mcp?.token ? { token: current.mcp.token } : {}) }
+      }
       setThemeMode(next.theme)
       applyLocale(next.locale)
     })

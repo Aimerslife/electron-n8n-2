@@ -55,11 +55,11 @@ export const zWorkflowGraph = z.object({
 
 /**
  * 项目编排画布节点：引用一个工作流（可锁定发布快照），或嵌套另一个项目（M6 P1）。
- * `kind` 允许缺省：历史画布只有 workflowId，读取侧会归一化，写入侧由渲染层显式带上。
+ * 写入契约：`kind` 必填 —— 历史画布从库里读出来时可能没有该字段，但 service 读取侧会归一化，
+ * 且 saveCanvas 写入必须由渲染层显式带上，否则无法确定节点类型。
  */
 export const zProjectCanvasNode = z.object({
   nodeKey: z.string().min(1).max(120),
-  // 仅用于 saveCanvas 写入校验（读取归一化在 service 层），渲染层写入时总是显式带 kind
   kind: z.enum(['workflow', 'project', 'control']),
   workflowId: z.string().min(1).nullable(),
   projectId: z.string().min(1).nullable(),
@@ -269,7 +269,14 @@ export const zAiGenerateWorkflow = z.object({
         )
         .max(100),
       edges: z
-        .array(z.object({ source: z.string().min(1), target: z.string().min(1) }))
+        .array(
+          z.object({
+            source: z.string().min(1),
+            target: z.string().min(1),
+            sourceHandle: z.string().optional(),
+            targetHandle: z.string().optional()
+          })
+        )
         .max(300)
     })
     .optional(),
@@ -329,12 +336,14 @@ export const zAiAskContext = z.object({
 /** 失败诊断：只需工作流 id —— 最近失败运行与当前图都由主进程自查 */
 export const zAiDiagnose = z.object({
   workflowId: z.string().min(1),
+  runId: z.string().min(1).max(64).optional(),
   model: z.string().min(1).max(120).optional()
 })
 
 /** 失败自愈：AI 产出修复后的完整草稿（normalize 校验通过后返回，渲染层 diff 预览 + 一键应用） */
 export const zAiRepair = z.object({
   workflowId: z.string().min(1),
+  runId: z.string().min(1).max(64).optional(),
   model: z.string().min(1).max(120).optional()
 })
 
@@ -610,6 +619,7 @@ export const zSchedulePreview = z.object({
 export const zPathPayload = z.object({ path: z.string().min(1) })
 export const zUrlPayload = z.object({ url: z.string().min(1) })
 export const zIdPayload = z.object({ id: z.string().min(1) })
+export const zKeyPayload = z.object({ key: z.string().min(1) })
 /** 启用/停用项目的自动调度（点亮/熄灭 cron 开关） */
 export const zArmSchedulePayload = z.object({ id: z.string().min(1), armed: z.boolean() })
 export const zRunIdPayload = z.object({ runId: z.string().min(1) })

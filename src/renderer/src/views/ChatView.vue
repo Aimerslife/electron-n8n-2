@@ -197,7 +197,6 @@
             <span v-else class="flow-card__name">{{ item.card.name }}</span>
             <span class="chip-actions flex-none" @click.stop>
               <UiIconButton icon="pencil" size="xs" :title="t('aiCard.edit')" @click="openEditCard(item.card)" />
-              <UiIconButton icon="pen-line" size="xs" :title="t('aiCard.rename')" @click="startRename(item.card)" />
               <UiIconButton
                 icon="external-link"
                 size="xs"
@@ -245,7 +244,7 @@
           <p class="text-2 m-0 max-w-[420px] text-[13px] leading-relaxed">{{ t('aiWorkflow.emptyHint') }}</p>
         </div>
 
-        <template v-for="(turn, index) in turns" :key="index">
+        <template v-for="(turn, index) in turns" :key="turn.id ?? index">
           <!-- 用户指令：右侧无边框浅灰气泡（右上角收口）；hover 操作条（复制/编辑/重发） -->
           <div v-if="turn.role === 'user'" class="group flex max-w-[72%] flex-col items-end self-end">
             <div
@@ -414,14 +413,14 @@
                   variant="secondary"
                   size="sm"
                   icon="play"
-                  :loading="runProbe?.turnIndex === index && runProbe.status === 'running'"
-                  :disabled="probing && runProbe?.turnIndex !== index"
+                  :loading="probeMatches(turn, index) && runProbe?.status === 'running'"
+                  :disabled="probing && !probeMatches(turn, index)"
                   @click="testRun(turn, index)"
                 >
                   {{ t('aiWorkflow.testRun') }}
                 </UiButton>
                 <UiButton
-                  v-if="runProbe?.turnIndex === index && runProbe.status === 'running' && runProbe.runId"
+                  v-if="runProbe && probeMatches(turn, index) && runProbe.status === 'running'"
                   variant="ghost"
                   size="sm"
                   icon="stop"
@@ -442,7 +441,7 @@
                 </UiButton>
               </div>
               <!-- 试运行内嵌结果：状态行 + 输出预览 / 失败原因 + AI 诊断入口 -->
-              <div v-if="runProbe && runProbe.turnIndex === index" class="run-probe mt-2" :data-status="runProbe.status">
+              <div v-if="runProbe && probeMatches(turn, index)" class="run-probe mt-2" :data-status="runProbe.status">
                 <div class="run-probe__head">
                   <UiIcon :name="runProbeIcon" size="14" :class="{ spin: runProbe.status === 'running' }" />
                   <span>{{ runProbeLabel }}</span>
@@ -833,6 +832,18 @@
       @confirm="onCardRemove"
     />
 
+    <!-- 被项目画布引用：确认后连带移除画布引用节点再删除工作流 -->
+    <ConfirmDialog
+      :open="forceRemoveId !== null"
+      :title="t('aiCard.forceRemoveTitle')"
+      :description="t('aiCard.forceRemoveDesc', { names: forceRemoveNames })"
+      :confirm-text="t('aiCard.forceRemoveConfirm')"
+      :busy="forceRemoveBusy"
+      danger
+      @cancel="forceRemoveId = null"
+      @confirm="confirmForceRemove"
+    />
+
     <!-- 延续修改差异预览：确认后才覆盖草稿 -->
     <ConfirmDialog
       :open="!!pendingDiff"
@@ -955,15 +966,15 @@ import { useI18n } from 'vue-i18n'
 import type { AiCanvasModifyResult, AiChatAttachment, AiWorkflowResult, AiWorkflowTurn, AiGenerateWorkflowPayload } from '@shared/api'
 import type { ProjectCanvas } from '@shared/types'
 import type { RunNodeEvent, WorkflowCardSpec, WorkflowSummary, Project, ProjectCanvasNode } from '@shared/types'
-import { EVENT_CH } from '@shared/channels'
 import { getNodeSpec } from '@shared/node-spec'
 import { deriveWorkflowPorts } from '@shared/port'
-import { api, onEvent } from '@/lib/api'
+import { api } from '@/lib/api'
 import { buildHistory, splitOverflow, toIpcMessage, turnToProtocolTurn } from '@/lib/ai-chat'
 import type { HistoryTurn } from '@/lib/ai-chat'
 import { diffGraphs, graphDiffHasChanges, diffCanvases, canvasDiffHasChanges, type GraphDiff, type CanvasDiff } from '@/lib/ai-diff'
 import { renderMarkdown } from '@/lib/simple-md'
 import { unwrapJsonForDisplay } from '@/lib/preview'
+import { createFreshnessGate } from '@/lib/freshness'
 import { useUiStore } from '@/stores/ui'
 import { useWorkflowStore } from '@/stores/workflow'
 import type { IconName } from '@/ui/icons'
@@ -972,11 +983,18 @@ import UiIcon from '@/ui/UiIcon.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import CardEditorDialog from '@/components/workflow/CardEditorDialog.vue'
+import { useAiChatStream, type ToolStepLite } from '@/composables/use-ai-chat-stream'
 
-/** 工具查询步骤（不含 ts：展示只需顺序与摘要） */
-type ToolStepLite = { name: string; summary: string; round: number }
+/** 消息稳定 id：旧会话存档没有该字段，渲染时用 `turn.id ?? index` 兜底 */
+let turnIdSeq = 0
+function newTurnId(): string {
+  turnIdSeq += 1
+  return `t_${Date.now().toString(36)}_${turnIdSeq.toString(36)}`
+}
 
 interface ChatTurn {
+  /** 稳定标识：重发/清空后 Vue 按下标复用 DOM 会让编辑态串到别的消息上 */
+  id?: string
   role: 'user' | 'assistant'
   kind: 'text' | 'result' | 'canvas'
   content: string
@@ -1018,13 +1036,13 @@ type AiUndoSnapshot =
   | { kind: 'workflow'; workflowId: string; graph: AiWorkflowResult['graph']; steps?: AiWorkflowResult['steps'] }
   | { kind: 'canvas'; projectId: string; canvas: ProjectCanvas }
 
-/** 内置技能：发送时把技能指令拼在该条消息前注入模型（名称/描述走 i18n） */
+/** 内置技能：发送时把技能指令拼在该条消息前注入模型（名称/描述/指令文案走 i18n，prompt 存词条键） */
 interface ChatSkill {
   id: string
   icon: IconName
   titleKey: string
   descKey: string
-  prompt: string
+  promptKey: string
 }
 
 const SKILLS: ChatSkill[] = [
@@ -1033,32 +1051,28 @@ const SKILLS: ChatSkill[] = [
     icon: 'exclamation-triangle',
     titleKey: 'aiWorkflow.skillDiagnose',
     descKey: 'aiWorkflow.skillDiagnoseDesc',
-    prompt:
-      '请以流程诊断专家身份处理这条消息：优先分析失败/异常的根本原因（节点类型、输入数据、选择器、等待时机等），给出结论后再输出修复后的完整工作流 JSON。'
+    promptKey: 'chat.skillPromptDiagnose'
   },
   {
     id: 'plan',
     icon: 'list-tree',
     titleKey: 'aiWorkflow.skillPlan',
     descKey: 'aiWorkflow.skillPlanDesc',
-    prompt:
-      '请先不要直接生成工作流：把这条需求拆解成编号的执行步骤清单（业务语言），列出需要用户确认的关键信息与默认假设，然后按拆解结果生成完整工作流。'
+    promptKey: 'chat.skillPromptPlan'
   },
   {
     id: 'web',
     icon: 'globe',
     titleKey: 'aiWorkflow.skillWeb',
     descKey: 'aiWorkflow.skillWebDesc',
-    prompt:
-      '请以网页自动化专家身份处理这条消息：选择器优先用文本/结构定位（:has-text、层级）而非易变的 class，补齐合理的等待策略（等待元素出现/消失），并考虑弹窗遮挡的处理。'
+    promptKey: 'chat.skillPromptWeb'
   },
   {
     id: 'data',
     icon: 'database',
     titleKey: 'aiWorkflow.skillData',
     descKey: 'aiWorkflow.skillDataDesc',
-    prompt:
-      '请以数据加工专家身份处理这条消息：优先使用 script 节点完成清洗、映射、聚合等逻辑，明确每个节点的输入输出字段结构，避免在模板里做复杂计算。'
+    promptKey: 'chat.skillPromptData'
   }
 ]
 
@@ -1231,19 +1245,24 @@ function refreshDigestAsync(overflowTurns: HistoryTurn[]): void {
   if (overflowTurns.length - upto < DIGEST_STEP) return
   let fresh = overflowTurns.slice(upto)
   if (fresh.length > DIGEST_MAX_TURNS) fresh = fresh.slice(fresh.length - DIGEST_MAX_TURNS)
+  // 请求在飞时用户可能切换会话：回调用发起时的 id 校验，避免把 A 的摘要写进 B
+  const requestedId = activeId.value
+  const previousDigest = digest.value
+  const model = chatModelId.value
   digestRefreshing = true
   void api.ai
     .summarizeHistory({
       turns: fresh.map(turnToProtocolTurn),
-      ...(digest.value ? { previousDigest: digest.value } : {}),
-      ...(chatModelId.value ? { model: chatModelId.value } : {})
+      ...(previousDigest ? { previousDigest } : {}),
+      ...(model ? { model } : {})
     })
     .then((text) => {
       const trimmed = text.trim()
       if (!trimmed) return
+      if (requestedId !== activeId.value) return
       digest.value = trimmed
       digestUpto.value = overflowTurns.length
-      if (activeId.value) saveDigest(activeId.value, { text: trimmed, upto: digestUpto.value })
+      if (requestedId) saveDigest(requestedId, { text: trimmed, upto: digestUpto.value })
     })
     .catch(() => {
       /* 摘要失败静默：不影响发送 */
@@ -1404,7 +1423,7 @@ function canvasNodeName(node: ProjectCanvasNode): string {
 
 /** 编排画布链路：push 指令 → modifyCanvas → assistant 轮带完整画布（等待用户 diff 确认） */
 async function canvasEditSend(instruction: string, projectId: string): Promise<void> {
-  turns.value.push({ role: 'user', kind: 'text', content: instruction, targetProjectId: projectId })
+  turns.value.push({ id: newTurnId(), role: 'user', kind: 'text', content: instruction, targetProjectId: projectId })
   input.value = ''
   pending.value = true
   try {
@@ -1414,6 +1433,7 @@ async function canvasEditSend(instruction: string, projectId: string): Promise<v
       ...(chatModelId.value ? { model: chatModelId.value } : {})
     })
     const turn: ChatTurn = {
+      id: newTurnId(),
       role: 'assistant',
       kind: 'canvas',
       content: reply.summary,
@@ -1423,7 +1443,7 @@ async function canvasEditSend(instruction: string, projectId: string): Promise<v
     turns.value.push(turn)
     touchSession()
   } catch (error) {
-    turns.value.push({ role: 'assistant', kind: 'text', content: toIpcMessage(error), failed: true })
+    turns.value.push({ id: newTurnId(), role: 'assistant', kind: 'text', content: toIpcMessage(error), failed: true })
   } finally {
     pending.value = false
   }
@@ -1537,7 +1557,7 @@ const visibleCards = computed<RailItem[]>(() => {
         // 摘要口径与画布 ProjectNodeCard 一致：条件=表达式，循环=items（缺省 input）
         summary:
           control.type === 'if'
-            ? control.expression?.trim() || '未配置条件表达式'
+            ? control.expression?.trim() || t('chat.controlNoExpr')
             : control.items?.trim() || 'input'
       })
     } else if (node.kind === 'workflow' && node.workflowId && !seenWorkflow.has(node.workflowId)) {
@@ -1591,7 +1611,7 @@ function uniqueCanvasKey(nodes: Array<{ nodeKey: string }>): string {
  */
 async function attachWorkflowToProject(projectId: string, workflowId: string): Promise<number> {
   const project = await api.project.get(projectId)
-  if (!project) throw new Error('项目不存在')
+  if (!project) throw new Error(t('chat.projectMissing'))
   const canvas = {
     nodes: project.canvas.nodes.map((node) => ({ ...node })),
     edges: project.canvas.edges.map((edge) => ({ ...edge }))
@@ -1743,6 +1763,11 @@ async function switchSession(id: string): Promise<void> {
   flushPersist()
   activeId.value = id
   localStorage.setItem(ACTIVE_KEY, id)
+  // 探针/diff/修复预览都锚定旧会话的数组下标，换会话必须一起清掉
+  runProbe.value = null
+  pendingDiff.value = null
+  pendingRepair.value = null
+  pendingCanvas.value = null
   editing.value = null
   await showSession(target)
 }
@@ -1757,6 +1782,10 @@ function newSession(): void {
   activeId.value = blank.id
   localStorage.setItem(ACTIVE_KEY, blank.id)
   turns.value = blank.turns
+  runProbe.value = null
+  pendingDiff.value = null
+  pendingRepair.value = null
+  pendingCanvas.value = null
   const overflow = sessions.value.splice(SESSIONS_MAX)
   for (const s of overflow) {
     saveDigest(s.id, null)
@@ -1780,6 +1809,10 @@ function removeSession(id: string): void {
     if (next) {
       activeId.value = next.id
       localStorage.setItem(ACTIVE_KEY, next.id)
+      runProbe.value = null
+      pendingDiff.value = null
+      pendingRepair.value = null
+      pendingCanvas.value = null
       void showSession(next)
     } else {
       newSession()
@@ -1823,59 +1856,31 @@ const cardEditorOpen = ref(false)
 /** null = 新建卡片 */
 const editingCard = ref<WorkflowSummary | null>(null)
 const removeConfirmId = ref<string | null>(null)
+/** 被项目画布引用时的二级确认：连带移除画布引用节点后删除工作流 */
+const forceRemoveId = ref<string | null>(null)
+const forceRemoveNames = ref('')
+const forceRemoveBusy = ref(false)
 let unbindWorkflowEvents: (() => void) | undefined
 
-/** 进行中的流式生成：思考过程、正文与工具步骤按 requestId 累积 */
-const streaming = ref<{ requestId: string; reasoning: string; content: string; toolCalls: ToolStepLite[] } | null>(null)
-const thinkingOpen = ref(true)
-const reasoningRef = ref<HTMLElement>()
-const contentRef = ref<HTMLElement>()
-const streamingReasoning = computed(() => streaming.value?.reasoning ?? '')
-const streamingContent = computed(() => streaming.value?.content ?? '')
-/** 正文预览只显示尾部：完整 JSON 动辄几万字符，全量渲染拖慢滚动 */
-const STREAM_TAIL_CHARS = 4000
-const streamingTail = computed(() => {
-  const c = streamingContent.value
-  return c.length > STREAM_TAIL_CHARS ? `…${c.slice(-STREAM_TAIL_CHARS)}` : c
-})
-
-// 流式内容追加时把对应面板滚到最新
-watch(streamingReasoning, () =>
-  nextTick(() => {
-    const el = reasoningRef.value
-    if (el) el.scrollTop = el.scrollHeight
-  })
-)
-watch(streamingContent, () =>
-  nextTick(() => {
-    const el = contentRef.value
-    if (el) el.scrollTop = el.scrollHeight
-  })
-)
+/** 流式生成（思考过程/正文/工具步骤累积 + 事件订阅 + 自动滚动 + 生命周期）全部封装在 composable */
+const {
+  streaming,
+  thinkingOpen,
+  reasoningRef,
+  contentRef,
+  streamingReasoning,
+  streamingContent,
+  streamingTail,
+  beginStream,
+  endStream,
+  stopStream
+} = useAiChatStream()
 
 const selectedCard = computed(
   () => workflowStore.summaries.find((s) => s.id === selectedCardId.value && !s.archived) ?? null
 )
 
-// 聊天流式增量（思考过程）：按 requestId 过滤，只累积当前这次生成
-let unbindAiDelta: (() => void) | undefined
 onMounted(() => {
-  unbindAiDelta = onEvent(EVENT_CH.aiChatDelta, (delta) => {
-    const s = streaming.value
-    if (!s || delta.requestId !== s.requestId) return
-    // 校验重试轮开始：清空上一轮正文预览，重新累积（思考过程保留连贯历史）
-    if (delta.contentReset) {
-      s.content = ''
-      return
-    }
-    // 工具步骤：探测阶段执行了一个只读工具，追加查询轨迹行
-    if (delta.toolStep) {
-      s.toolCalls.push({ name: delta.toolStep.name, summary: delta.toolStep.summary, round: delta.toolStep.round })
-      return
-    }
-    if (delta.reasoning) s.reasoning += delta.reasoning
-    if (delta.content) s.content += delta.content
-  })
   // 关联项目初始化：校验持久化的 id 仍存在（项目可能已在别处删除）
   void refreshProjects().catch(() => undefined)
 })
@@ -1895,18 +1900,17 @@ onUnmounted(() => {
   flushPersist()
   unbindWorkflowEvents?.()
   unbindWorkflowEvents = undefined
-  unbindAiDelta?.()
-  unbindAiDelta = undefined
-  // 页面销毁时若仍在生成，通知主进程中止，避免留下无主请求
-  if (pending.value && streaming.value) void api.ai.stopChat(streaming.value.requestId).catch(() => undefined)
 })
 // KeepAlive 失活也冲刷（页面实例不销毁，onUnmounted 不触发）
 onDeactivated(() => {
   flushPersist()
 })
 
-// KeepAlive 缓存实例：切页回来兜底重读（订阅已覆盖常规变化）
+// KeepAlive 缓存实例：切页回来兜底重读（订阅已覆盖常规变化）。
+// 3s 新鲜度门：快速来回切页不重拉，仅兜底。
+const activationFresh = createFreshnessGate()
 onActivated(() => {
+  if (!activationFresh()) return
   void workflowStore.refresh()
   void refreshModels()
 })
@@ -2000,12 +2004,6 @@ function isCardStale(card: WorkflowSummary): boolean {
   return !synced || synced < card.updatedAt
 }
 
-function cardStatusKey(card: WorkflowSummary): 'none' | 'empty' | 'stale' | 'synced' {
-  if (!card.card) return 'none'
-  if (card.nodeCount === 0) return 'empty'
-  return isCardStale(card) ? 'stale' : 'synced'
-}
-
 function cardStatusText(card: WorkflowSummary): string {
   if (!card.card) return t('aiCard.statusNone')
   if (card.nodeCount === 0) return t('aiCard.statusEmpty')
@@ -2018,8 +2016,15 @@ interface RequiredParam {
   fieldLabel: string
 }
 
-/** 按 node-spec 找出 AI 生成图里 required 且值为空（undefined/null/''/空数组）的字段 */
+/**
+ * 按 node-spec 找出 AI 生成图里 required 且值为空的字段。
+ * 模板里同一条消息会调用 3 次（判空 / 条数 / v-for），长会话反复遍历节点规格；
+ * result 对象引用稳定，用 WeakMap 缓存，随消息销毁自动回收。
+ */
+const requiredParamsCache = new WeakMap<AiWorkflowResult, RequiredParam[]>()
 function requiredParamsOf(result: AiWorkflowResult): RequiredParam[] {
+  const cached = requiredParamsCache.get(result)
+  if (cached) return cached
   const out: RequiredParam[] = []
   for (const node of result.graph.nodes) {
     const spec = getNodeSpec(node.type)
@@ -2036,6 +2041,7 @@ function requiredParamsOf(result: AiWorkflowResult): RequiredParam[] {
       if (empty) out.push({ nodeName: node.name, fieldLabel: field.label })
     }
   }
+  requiredParamsCache.set(result, out)
   return out
 }
 
@@ -2043,21 +2049,23 @@ function requiredParamsOf(result: AiWorkflowResult): RequiredParam[] {
 function buildCardHistory(card: WorkflowSummary): AiWorkflowTurn[] {
   const spec = card.card
   if (!spec) return []
-  const lines: string[] = [`【工作流卡片】业务目标：${spec.goal}`]
+  const lines: string[] = [t('chat.cardHistoryGoal', { goal: spec.goal })]
   if (spec.steps.length) {
-    lines.push('当前抽象步骤：')
+    lines.push(t('chat.cardHistorySteps'))
     spec.steps.forEach((step, index) => {
-      lines.push(`${index + 1}. ${step.title}${step.detail ? `（${step.detail}）` : ''}`)
+      lines.push(`${t('chat.cardHistoryStepItem', { n: index + 1, title: step.title })}${step.detail ? `（${step.detail}）` : ''}`)
     })
   } else {
-    lines.push('当前抽象步骤：尚无（请结合对话内容补齐）')
+    lines.push(t('chat.cardHistoryStepsEmpty'))
   }
   for (const doc of spec.docs.slice(0, 5)) {
-    lines.push(`参考文档《${doc.name}》：`)
+    lines.push(t('chat.cardHistoryDoc', { name: doc.name }))
     lines.push(doc.content.slice(0, 4_000))
   }
-  lines.push('请基于这张卡片继续：先修正 steps（覆盖回填，业务语言），再给出完整工作流。')
-  return [{ role: 'user', content: lines.join('\n') }]
+  lines.push(t('chat.cardHistoryContinue'))
+  // 协议单条 history ≤16000 字符（schemas zAiWorkflowTurn）；卡片文档最多 5×4000，
+  // 不截会把整次 generateWorkflow 请求卡在 IPC 校验层，表现为「AI 一直没反应」。
+  return [{ role: 'user', content: lines.join('\n').slice(0, 15_000) }]
 }
 
 /** 本次会话累计用量：所有带统计的成功回复轮求和；一轮都没有时隐藏统计条。cached=前缀缓存命中合计（>0 才在统计条显示） */
@@ -2104,7 +2112,7 @@ function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result))
-    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+    reader.onerror = () => reject(reader.error ?? new Error(t('chat.fileReadFailed')))
     reader.readAsDataURL(file)
   })
 }
@@ -2149,7 +2157,7 @@ async function onPasteFiles(event: ClipboardEvent): Promise<void> {
 
 /** 纯附件消息的气泡占位文本（协议 content ≥1 字符） */
 function attachmentsSummary(attachments: AiChatAttachment[]): string {
-  return attachments.map((a) => (a.kind === 'image' ? `[图片: ${a.name}]` : `[文件: ${a.name}]`)).join(' ')
+  return attachments.map((a) => (a.kind === 'image' ? t('chat.attachImage', { name: a.name }) : t('chat.attachFile', { name: a.name }))).join(' ')
 }
 
 async function send(overrideText?: string): Promise<void> {
@@ -2160,12 +2168,19 @@ async function send(overrideText?: string): Promise<void> {
   if (overrideText === undefined && composing.value) return
   // 编排画布模式：独立链路（modifyCanvas 产出完整画布 → diff 确认 → saveCanvas），不走工作流生成管线
   if (canvasMode.value && linkedProject.value) {
+    // 画布编辑链路不消费附件：不清空会让 chips 留在输入区，
+    // 下次普通发送把本轮附件误带上
     await canvasEditSend(text, linkedProject.value.id)
+    if (overrideText === undefined) {
+      input.value = ''
+      pendingFiles.value = []
+    }
     return
   }
   const card = selectedCard.value
   const skill = activeSkill.value
   turns.value.push({
+    id: newTurnId(),
     role: 'user',
     kind: 'text',
     content: text || attachmentsSummary(attachments),
@@ -2178,20 +2193,28 @@ async function send(overrideText?: string): Promise<void> {
     pendingFiles.value = []
   }
   pending.value = true
-  thinkingOpen.value = true
   // 本次调用的标识：主进程的流式思考增量与停止按钮都按它归属
-  const requestId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-  streaming.value = { requestId, reasoning: '', content: '', toolCalls: [] }
+  const requestId = beginStream()
   try {
     // 选中卡片且已有实现：带上当前草稿做增量修改（P1 模式）
+    // 草稿与卡片内容都以服务端实时读取为准：store 的 nodeCount/card 在跨窗口或 3s 新鲜度门内可能过期，
+    // 过期 nodeCount=0 会让 AI 拿不到现有图，从零生成覆盖用户已有修改。
     let currentGraph: AiGenerateCurrentGraph | undefined
-    if (card && card.nodeCount > 0) {
+    let cardForHistory = card
+    if (card) {
       const full = await api.workflow.get(card.id)
+      if (full?.card) cardForHistory = { ...card, card: full.card }
       const draft = full?.draft
       if (draft && draft.nodes.length) {
         currentGraph = {
-          nodes: draft.nodes.map((node) => ({ id: node.id, type: node.type, name: node.name, config: node.config })),
-          edges: draft.edges.map((edge) => ({ source: edge.source, target: edge.target }))
+          // 与 zAiGenerateWorkflow 的上限对齐：超限会被 zod 整次剥掉，表现为请求直接失败
+          nodes: draft.nodes.slice(0, 100).map((node) => ({ id: node.id, type: node.type, name: node.name, config: node.config })),
+          edges: draft.edges.slice(0, 300).map((edge) => ({
+            source: edge.source,
+            target: edge.target,
+            ...(edge.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
+            ...(edge.targetHandle ? { targetHandle: edge.targetHandle } : {})
+          }))
         }
       }
     }
@@ -2199,7 +2222,7 @@ async function send(overrideText?: string): Promise<void> {
     // 新图并接到数据流上；选中卡片时保留全部（buildCardHistory + currentGraph 已锚定上下文）
     const scopedTurns = card ? turns.value : turns.value.filter((turn) => !turn.targetCardId)
     // buildHistory 内部裁到最近 29 轮；加上卡片上下文 1 条，总长落在协议 history ≤ 30 之内
-    const history = [...(card ? buildCardHistory(card) : []), ...buildHistory(scopedTurns)].slice(-30)
+    const history = [...(cardForHistory ? buildCardHistory(cardForHistory) : []), ...buildHistory(scopedTurns)].slice(-30)
     // 滚动摘要（P1-1）：溢出 = 被历史窗口裁掉的早期合格轮次。本轮带现有摘要（可能滞后），
     // 溢出新增达阈值时后台增量刷新供后续轮使用 —— 摘要与发送并行，互不阻塞。
     const overflowTurns: HistoryTurn[] = splitOverflow(scopedTurns).overflow
@@ -2211,7 +2234,7 @@ async function send(overrideText?: string): Promise<void> {
       if (lastUserIdx >= 0) {
         history[lastUserIdx] = {
           ...history[lastUserIdx],
-          content: `【技能：${t(skill.titleKey)}】${skill.prompt}\n\n用户输入：${history[lastUserIdx].content}`
+          content: t('chat.skillInject', { skill: t(skill.titleKey), prompt: t(skill.promptKey), input: String(history[lastUserIdx].content) })
         }
       }
     }
@@ -2234,6 +2257,7 @@ async function send(overrideText?: string): Promise<void> {
     })
     const result = reply.result
     turns.value.push({
+      id: newTurnId(),
       role: 'assistant',
       kind: 'result',
       content: result.summary,
@@ -2254,18 +2278,16 @@ async function send(overrideText?: string): Promise<void> {
         : {})
     })
   } catch (error) {
-    turns.value.push({ role: 'assistant', kind: 'text', content: toIpcMessage(error), failed: true })
+    turns.value.push({ id: newTurnId(), role: 'assistant', kind: 'text', content: toIpcMessage(error), failed: true })
   } finally {
     pending.value = false
-    streaming.value = null
+    endStream()
   }
 }
 
 /** 停止按钮：掐断主进程生成；generateWorkflow 随即 reject，走失败分支收尾 */
 async function stopGeneration(): Promise<void> {
-  const id = streaming.value?.requestId
-  if (!id) return
-  await api.ai.stopChat(id).catch(() => undefined)
+  await stopStream()
 }
 
 /* —— 历史消息操作：复制 / 编辑 / 重新发送 —— */
@@ -2397,6 +2419,7 @@ async function repairTurn(turn: ChatTurn, turnIndex: number): Promise<void> {
   try {
     const result = await api.ai.repairWorkflow({
       workflowId,
+      ...(probeRunIdOf(turn, turnIndex) ? { runId: probeRunIdOf(turn, turnIndex) } : {}),
       ...(chatModelId.value ? { model: chatModelId.value } : {})
     })
     const full = await api.workflow.get(workflowId)
@@ -2453,8 +2476,7 @@ async function confirmRepair(): Promise<void> {
     await workflowStore.refresh()
     ui.toast(t('aiWorkflow.repairApplied'), 'success')
     // 自愈闭环的最后一步：立即用同一条试运行探针验证修复
-    const probe = runProbe.value
-    if (probe && probe.turnIndex === state.turnIndex) {
+    if (probeMatches(state.turn, state.turnIndex)) {
       void testRun(state.turn, state.turnIndex)
     }
   } catch (error) {
@@ -2528,6 +2550,9 @@ async function createWorkflow(turn: ChatTurn): Promise<void> {
 /** 内嵌试运行状态（会话级单例：同一时间只探一轮） */
 const runProbe = ref<{
   turnIndex: number
+  /** 绑定会话与工作流：切会话/重发后数组下标失去意义，靠这两项防止把探针显示到错误的轮次 */
+  sessionId: string
+  workflowId: string
   runId: string
   status: 'running' | 'success' | 'failed' | 'stopped'
   output: string | null
@@ -2538,6 +2563,26 @@ const diagnosing = ref(false)
 const repairing = ref(false)
 /** 试运行/诊断/AI 修复进行中：相关按钮统一禁用 */
 const probing = computed(() => runProbe.value?.status === 'running' || diagnosing.value || repairing.value)
+
+/** 探针是否属于该轮：数组下标 + 会话 + 工作流三重绑定（旧持久化的探针缺绑定则不匹配） */
+function probeMatches(turn: ChatTurn, turnIndex: number): boolean {
+  const probe = runProbe.value
+  return (
+    !!probe &&
+    probe.turnIndex === turnIndex &&
+    probe.sessionId === activeId.value &&
+    probe.workflowId === turn.workflowId &&
+    !!probe.runId
+  )
+}
+
+/** 该轮对应的运行 id：修复/诊断必须针对同一次运行，不能拿「最近一次失败」碰运气 */
+function probeRunIdOf(turn: ChatTurn, turnIndex?: number): string | undefined {
+  const probe = runProbe.value
+  if (!probe || !probe.runId || probe.sessionId !== activeId.value || probe.workflowId !== turn.workflowId) return undefined
+  if (turnIndex !== undefined && probe.turnIndex !== turnIndex) return undefined
+  return probe.runId
+}
 
 /** 探针状态行文案（成功时附带耗时） */
 const runProbeLabel = computed(() => {
@@ -2575,7 +2620,16 @@ function probeOutputOf(events: RunNodeEvent[]): string | null {
 async function testRun(turn: ChatTurn, turnIndex: number): Promise<void> {
   const workflowId = turn.workflowId
   if (!workflowId || probing.value) return
-  runProbe.value = { turnIndex, runId: '', status: 'running', output: null, error: null, durationMs: null }
+  runProbe.value = {
+    turnIndex,
+    sessionId: activeId.value,
+    workflowId,
+    runId: '',
+    status: 'running',
+    output: null,
+    error: null,
+    durationMs: null
+  }
   try {
     const { runId } = await api.run.start({ workflowId, isTest: true, headless: true })
     const probe = runProbe.value
@@ -2583,7 +2637,15 @@ async function testRun(turn: ChatTurn, turnIndex: number): Promise<void> {
     for (let i = 0; i < 250; i++) {
       await new Promise((resolve) => setTimeout(resolve, 1200))
       const current = runProbe.value
-      if (!current || current.turnIndex !== turnIndex || current.runId !== runId) return
+      if (
+        !current ||
+        current.turnIndex !== turnIndex ||
+        current.runId !== runId ||
+        current.sessionId !== activeId.value ||
+        current.workflowId !== workflowId
+      ) {
+        return
+      }
       const detail = await api.log.detail(runId).catch(() => null)
       const record = detail?.record
       if (!record) continue
@@ -2601,13 +2663,13 @@ async function testRun(turn: ChatTurn, turnIndex: number): Promise<void> {
       return
     }
     const timedOut = runProbe.value
-    if (timedOut?.turnIndex === turnIndex) {
+    if (timedOut?.turnIndex === turnIndex && timedOut.sessionId === activeId.value && timedOut.workflowId === workflowId) {
       timedOut.status = 'failed'
       timedOut.error = t('aiWorkflow.runTimeout')
     }
   } catch (error) {
     const probe = runProbe.value
-    if (probe?.turnIndex === turnIndex) {
+    if (probe?.turnIndex === turnIndex && probe.sessionId === activeId.value && probe.workflowId === workflowId) {
       probe.status = 'failed'
       probe.error = toIpcMessage(error)
     }
@@ -2629,11 +2691,12 @@ async function diagnoseTurn(turn: ChatTurn): Promise<void> {
     // 诊断与生成走同一个模型选择（聊天页胶囊）；空串=跟随设置默认
     const answer = await api.ai.diagnoseRun({
       workflowId,
+      ...(probeRunIdOf(turn) ? { runId: probeRunIdOf(turn) } : {}),
       ...(chatModelId.value ? { model: chatModelId.value } : {})
     })
-    turns.value.push({ role: 'assistant', kind: 'text', content: answer })
+    turns.value.push({ id: newTurnId(), role: 'assistant', kind: 'text', content: answer })
   } catch (error) {
-    turns.value.push({ role: 'assistant', kind: 'text', content: toIpcMessage(error), failed: true })
+    turns.value.push({ id: newTurnId(), role: 'assistant', kind: 'text', content: toIpcMessage(error), failed: true })
   } finally {
     diagnosing.value = false
   }
@@ -2725,12 +2788,52 @@ async function onCardRemove(): Promise<void> {
   removeConfirmId.value = null
   if (!id) return
   try {
-    await workflowStore.remove(id)
+    const result = await workflowStore.remove(id)
+    if (!result.removed) {
+      // service 层引用防线：被项目画布引用时不删除且不抛错——转二级确认（连带移除画布引用节点）
+      forceRemoveNames.value = result.blockedBy.join('、')
+      forceRemoveId.value = id
+      return
+    }
     if (selectedCardId.value === id) selectedCardId.value = null
     await workflowStore.refresh()
     ui.toast(t('aiCard.removedToast'), 'success')
   } catch (error) {
     ui.toast(t('aiCard.removeFailed'), 'danger', toIpcMessage(error))
+  }
+}
+
+/** 强制删除：先从所有引用该工作流的项目画布移除对应节点（连带连线），引用清空后再删本体 */
+async function confirmForceRemove(): Promise<void> {
+  const id = forceRemoveId.value
+  if (!id || forceRemoveBusy.value) return
+  forceRemoveBusy.value = true
+  try {
+    const projects = await api.project.list()
+    for (const p of projects) {
+      const full = await api.project.get(p.id)
+      if (!full) continue
+      const kept = full.canvas.nodes.filter((n) => !(n.kind === 'workflow' && n.workflowId === id))
+      if (kept.length === full.canvas.nodes.length) continue
+      const keys = new Set(kept.map((n) => n.nodeKey))
+      await api.project.saveCanvas(p.id, {
+        nodes: kept,
+        edges: full.canvas.edges.filter((e) => keys.has(e.source) && keys.has(e.target))
+      })
+    }
+    const result = await workflowStore.remove(id)
+    if (!result.removed) {
+      ui.toast(t('aiCard.removeBlocked'), 'warning', result.blockedBy.join('、'))
+      return
+    }
+    if (selectedCardId.value === id) selectedCardId.value = null
+    await workflowStore.refresh()
+    ui.toast(t('aiCard.removedToast'), 'success')
+  } catch (error) {
+    ui.toast(t('aiCard.removeFailed'), 'danger', toIpcMessage(error))
+  } finally {
+    forceRemoveBusy.value = false
+    forceRemoveId.value = null
   }
 }
 

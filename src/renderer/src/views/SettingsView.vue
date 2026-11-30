@@ -4,7 +4,6 @@
  */
 import ContextBar from '@/components/shell/ContextBar.vue'
 import UiButton from '@/ui/UiButton.vue'
-import UiChip from '@/ui/UiChip.vue'
 import UiField from '@/ui/UiField.vue'
 import UiInput from '@/ui/UiInput.vue'
 import UiSelect from '@/ui/UiSelect.vue'
@@ -291,9 +290,8 @@ const mcpSaving = ref(false)
 const mcpStatus = computed(() => settings.appInfo?.mcp ?? null)
 const mcpRunning = computed(() => Boolean(mcpStatus.value?.running))
 const mcpToken = computed(() => settings.settings?.mcp?.token ?? '')
-const mcpEndpoint = computed(
-  () => 'http://127.0.0.1:' + (Math.round(Number(mcpPortInput.value)) || 39315) + '/mcp'
-)
+// 展示与保存必须共用同一个归一化函数：否则输入 100 时界面显示 :100、实际存 1024
+const mcpEndpoint = computed(() => 'http://127.0.0.1:' + mcpPortNumber() + '/mcp')
 
 function mcpPortNumber(): number {
   return Math.min(65535, Math.max(1024, Math.round(Number(mcpPortInput.value)) || 39315))

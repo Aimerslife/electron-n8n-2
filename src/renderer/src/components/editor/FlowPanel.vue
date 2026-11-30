@@ -161,7 +161,8 @@ const structureKey = computed(() => {
 })
 
 watch(structureKey, syncFlow, { immediate: true })
-watch(() => props.statuses, patchStatuses, { deep: true })
+/** 宿主的 nodeStatuses 是 computed 每次生成的新 map（引用替换），浅 watch 足够 */
+watch(() => props.statuses, patchStatuses)
 watch(() => props.selectedId, patchStatuses)
 
 /** fit：宿主（循环体面板）在节点测量完成后再框一次视口，避免只露出半截 */

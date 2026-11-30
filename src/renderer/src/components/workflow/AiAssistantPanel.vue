@@ -278,14 +278,13 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import type {
   AiGenerateWorkflowPayload,
-  AiWorkflowResult,
   AiWorkflowTurn
 } from '@shared/api'
 import { EVENT_CH } from '@shared/channels'
 import type { WorkflowGraph, WorkflowNode, WorkflowType } from '@shared/types'
 import { api, onEvent } from '@/lib/api'
 import { buildHistory, toIpcMessage } from '@/lib/ai-chat'
-import { diffGraphs, type GraphDiff } from '@/lib/ai-diff'
+import { diffGraphs } from '@/lib/ai-diff'
 import { useUiStore } from '@/stores/ui'
 import { useAiPanelStore, type AiPanelTurn } from '@/stores/ai-panel'
 import UiButton from '@/ui/UiButton.vue'
@@ -518,7 +517,7 @@ async function send(): Promise<void> {
     } else if (isEditor.value) {
       // 画布问答：围绕当前图与选中节点，不改动数据
       const graph = props.getGraph?.()
-      if (!graph) throw new Error('画布尚未就绪')
+      if (!graph) throw new Error(t('aiWorkflow.canvasNotReady'))
       const answer = await api.ai.askContext({
         question: text,
         workflowName: props.workflowName ?? '',

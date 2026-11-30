@@ -41,7 +41,6 @@ import UiIconButton from '@/ui/UiIconButton.vue'
 import UiToggle from '@/ui/UiToggle.vue'
 import UiDialog from '@/ui/UiDialog.vue'
 import UiStatusDot from '@/ui/UiStatusDot.vue'
-import UiEmpty from '@/ui/UiEmpty.vue'
 import UiIcon from '@/ui/UiIcon.vue'
 import type { IconName } from '@/ui/icons'
 import type { Crumb } from '@/ui/breadcrumb'
@@ -949,7 +948,7 @@ function onCredentialChange(value: string): void {
 const credentialEditingId = ref<string | null>(null)
 
 function openCredentialDialog(): void {
-  let site = ''
+  let site: string
   try {
     site = targetUrl.value ? new URL(targetUrl.value).host : ''
   } catch {

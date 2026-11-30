@@ -156,9 +156,6 @@ const pinnedKeys = computed<string[]>(() =>
   store.canvas.nodes.filter((node) => pins.isPinned(projectId.value, node.nodeKey)).map((node) => node.nodeKey)
 )
 
-/** 当前选中节点的钉住信息（检查器展示数据来源 run_xxx @ 时间） */
-const selectedPin = computed(() => (selectedKey.value ? pins.get(projectId.value, selectedKey.value) : null))
-
 /**
  * 钉住/取消钉住一个节点。钉住的数据源固定取项目最近一次测试运行
  * （store.project.lastTestRunId，主进程只在测试成功后回写）：
@@ -181,7 +178,11 @@ function togglePin(nodeKey: string): void {
 }
 provide('project:toggle-pin', togglePin)
 
-const running = computed(() => runStatus.value === 'running')
+/**
+ * 运行锁：本次画布发起的运行（测试/正式）或同项目在别处（Dashboard/cron）发起的正式运行，
+ * 都按「运行中」处理——画布编辑、发布、导出、再次运行在此期间全部收起。
+ */
+const running = computed(() => runStatus.value === 'running' || run.isProjectBusy(store.project?.id))
 const failedSteps = computed(() => steps.value.filter((step) => step.status === 'failed'))
 
 const statusLabel = computed(() => {
@@ -260,6 +261,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   offRunEvent?.()
   offRunEvent = null
+  if (undoTimer) {
+    clearTimeout(undoTimer)
+    undoTimer = null
+  }
 })
 
 watch(projectId, () => void load())
@@ -395,7 +400,27 @@ function pushUndo(): void {
   if (undoStack.length > MAX_UNDO) undoStack.shift()
 }
 
-/** 画布任何结构变更（含循环体内部）后压快照；撤销恢复引发的写入跳过 */
+/** 高频变更（拖动 position 等）合并：静默 UNDO_DEBOUNCE_MS 后只压最终一份快照 */
+const UNDO_DEBOUNCE_MS = 300
+let undoTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleUndo(): void {
+  if (undoTimer) clearTimeout(undoTimer)
+  undoTimer = setTimeout(() => {
+    undoTimer = null
+    pushUndo()
+  }, UNDO_DEBOUNCE_MS)
+}
+
+/** 把尚未落栈的待定变更立即压入（撤销前调用，保证 Ctrl+Z 回到紧邻的前一状态） */
+function flushUndo(): void {
+  if (!undoTimer) return
+  clearTimeout(undoTimer)
+  undoTimer = null
+  pushUndo()
+}
+
+/** 画布任何结构变更（含循环体内部）后调度压快照；撤销恢复引发的写入跳过 */
 watch(
   () => store.canvas,
   () => {
@@ -403,19 +428,24 @@ watch(
       undoSkip = false
       return
     }
-    pushUndo()
+    scheduleUndo()
   },
   { deep: true }
 )
 
 /** load / 切换项目后重置撤销栈：当前画布即「初始状态」 */
 function resetUndo(): void {
+  if (undoTimer) {
+    clearTimeout(undoTimer)
+    undoTimer = null
+  }
   undoStack.length = 0
   undoSkip = false
   pushUndo()
 }
 
 function undo(): void {
+  flushUndo()
   if (undoStack.length <= 1) return
   undoStack.pop()
   const snap = undoStack[undoStack.length - 1]
@@ -779,39 +809,54 @@ async function runExport(): Promise<void> {
       </div>
 
       <template #actions>
-        <UiIconButton icon="download" size="sm" :title="t('project.view.exportTitle')" @click="exportOpen = true" />
-        <UiIconButton icon="sidebar" size="sm" 
-          :title="t('project.view.palette')" @click="paletteOpen = !paletteOpen" />
+        <UiIconButton icon="download" size="sm" :disabled="running"
+          :title="running ? t('project.view.runLockTitle') : t('project.view.exportTitle')" @click="exportOpen = true" />
+        <UiIconButton icon="sidebar" size="sm" :disabled="running"
+          :title="running ? t('project.view.runLockTitle') : t('project.view.palette')" @click="paletteOpen = !paletteOpen" />
         <UiIconButton :icon="outputOpen ? 'angle-double-down' : 'angle-double-up'" size="sm"
           :title="t('project.view.outputPanel')" @click="outputOpen = !outputOpen" />
-        <UiButton variant="secondary" size="sm" icon="box" :disabled="!store.canPublish" :loading="store.publishing"
-          :title="store.canPublish
-              ? (store.status === 'published' ? t('project.view.republishTitle') : t('project.view.publishTitle'))
-              : t('project.view.publishDisabled')
+        <UiButton variant="secondary" size="sm" icon="box" :disabled="!store.canPublish || running" :loading="store.publishing"
+          :title="running
+              ? t('project.view.runLockTitle')
+              : store.canPublish
+                ? (store.status === 'published' ? t('project.view.republishTitle') : t('project.view.publishTitle'))
+                : t('project.view.publishDisabled')
             " @click="publish">
           {{ store.status === 'published' ? t('project.view.republish') : t('editor.common.publish') }}
         </UiButton>
         <UiButton variant="secondary" size="sm" icon="play-circle" :disabled="store.status !== 'published' || running"
-          :title="store.status === 'published'
-              ? t('project.view.formalTitle')
-              : t('project.view.formalDisabled')
-            " @click="formalRun">
+          :loading="running" :title="running ? t('project.view.runLockTitle') : t('project.view.formalTitle')"
+          @click="formalRun">
           {{ t('project.view.formalRun') }}
         </UiButton>
         <div
           class="mr-[6px] inline-flex select-none items-center gap-[6px] whitespace-nowrap text-[11px] text-2"
+          :class="running && 'opacity-50'"
           :title="t('editor.common.browserWindowHint')"
         >
-          <UiToggle :model-value="!runHeadless" @update:model-value="runHeadless = !$event" />
+          <UiToggle :model-value="!runHeadless" :disabled="running" @update:model-value="runHeadless = !$event" />
           <span>{{ t('editor.common.browserWindow') }}</span>
         </div>
-        <UiButton variant="primary" size="sm" icon="play" :loading="running" @click="testRun()">
+        <UiButton variant="primary" size="sm" icon="play" :loading="running" :disabled="running"
+          :title="running ? t('project.view.runLockTitle') : undefined" @click="testRun()">
           {{ t('editor.common.testRun') }}
         </UiButton>
       </template>
     </ContextBar>
 
     <div class="relative flex flex-1 min-h-0">
+      <!-- 运行锁：覆盖画布/检查器/输出面板，运行结束前阻止编辑与再次运行 -->
+      <div v-if="running" class="absolute inset-0 z-50 flex items-center justify-center bg-[var(--surface-scrim)] backdrop-blur-[2px]"
+        role="status" aria-live="polite">
+        <div class="flex w-[340px] flex-col items-center gap-[10px] rounded-[var(--r-card)] border border-hairline bg-surface px-[24px] py-[22px] text-center">
+          <UiIcon name="spinner" class="animate-spin text-[26px] text-1" />
+          <p class="m-0 text-[14px] font-600 text-1">{{ t('project.view.runLockTitle') }}</p>
+          <p class="m-0 text-[11px] leading-[1.6] text-3">{{ t('project.view.runLockHint') }}</p>
+          <p v-if="activeRunId && run.currentNodes[activeRunId]" class="m-0 text-[11px] text-2">
+            {{ t('project.view.runLockNode', { name: run.currentNodes[activeRunId] }) }}
+          </p>
+        </div>
+      </div>
       <!-- 循环体编辑覆盖层：覆盖画布三列，返回后保持外层视口与选中状态 -->
       <ControlBodyEditor v-if="bodyEditingKey" :for-key="bodyEditingKey" :steps="steps" @close="closeBodyEditor" />
       <!-- 工作流库：PrimeVue v5 Sidebar 左侧停靠栏（组合式 Spacer/Aside/Panel），收起时滑出并让出宽度 -->

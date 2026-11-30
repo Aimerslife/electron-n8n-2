@@ -4,6 +4,7 @@
  * M3 的「新建工作流」也在这里落地（统一入口 + 类型选择）。
  */
 import ContextBar from '@/components/shell/ContextBar.vue'
+import { createFreshnessGate } from '@/lib/freshness'
 import UiButton from '@/ui/UiButton.vue'
 import UiChip from '@/ui/UiChip.vue'
 import UiInput from '@/ui/UiInput.vue'
@@ -43,10 +44,22 @@ const { t } = useI18n()
  */
 const glowTick = ref(0)
 let glowClock: number | undefined
-onMounted(() => {
+/**
+ * KeepAlive 失活不会触发 onUnmounted——荧光时钟若只随卸载清理，
+ * 切走后仍每 3s 空转一次响应式更新。失活即停、激活恢复。
+ */
+function startGlowClock(): void {
+  if (glowClock !== undefined) return
   glowClock = window.setInterval(() => glowTick.value++, 3000)
-})
-onUnmounted(() => window.clearInterval(glowClock))
+}
+function stopGlowClock(): void {
+  window.clearInterval(glowClock)
+  glowClock = undefined
+}
+onMounted(() => startGlowClock())
+onActivated(() => startGlowClock())
+onDeactivated(() => stopGlowClock())
+onUnmounted(() => stopGlowClock())
 
 const glowWorkflowIds = computed(() => {
   void glowTick.value
@@ -239,26 +252,6 @@ function runStatusLabel(status: string): string {
 
 /** 目录筛选（M3）：'all' = 全部，'__none__' = 未分类，其余为目录名 */
 const activeFolder = ref('all')
-
-/** 目录选项直接从已加载的工作流里推导，不需要额外的「目录表」接口 */
-const folderOptions = computed(() => {
-  const counts = new Map<string, number>()
-  let uncategorized = 0
-  for (const item of store.summaries) {
-    if (item.folder) counts.set(item.folder, (counts.get(item.folder) ?? 0) + 1)
-    else uncategorized += 1
-  }
-  const options = [
-    { value: 'all', label: t('workspace.folders.all'), count: store.summaries.length },
-    ...[...counts.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'))
-      .map(([name, count]) => ({ value: name, label: name, count }))
-  ]
-  if (uncategorized) {
-    options.push({ value: '__none__', label: t('workspace.folders.uncategorized'), count: uncategorized })
-  }
-  return options
-})
 
 /* ---------------- 列表排序：类型（默认）/ 时间 / 名称 ---------------- */
 /** UiSegmented 的 v-model 契约是 string，不收窄为字面量联合（见 HttpEditor 同款注释） */
@@ -634,7 +627,11 @@ onMounted(() => store.refresh())
  * 页面被 KeepAlive 缓存（App.vue 里 max=12）：再次进入不会触发 onMounted，
  * 新建 / 导入的项目会一直不出现。每次激活都重拉一次列表。
  */
-onActivated(() => void store.refresh())
+const activationFresh = createFreshnessGate()
+onActivated(() => {
+  // 3s 新鲜度门：快速来回切页不重拉（事件订阅已保持数据更新），仅兜底刷新
+  if (activationFresh()) void store.refresh()
+})
 
 function setFilter(value: WorkflowType | 'all'): void {
   store.filter = value

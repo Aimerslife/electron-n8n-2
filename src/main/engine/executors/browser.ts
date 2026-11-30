@@ -811,7 +811,7 @@ export const browserCheckExecutor: NodeExecutor = {
     const timeout = numeric(node.config.timeoutMs, 3000)
 
     let ok = false
-    let detail = ''
+    let detail: string
     let selector = ''
     try {
       // 选择器可能引用上游数据：解析失败同样只是「不满足」，不能把检测变成运行失败
@@ -843,6 +843,8 @@ export const browserCheckExecutor: NodeExecutor = {
         detail = ok ? '元素可见' : '元素不可见'
       }
     } catch (error) {
+      // 运行中止不是「不满足」：吞掉会把停止中的节点记成 success，界面与运行状态打架
+      if (ctx.signal.aborted) throw error
       // 页面跳转中等瞬时错误一律按「不满足」处理：检测本身不该把整次运行打断
       ok = false
       detail = error instanceof Error ? error.message : String(error)
@@ -1122,7 +1124,7 @@ export const browserScreenshotExecutor: NodeExecutor = {
  */
 function safeFileName(raw: string, fallback: string): string {
   const name = basename(raw.replace(/\\/g, '/'))
-    .replace(/[<>:"|?*\u0000-\u001f]/g, '_')
+    .replace(/[<>:"|?*\u0000-\u001f]/g, '_') // eslint-disable-line no-control-regex -- 剔除控制字符正是本函数职责
     .replace(/^\.+/, '')
     .trim()
   return name && name !== '.' ? name : fallback
@@ -1136,17 +1138,26 @@ export const browserDownloadExecutor: NodeExecutor = {
     const page = await acquirePage(ctx)
     const timeout = numeric(node.config.timeoutMs, 60_000)
     const downloadPromise = page.waitForEvent('download', { timeout })
-    const resolved = await resolveLocator(page, node.config, selectorOf(ctx, node.config.selector), {
-      timeoutMs: timeout,
-      nth: nthOf(ctx, node.config)
-    })
-    noteResolution(ctx, node, resolved)
+    // 点击失败时 waitForEvent 仍在后台等：不接管它的 rejection 会变成未处理异常，
+    // 并残留一个等待器直到超时。统一在 catch/finally 里吞掉落败的等待。
+    downloadPromise.catch(() => undefined)
     try {
-      await resolved.locator.click({ timeout })
+      const resolved = await resolveLocator(page, node.config, selectorOf(ctx, node.config.selector), {
+        timeoutMs: timeout,
+        nth: nthOf(ctx, node.config)
+      })
+      noteResolution(ctx, node, resolved)
+      try {
+        await resolved.locator.click({ timeout })
+      } catch (error) {
+        if (!isOverlayBlock(error)) throw error
+        await sweepPopups(ctx, page, '下载点击被浮层遮挡')
+        await resolved.locator.click({ timeout })
+      }
     } catch (error) {
-      if (!isOverlayBlock(error)) throw error
-      await sweepPopups(ctx, page, '下载点击被浮层遮挡')
-      await resolved.locator.click({ timeout })
+      // 点击/定位失败时主动取消等待器（Playwright 没有 cancel：吞掉 rejection 即可）
+      await downloadPromise.catch(() => undefined)
+      throw error
     }
     const download = await downloadPromise
     const dir = join(ctx.downloadDir, 'downloads')

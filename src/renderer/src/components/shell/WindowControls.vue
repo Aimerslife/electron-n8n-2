@@ -9,6 +9,7 @@
  * macOS 交给系统红绿灯，组件自身直接不渲染。
  */
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import { api } from '@/lib/api'
@@ -16,6 +17,7 @@ import UiIcon from '@/ui/UiIcon.vue'
 
 const settings = useSettingsStore()
 const ui = useUiStore()
+const { t } = useI18n()
 
 const isMac = computed(() => settings.appInfo?.platform === 'darwin')
 
@@ -26,12 +28,12 @@ const BTN_CLASS =
 
 <template>
   <div v-if="!isMac" class="flex flex-none items-stretch">
-    <button :class="BTN_CLASS" title="最小化" type="button" @click="api.window.minimize()">
+    <button :class="BTN_CLASS" :title="t('titlebar.minimize')" type="button" @click="api.window.minimize()">
       <UiIcon name="minus" />
     </button>
     <button
       :class="BTN_CLASS"
-      :title="ui.maximized ? '向下还原' : '最大化'"
+      :title="ui.maximized ? t('titlebar.restore') : t('titlebar.maximize')"
       type="button"
       @click="api.window.toggleMaximize()"
     >
@@ -40,7 +42,7 @@ const BTN_CLASS =
     <!-- 关闭：用 Ink 表达「最强反馈」，不引入红色 -->
     <button
       :class="[BTN_CLASS, 'hover:!bg-[var(--surface-inverse)] hover:!text-[var(--text-inverse)]']"
-      title="关闭"
+      :title="t('titlebar.close')"
       type="button"
       @click="api.window.close()"
     >

@@ -20,6 +20,7 @@
  * 调度开关（cron 不再自动触发）。
  */
 import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { CronExpressionParser, type CronExpression } from 'cron-parser'
 import type { Project } from '@shared/types'
 import { api } from '@/lib/api'
@@ -31,12 +32,14 @@ const emit = defineEmits<{
   open: [{ projectId: string }]
 }>()
 
-/** 时间窗口选项：分钟级，专门用来看「实例之间是否会撞车」 */
+const { t } = useI18n()
+
+/** 时间窗口选项：分钟级，专门用来看「实例之间是否会撞车」（label 存词条键） */
 const WINDOW_OPTIONS = [
-  { label: '5分', ms: 5 * 60_000 },
-  { label: '10分', ms: 10 * 60_000 },
-  { label: '20分', ms: 20 * 60_000 },
-  { label: '30分', ms: 30 * 60_000 }
+  { labelKey: 'runTimeline.window5m', ms: 5 * 60_000 },
+  { labelKey: 'runTimeline.window10m', ms: 10 * 60_000 },
+  { labelKey: 'runTimeline.window20m', ms: 20 * 60_000 },
+  { labelKey: 'runTimeline.window30m', ms: 30 * 60_000 }
 ] as const
 
 /** 刻度步长候选：取「窗口内 ≤5 格」的最细步长，保证 4~5 个刻度不拥挤 */
@@ -114,7 +117,7 @@ const lanes = computed<Lane[]>(() => {
     const expr = project.cronExpr?.trim()
     if (!expr) continue
 
-    let parser: CronExpression | null = null
+    let parser: CronExpression | null
     try {
       parser = CronExpressionParser.parse(
         expr,
@@ -275,15 +278,19 @@ function formatClock(ts: number, withSeconds = false): string {
 /** 泳道标签副文本：有未来触发点 →「下次触发 hh:mm:ss」；纯运行中（窗口内无后续触发）→「运行中」 */
 function laneSubtitle(lane: Lane): string {
   for (const item of lane.items) {
-    if (!item.isRun) return `下次触发 ${formatClock(item.ts, true)}`
+    if (!item.isRun) return t('runTimeline.laneNext', { time: formatClock(item.ts, true) })
   }
-  return '运行中（窗口内暂无下一次计划触发）'
+  return t('runTimeline.laneRunning')
 }
 
 /** 横条悬浮说明：运行中标记与计划触发点分别描述 */
 function barTitle(lane: Lane, item: OccurrenceItem): string {
-  if (item.isRun) return `${lane.name} · 正在运行 · 点击微调排期`
-  return `${lane.name} · ${item.isNext ? '下次触发' : '计划触发'} · ${formatClock(item.ts, true)} · 点击微调排期`
+  if (item.isRun) return t('runTimeline.barRunning', { name: lane.name })
+  return t('runTimeline.barPlan', {
+    name: lane.name,
+    kind: item.isNext ? t('runTimeline.nextTrigger') : t('runTimeline.planTrigger'),
+    time: formatClock(item.ts, true)
+  })
 }
 
 /* ---------------- 排期微调面板 ---------------- */
@@ -392,29 +399,30 @@ defineExpose({ reload: loadProjects })
 </script>
 
 <template>
-  <section class="flex w-full flex-col gap-[8px]" aria-label="实例排期时序图">
+  <section class="flex w-full flex-col gap-[8px]" :aria-label="t('runTimeline.ariaTitle')">
     <header class="flex items-center justify-between gap-[10px] border-b border-[var(--border-default)] pb-[8px]">
       <div class="min-w-0">
-        <h3 class="m-0 text-[12.5px] font-500 text-[var(--text-primary)]">实例排期时序</h3>
-        <p class="m-0 mt-[3px] text-[10.5px] text-[var(--text-tertiary)]">
-          未来{{ activeWindow.label }} · {{ lanes.length }} 个运行中的定时实例 · 峰值并发
-          <b class="font-600" :class="peakConcurrency >= 2 ? 'text-[var(--state-warning)]' : ''">{{
-            peakConcurrency }}</b>
-          · 点横条微调排期
-        </p>
+        <h3 class="m-0 text-[12.5px] font-500 text-[var(--text-primary)]">{{ t('runTimeline.title') }}</h3>
+        <i18n-t keypath="runTimeline.headerSummary" tag="p" class="m-0 mt-[3px] block text-[10.5px] text-[var(--text-tertiary)]">
+          <template #win>{{ t(activeWindow.labelKey) }}</template>
+          <template #count>{{ lanes.length }}</template>
+          <template #peak>
+            <b class="font-600" :class="peakConcurrency >= 2 ? 'text-[var(--state-warning)]' : ''">{{ peakConcurrency }}</b>
+          </template>
+        </i18n-t>
       </div>
 
       <div class="flex flex-none items-center gap-[6px]">
         <!-- 窗口切换：小窗口放大看撞车细节，大窗口看排期全貌 -->
         <div class="flex items-center gap-[2px] rounded-[var(--r-field)] border border-[var(--border-default)] p-[2px]"
-          role="group" aria-label="时间窗口">
+          role="group" :aria-label="t('runTimeline.now')">
           <button v-for="option in WINDOW_OPTIONS" :key="option.ms" type="button"
             class="h-[20px] rounded-[calc(var(--r-field)-2px)] px-[7px] text-[10px] transition-colors"
             :class="option.ms === windowMs
               ? 'bg-[var(--surface-inverse)] text-[var(--text-inverse)]'
               : 'text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]'" :aria-pressed="option.ms === windowMs"
             @click="selectWindow(option.ms)">
-            {{ option.label }}
+            {{ t(option.labelKey) }}
           </button>
         </div>
 
@@ -422,14 +430,14 @@ defineExpose({ reload: loadProjects })
           class="inline-flex h-[24px] items-center gap-[4px] rounded-[var(--r-field)] border border-[var(--border-default)] px-[8px] text-[10.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           :disabled="loading" @click="loadProjects">
           <UiIcon name="refresh" size="11" />
-          刷新
+          {{ t('runTimeline.refresh') }}
         </button>
       </div>
     </header>
 
     <!-- 时间刻度：左端即当前时刻，向右排未来 -->
     <div class="relative h-[12px]">
-      <span class="absolute left-0 top-0 font-[var(--font-mono)] text-[9px] text-[var(--text-secondary)]">现在</span>
+      <span class="absolute left-0 top-0 font-[var(--font-mono)] text-[9px] text-[var(--text-secondary)]">{{ t('runTimeline.now') }}</span>
       <span v-for="tick in ticks" :key="tick.left"
         class="absolute top-0 -translate-x-1/2 font-[var(--font-mono)] text-[9px] text-[var(--text-tertiary)] whitespace-nowrap"
         :style="{ left: `${tick.left}%` }">{{ tick.label }}</span>
@@ -455,10 +463,10 @@ defineExpose({ reload: loadProjects })
           <button type="button"
             class="inline-flex h-[20px] flex-none items-center gap-[3px] rounded-[var(--r-field)] border border-[var(--border-default)] px-[7px] text-[10px] text-[var(--text-tertiary)] opacity-0 transition-all hover:border-[var(--state-danger)] hover:text-[var(--state-danger)] group-hover:opacity-100"
             :disabled="disarming === lane.projectId"
-            :title="`停止 ${lane.name} 的自动运行（不再按 cron 自动触发）`"
+            :title="t('runTimeline.disarmTitle', { name: lane.name })"
             @click.stop="disarm(lane)">
             <UiIcon name="stop" size="9" />
-            {{ disarming === lane.projectId ? '停止中…' : '停止自动运行' }}
+            {{ disarming === lane.projectId ? t('runTimeline.disarming') : t('runTimeline.disarm') }}
           </button>
         </div>
 
@@ -474,12 +482,12 @@ defineExpose({ reload: loadProjects })
 
     <div v-else class="flex h-[120px] items-center justify-center px-[24px] text-center text-[11px] text-[var(--text-tertiary)]">
       {{ loading
-        ? '加载中…'
+        ? t('runTimeline.emptyLoading')
         : formalRunningCount > 0
-          ? `有 ${formalRunningCount} 个实例正在运行，但均未启用定时排期（泳道只为已点亮排期的实例显示）`
+          ? t('runTimeline.emptyRunningNoSchedule', { count: formalRunningCount })
           : standbyNext
-            ? `当前没有实例在运行 · ${standbyNext.name} 将在 ${formatClock(standbyNext.ts, true)} 自动触发`
-            : '没有已启用的定时实例（已发布 + cron + 正式运行过一次才会启用定时；纯待命的发布项目不会被自动触发）' }}
+            ? t('runTimeline.emptyStandby', { name: standbyNext.name, time: formatClock(standbyNext.ts, true) })
+            : t('runTimeline.emptyNone') }}
     </div>
   </section>
 </template>

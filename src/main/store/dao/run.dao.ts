@@ -301,6 +301,37 @@ export const runDao = {
     return map
   },
 
+  /**
+   * 跨项目取最近一次成功运行的 globals 快照（resolveFallbackGlobals 专用）。
+   * 一条 SQL 拉最新的少量候选（started_at DESC），逐条取 context 直到命中非空
+   * globals —— 替代旧「每项目 query(limit:1) + 逐条 get 全量行」的 N+1：
+   * 项目多时一次工作流级运行要串行 2N 次同步查询，且每条都拖全量 context_json。
+   * 候选按时间倒序，首个命中即最新，与旧「跨项目取 startedAt 最大且非空」等价。
+   */
+  latestGlobalsSnapshot(projectIds: string[], maxScan = 12): Record<string, unknown> | null {
+    if (!projectIds.length) return null
+    const placeholders = projectIds.map(() => '?').join(',')
+    const rows = getDb()
+      .prepare<unknown[], { id: string; context_json: string | null }>(
+        `SELECT id, context_json FROM run_record
+          WHERE project_id IN (${placeholders}) AND status = 'success'
+          ORDER BY started_at DESC LIMIT ?`
+      )
+      .all(...projectIds, maxScan)
+    for (const row of rows) {
+      const globals = safeParse<Record<string, unknown> | null>(row.context_json, null)?.globals
+      if (
+        globals &&
+        typeof globals === 'object' &&
+        !Array.isArray(globals) &&
+        Object.keys(globals).length > 0
+      ) {
+        return globals as Record<string, unknown>
+      }
+    }
+    return null
+  },
+
   query(filters: {
     status?: RunStatus | 'all'
     trigger?: TriggerType | 'all'
@@ -400,7 +431,11 @@ export const runDao = {
   },
 
   /** 日志保留策略：按天数 + 条数双阈值清理，外加超大历史载荷治理 */
-  prune(retentionDays: number, retentionCount: number): number {
+  prune(
+    retentionDays: number,
+    retentionCount: number,
+    opts: { skipVacuum?: boolean } = {}
+  ): number {
     const db = getDb()
     const before = db
       .prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM run_record')
@@ -479,7 +514,9 @@ export const runDao = {
       .get()?.count ?? 0
     const removed = before - after
     // 置 NULL 不减 COUNT，但同样释放空间 —— 载荷治理命中时也要回收
-    if (removed > 0 || trimmedCount > 0) reclaimSpace(db)
+    // 启动期传 skipVacuum：DELETE 后由 worker 独立连接做 VACUUM，主进程不阻塞。
+    // 手动清空（clearAll）与默认调用保持同步回收，行为不变。
+    if (!opts.skipVacuum && (removed > 0 || trimmedCount > 0)) reclaimSpace(db)
     return removed
   },
 

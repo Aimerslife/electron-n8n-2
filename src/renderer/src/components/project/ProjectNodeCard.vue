@@ -13,6 +13,7 @@
  * 边缘内阴影 + 向左发散的荧光都由同一个变量消费；动画 keyframes 在 base.css 的全局层。
  */
 import { computed, inject } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { Handle, Position, type NodeProps } from '@vue-flow/core'
 import type { NodeStatus, WorkflowType } from '@shared/types'
 import { PORT_TYPE_LABEL } from '@shared/port'
@@ -42,19 +43,21 @@ export interface ProjectNodeData {
 
 const props = defineProps<NodeProps<ProjectNodeData>>()
 
-const TYPE_META: Record<WorkflowType, { label: string; icon: IconName }> = {
-  page: { label: '页面', icon: 'globe' },
-  http: { label: '请求', icon: 'arrow-right-arrow-left' },
-  script: { label: '加工', icon: 'code' }
+const { t } = useI18n()
+
+const TYPE_META: Record<WorkflowType, { labelKey: string; icon: IconName }> = {
+  page: { labelKey: 'project.nodeCard.kindPage', icon: 'globe' },
+  http: { labelKey: 'project.nodeCard.kindHttp', icon: 'arrow-right-arrow-left' },
+  script: { labelKey: 'project.nodeCard.kindScript', icon: 'code' }
 }
 
-const STATUS_LABEL: Record<NodeStatus, string> = {
-  pending: '待执行',
-  running: '运行中',
-  success: '成功',
-  failed: '失败',
-  skipped: '已跳过',
-  paused: '已暂停'
+const STATUS_KEY: Record<NodeStatus, string> = {
+  pending: 'project.nodeCard.stPending',
+  running: 'project.nodeCard.stRunning',
+  success: 'project.nodeCard.stSuccess',
+  failed: 'project.nodeCard.stFailed',
+  skipped: 'project.nodeCard.stSkipped',
+  paused: 'project.nodeCard.stPaused'
 }
 
 /** 左缘状态色：边缘内阴影与荧光都消费这个变量 */
@@ -110,23 +113,24 @@ const outTitle = computed(() => {
   const ports = state.value.ports.outputs
   if (ports.length <= 1) {
     const port = outPort.value
-    return port ? `${port.label} · ${PORT_TYPE_LABEL[port.dataType]}` : '输出'
+    return port ? `${port.label} · ${PORT_TYPE_LABEL[port.dataType]}` : t('project.nodeCard.output')
   }
-  return `${ports.length} 个输出口，默认从「${outPort.value?.label}」连线；全部端口见右侧检查器`
+  return t('project.nodeCard.outMulti', { count: ports.length, port: outPort.value?.label })
 })
 
 const typeMeta = computed(() => {
   if (state.value.kind === 'control') {
     return state.value.control?.type === 'if'
-      ? { label: '条件', icon: 'share-alt' as IconName }
-      : { label: '循环', icon: 'sync' as IconName }
+      ? { label: t('project.nodeCard.kindIf'), icon: 'share-alt' as IconName }
+      : { label: t('project.nodeCard.kindLoop'), icon: 'sync' as IconName }
   }
   if (state.value.kind === 'project') {
-    return { label: '子项目', icon: 'sitemap' as IconName }
+    return { label: t('project.nodeCard.kindProject'), icon: 'sitemap' as IconName }
   }
-  return state.value.type
-    ? TYPE_META[state.value.type]
-    : { label: '缺失', icon: 'exclamation-triangle' as IconName }
+  const meta = state.value.type ? TYPE_META[state.value.type] : null
+  return meta
+    ? { label: t(meta.labelKey), icon: meta.icon }
+    : { label: t('project.nodeCard.kindMissing'), icon: 'exclamation-triangle' as IconName }
 })
 
 /** 循环节点：循环体内部步骤数（画布卡上直接可见「装了几个步骤」） */
@@ -136,21 +140,21 @@ const summary = computed(() => {
   if (state.value.kind === 'control') {
     const control = state.value.control
     if (control?.type === 'if') {
-      return control.expression?.trim() ? control.expression : '未配置条件表达式'
+      return control.expression?.trim() ? control.expression : t('project.nodeCard.exprMissing')
     }
     const items = control?.items?.trim() || 'input'
-    return `迭代 ${items} · ${bodyCount.value} 个内部步骤`
+    return t('project.nodeCard.loopSummary', { items, count: bodyCount.value })
   }
   if (state.value.kind === 'project') {
-    return state.value.projectId ? '整体编排 · 嵌套执行' : '子项目引用已丢失'
+    return state.value.projectId ? t('project.nodeCard.projectNested') : t('project.nodeCard.projectLost')
   }
   const workflow = state.value.workflow
-  if (!workflow) return '工作流已被删除，请移除该节点'
+  if (!workflow) return t('project.nodeCard.workflowDeleted')
   if (workflow.targetUrl) return workflow.targetUrl
   const first = workflow.draft.nodes[0]
   const url = first?.config?.url
   if (typeof url === 'string' && url) return url
-  return `${workflow.draft.nodes.length} 个步骤`
+  return t('project.nodeCard.steps', { count: workflow.draft.nodes.length })
 })
 
 /** 「编辑循环体」回调由画布视图注入：循环节点双击 / 按钮进入内部子画布 */
@@ -169,8 +173,8 @@ const togglePin = inject<((nodeKey: string) => void) | null>('project:toggle-pin
 const pinned = computed(() => !!props.data.pinned)
 const pinTitle = computed(() =>
   pinned.value
-    ? '取消钉住：恢复真实执行'
-    : '钉住输出：画布测试运行跳过此节点，直接用最近一次运行的输出喂下游'
+    ? t('project.nodeCard.unpinTitle')
+    : t('project.nodeCard.pinTitle')
 )
 
 /** 条件节点双出口：true 在上、false 在下，连线时记录 sourceHandle 作为引擎路由 */
@@ -220,7 +224,7 @@ const trueHit = computed(() => branch.value !== 'false')
         class="opacity-0 transition-opacity duration-[var(--t-fast)] focus-visible:opacity-100 group-hover:opacity-100"
         :class="data.status === 'running' && '!text-[var(--state-running)] opacity-100'"
         :disabled="data.status === 'running' || !runProject"
-        title="执行到此节点为止（含全部上游），下游不执行"
+        :title="t('project.nodeCard.runToHere')"
         @click.stop="runProject?.(state.nodeKey)"
       />
       <!-- 循环节点：进入循环体编辑 -->
@@ -230,7 +234,7 @@ const trueHit = computed(() => branch.value !== 'false')
         size="sm"
         variant="ghost"
         class="opacity-0 transition-opacity duration-[var(--t-fast)] focus-visible:opacity-100 group-hover:opacity-100"
-        title="编辑循环体：把要逐项执行的步骤放进去"
+        :title="t('project.nodeCard.editBodyTitle')"
         @click.stop="openBody?.(state.nodeKey)"
       />
       <!-- 循环体内工作流卡：编辑入口只挂在图标上，点卡片不再进入编辑 -->
@@ -240,7 +244,7 @@ const trueHit = computed(() => branch.value !== 'false')
         size="sm"
         variant="ghost"
         class="opacity-0 transition-opacity duration-[var(--t-fast)] focus-visible:opacity-100 group-hover:opacity-100"
-        title="编辑此工作流"
+        :title="t('project.nodeCard.editWorkflowTitle')"
         @click.stop="editNode?.(state.nodeKey)"
       />
       <!-- 钉住输出（方案 A）：主画布才有；已钉住时常显填充图钉，未钉住悬浮出现 -->
@@ -264,15 +268,15 @@ const trueHit = computed(() => branch.value !== 'false')
       <span
         class="font-[var(--font-mono)] text-[9.5px]"
         :class="STATUS_TEXT_CLASS[data.status] ?? 'text-3'"
-      >{{ STATUS_LABEL[data.status] }}</span>
+      >{{ t(STATUS_KEY[data.status]) }}</span>
       <!-- 钉住徽标：常态可见，让「这次运行没真跑它」一眼可辨 -->
       <span
         v-if="pinned"
         class="inline-flex h-[16px] items-center gap-[3px] rounded-[var(--r-chip)] bg-[var(--state-warning-tint)] px-[5px] text-[9.5px] font-500 leading-[16px] text-[var(--state-warning-text)]"
-        title="已钉住：测试运行跳过此节点，用钉住数据喂下游（数据来源见右侧检查器）"
+        :title="t('project.nodeCard.pinnedTitle')"
       >
         <UiIcon name="bookmark-fill" class="text-[9px]" />
-        已钉住
+        {{ t('project.nodeCard.pinnedBadge') }}
       </span>
     </div>
 
@@ -280,11 +284,11 @@ const trueHit = computed(() => branch.value !== 'false')
     <div v-if="failed" class="flex flex-col gap-[4px] rounded-[var(--r-inner)] bg-[var(--state-danger-soft)] px-[7px] py-[6px]">
       <span class="inline-flex h-[18px] items-center gap-[4px] self-start rounded-full bg-[var(--state-danger)] px-[6px] text-[10.5px] font-600 text-white">
         <UiIcon name="exclamation-circle" />
-        失败
+        {{ t('project.nodeCard.stFailed') }}
       </span>
       <span
         class="overflow-hidden text-[10px] leading-[1.45] break-words text-[var(--state-danger-text)] [display:-webkit-box] [-webkit-line-clamp:3] [-webkit-box-orient:vertical]"
-      >{{ data.error || '执行失败，点击查看错误堆栈与上下文快照' }}</span>
+      >{{ data.error || t('project.nodeCard.failFallback') }}</span>
     </div>
 
     <!-- 输出锚点：条件节点双出口（满足在上 / 不满足在下）。本次运行走出的出口着绿、
@@ -298,7 +302,7 @@ const trueHit = computed(() => branch.value !== 'false')
         :class="trueHit
           ? '!bg-[var(--state-success)] hover:![box-shadow:0_0_8px_2px_color-mix(in_srgb,var(--state-success)_50%,transparent)]'
           : '!bg-[var(--text-tertiary)] hover:!bg-[var(--surface-inverse)]'"
-        title="满足：条件为真时走这条"
+        :title="t('project.nodeCard.branchTrueTitle')"
       />
       <Handle
         id="false"
@@ -308,10 +312,10 @@ const trueHit = computed(() => branch.value !== 'false')
         :class="branch === 'false'
           ? '!bg-[var(--state-success)] hover:![box-shadow:0_0_8px_2px_color-mix(in_srgb,var(--state-success)_50%,transparent)]'
           : '!bg-[var(--text-tertiary)] hover:!bg-[var(--surface-inverse)]'"
-        title="不满足：条件为假时走这条"
+        :title="t('project.nodeCard.branchFalseTitle')"
       />
-      <span class="pointer-events-none absolute top-[38%] -translate-y-1/2 font-[var(--font-mono)] text-[8.5px]" :class="trueHit ? 'text-[var(--state-success)]' : 'text-3'" style="right: 7px">是</span>
-      <span class="pointer-events-none absolute top-[68%] -translate-y-1/2 font-[var(--font-mono)] text-[8.5px]" :class="branch === 'false' ? 'text-[var(--state-success)]' : 'text-3'" style="right: 7px">否</span>
+      <span class="pointer-events-none absolute top-[38%] -translate-y-1/2 font-[var(--font-mono)] text-[8.5px]" :class="trueHit ? 'text-[var(--state-success)]' : 'text-3'" style="right: 7px">{{ t('project.nodeCard.branchYes') }}</span>
+      <span class="pointer-events-none absolute top-[68%] -translate-y-1/2 font-[var(--font-mono)] text-[8.5px]" :class="branch === 'false' ? 'text-[var(--state-success)]' : 'text-3'" style="right: 7px">{{ t('project.nodeCard.branchNo') }}</span>
     </template>
     <Handle
       v-else-if="outPort"

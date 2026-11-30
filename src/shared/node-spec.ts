@@ -140,7 +140,7 @@ export const NODE_SPECS: NodeSpec[] = [
     inputs: ANY_IN,
     outputs: [{ key: 'result', label: '返回值', dataType: 'any' }],
     defaultConfig: {
-      code: '// input 为工作流入参（全局，含循环体）；run 为上一步数据（循环体首节点是当前迭代项）\n// 配置了数据源时 source 即读取结果；$item 仅循环体内有值（当前迭代项）\n// return 的值会传给下一步\n// 内建 API：const res = await fetch(url, { method, headers, body }) → { ok, status, headers, json(), text() }\n// 内建截图：const png = await html2png(html, { width: 1280, scale: 2 }) → { image, path, width, height }\n\nreturn {\n  received: input,\n  rows: source,\n  ok: true\n}',
+      code: '// input 为工作流直接的上游数据（全局，循环体内不变）；run 为循环体内部上游的数据（最近一跳，循环体首节点是当前迭代项）\n// 配置了数据源时 source 即读取结果；$item 仅循环体内有值（当前迭代项）\n// return 的值会传给下一步\n// 内建 API：const res = await fetch(url, { method, headers, body }) → { ok, status, headers, json(), text() }\n// 内建截图：const png = await html2png(html, { width: 1280, scale: 2 }) → { image, path, width, height }\n\nreturn {\n  received: input,\n  rows: source,\n  ok: true\n}',
       timeoutMs: 10000,
       memoryMb: 512,
       dataSourceId: '',
@@ -152,7 +152,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '脚本',
         kind: 'code',
         required: true,
-        hint: '可用变量：input（上游数据）、run（本次运行入参）、source（数据源读取结果）；通过 return 输出'
+        hint: '数据根：input（工作流直接的上游数据，全局，循环体内不变）、run（循环体内部上游的数据，最近一跳；循环体首节点为当前迭代项）、source（数据源读取结果）；通过 return 输出'
       },
       // 数据源属于加工节点的一部分，不再单独建节点
       {
@@ -250,13 +250,13 @@ export const NODE_SPECS: NodeSpec[] = [
         key: 'preRequestScript',
         label: '请求前脚本',
         kind: 'code',
-        hint: 'input.request = { method, url, headers, body }（run 为本次运行入参）；return 的对象可改写请求'
+        hint: 'input.request = { method, url, headers, body }（input 为工作流直接的上游数据）；return 的对象可改写请求'
       },
       {
         key: 'postResponseScript',
         label: '响应后脚本',
         kind: 'code',
-        hint: 'input.response = { status, headers, body, raw, cookies }（run 为本次运行入参）；return 的对象合并进输出'
+        hint: 'input.response = { status, headers, body, raw, cookies }（input 为工作流直接的上游数据）；return 的对象合并进输出'
       }
     ]
   },
@@ -295,7 +295,7 @@ export const NODE_SPECS: NodeSpec[] = [
         kind: 'textarea',
         required: true,
         placeholder: '总结以下内容，输出一句话：{{run.body}}',
-        hint: '支持 {{run.xxx}} / {{input.xxx}} / {{env.KEY}} 注入上游数据与环境变量'
+        hint: '支持 {{run.xxx}}（内部上游）/ {{input.xxx}}（工作流直接上游）/ {{env.KEY}}（环境变量）注入'
       },
       {
         key: 'model',
@@ -323,7 +323,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: 'URL',
         kind: 'text',
         required: true,
-        hint: '支持 {{run.xxx}} 注入上游数据'
+        hint: '支持 {{run.xxx}} 引用内部上游数据'
       },
       {
         key: 'waitUntil',
@@ -359,7 +359,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '选择器',
         kind: 'selector',
         required: true,
-        hint: 'Playwright 选择器引擎语法；支持 {{run.xxx}} 注入上游数据（如 div.row:has-text("{{run.orderNo}}")）。拾取时会附带备用候选，运行期失效自动逐级降级'
+        hint: 'Playwright 选择器引擎语法；支持 {{run.xxx}} 引用内部上游数据（如 div.row:has-text("{{run.orderNo}}")）。拾取时会附带备用候选，运行期失效自动逐级降级'
       },
       FRAME_FIELD,
       NTH_FIELD,
@@ -393,7 +393,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '选择器',
         kind: 'selector',
         required: true,
-        hint: 'Playwright 选择器引擎语法；支持 {{run.xxx}} 注入上游数据（如 div.row:has-text("{{run.orderNo}}")）。拾取时会附带备用候选，运行期失效自动逐级降级'
+        hint: 'Playwright 选择器引擎语法；支持 {{run.xxx}} 引用内部上游数据（如 div.row:has-text("{{run.orderNo}}")）。拾取时会附带备用候选，运行期失效自动逐级降级'
       },
       FRAME_FIELD,
       NTH_FIELD,
@@ -402,7 +402,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '内容',
         kind: 'textarea',
         required: true,
-        hint: '支持 {{run.xxx}} 注入上游数据'
+        hint: '支持 {{run.xxx}} 引用内部上游数据'
       },
       { key: 'timeoutMs', label: '超时（毫秒）', kind: 'number' }
     ]
@@ -423,7 +423,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '选择器',
         kind: 'selector',
         required: true,
-        hint: '支持 {{run.xxx}} 注入上游数据（按上游数据定位元素）'
+        hint: '支持 {{run.xxx}} 引用内部上游数据（按上游数据定位元素）'
       },
       FRAME_FIELD,
       NTH_FIELD,
@@ -455,7 +455,7 @@ export const NODE_SPECS: NodeSpec[] = [
         key: 'selector',
         label: '选择器',
         kind: 'selector',
-        hint: '支持 {{run.xxx}} 注入上游数据（如表格行 div.row:has-text("{{run.orderNo}}")）'
+        hint: '支持 {{run.xxx}} 引用内部上游数据（如表格行 div.row:has-text("{{run.orderNo}}")）'
       },
       FRAME_FIELD,
       NTH_FIELD,
@@ -596,7 +596,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '选择器',
         kind: 'selector',
         required: true,
-        hint: '支持 {{run.xxx}} 注入上游数据（按上游数据定位元素）'
+        hint: '支持 {{run.xxx}} 引用内部上游数据（按上游数据定位元素）'
       },
       FRAME_FIELD,
       NTH_FIELD,
@@ -785,7 +785,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '条件表达式',
         kind: 'text',
         required: true,
-        hint: '可用变量：input（工作流入参，全局含循环体）、run（本节点上游数据，最近一跳）、vars（「设置变量」写入的变量表）。结果为真走「满足」出口，否则走「不满足」'
+        hint: '数据根：input（工作流直接的上游数据，全局，循环体内不变）、run（循环体内部上游的数据，最近一跳）、vars（「设置变量」写入的变量表）。结果为真走「满足」出口，否则走「不满足」'
       },
       { key: 'timeoutMs', label: '求值超时（毫秒）', kind: 'number', hint: '默认 5000' }
     ]
@@ -809,7 +809,7 @@ export const NODE_SPECS: NodeSpec[] = [
         label: '数组表达式',
         kind: 'text',
         required: true,
-        hint: '可用变量：run（本节点上游数据，最近一跳）、input（工作流入参，全局含循环体）、vars（「设置变量」写入的变量表）。结果必须是数组，例如 run.list'
+        hint: '数据根：run（循环体内部上游的数据，最近一跳；循环体首节点为当前迭代项）、input（工作流直接的上游数据，全局，循环体内不变）、vars（「设置变量」写入的变量表）。结果必须是数组，例如 run.list'
       },
       { key: 'maxIterations', label: '最大迭代次数', kind: 'number', hint: '默认 100，超出直接报错' },
       {

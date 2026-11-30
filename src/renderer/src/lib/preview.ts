@@ -191,9 +191,9 @@ export function unwrapJsonForDisplay(value: unknown, depth = 0, seen = new WeakS
     if (text.length >= 2 && text.length <= 1_000_000) {
       // 省略标记 + JSON 文本（深层截断预览的「…[层级过深…] {…}」形态）：
       // 解析成功就把 JSON 提为对象、标记降为键名，转义彻底消失；截断/非法则原样保留
-      const marked = text.match(/^(…\[[^\]]+\])\s*([\[{][\s\S]*)$/)
+      const marked = text.match(/^(…\[[^\]]+\])\s*([[{][\s\S]*)$/)
       if (marked && marked[2].length <= 1_000_000) {
-        let parsed: unknown = null
+        let parsed: unknown
         try {
           parsed = JSON.parse(marked[2])
         } catch {
@@ -204,7 +204,7 @@ export function unwrapJsonForDisplay(value: unknown, depth = 0, seen = new WeakS
         }
       }
       if (text[0] === '{' || text[0] === '[') {
-        let parsed: unknown = null
+        let parsed: unknown
         try {
           parsed = JSON.parse(text)
         } catch {

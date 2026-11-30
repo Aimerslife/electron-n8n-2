@@ -634,7 +634,7 @@ function collectOrchestratedWorkflows(
  * 开跑前先做画布校验：环、端口类型不匹配、引用丢失都必须在这里拦下 ——
  * 让错误停在「按下运行」那一刻，比跑一半再失败便宜得多。
  */
-function resolveRunPlan(payload: StartRunPayload, isTest: boolean): RunPlan {
+function resolveRunPlan(payload: StartRunPayload, _isTest: boolean): RunPlan {
   if (payload.projectId) {
     const project = projectDao.get(payload.projectId)
     if (!project) throw new Error('项目不存在')
@@ -712,25 +712,7 @@ function resolveFallbackGlobals(workflowId: string): Record<string, unknown> | n
     )
     .map((project) => project.id)
   if (!projectIds.length) return null
-
-  let best: { startedAt: string; globals: Record<string, unknown> } | null = null
-  for (const projectId of projectIds) {
-    const { items } = runDao.query({ projectId, status: 'success', limit: 1, offset: 0 })
-    for (const item of items) {
-      const context = (runDao.get(item.id)?.context ?? null) as { globals?: unknown } | null
-      const globals = context?.globals
-      if (
-        globals &&
-        typeof globals === 'object' &&
-        !Array.isArray(globals) &&
-        Object.keys(globals).length > 0 &&
-        (!best || item.startedAt > best.startedAt)
-      ) {
-        best = { startedAt: item.startedAt, globals: globals as Record<string, unknown> }
-      }
-    }
-  }
-  return best ? best.globals : null
+  return runDao.latestGlobalsSnapshot(projectIds)
 }
 
 async function execute(

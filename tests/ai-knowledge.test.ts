@@ -61,8 +61,6 @@ function summary(partial: Record<string, unknown>): WorkflowSummary {
   })
 }
 
-const draftOf = (draft: WorkflowGraph | null) => () => draft
-
 try {
   // 1 空输入 → 空字符串（调用方跳过注入）
   check('空输入返回空串', buildProjectKnowledgeText({ projects: [], workflows: [], draftOf: () => null }) === '')

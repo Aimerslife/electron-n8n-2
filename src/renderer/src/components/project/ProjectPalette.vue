@@ -11,6 +11,7 @@
  * 样式走组件族的主题 token，本组件只负责结构，颜色间距不再自绘。
  */
 import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { Project, WorkflowSummary, WorkflowType } from '@shared/types'
 import SidebarHeader from 'primevue/sidebarheader'
 import SidebarContent from 'primevue/sidebarcontent'
@@ -41,6 +42,8 @@ const emit = defineEmits<{
 
 const keyword = ref('')
 
+const { t } = useI18n()
+
 /** 可嵌套的子项目：排除自己（自嵌套由主进程校验再兜一层） */
 const nestedProjects = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
@@ -49,10 +52,10 @@ const nestedProjects = computed(() => {
     .filter((item) => !kw || item.name.toLowerCase().includes(kw))
 })
 
-const TYPE_META: Record<WorkflowType, { label: string; icon: IconName }> = {
-  page: { label: '页面工作流', icon: 'globe' },
-  http: { label: '数据请求流', icon: 'arrow-right-arrow-left' },
-  script: { label: '数据加工流', icon: 'code' }
+const TYPE_META: Record<WorkflowType, { labelKey: string; icon: IconName }> = {
+  page: { labelKey: 'project.workflowTypes.page', icon: 'globe' },
+  http: { labelKey: 'project.workflowTypes.http', icon: 'arrow-right-arrow-left' },
+  script: { labelKey: 'project.workflowTypes.script', icon: 'code' }
 }
 
 const matched = computed(() => {
@@ -84,10 +87,10 @@ function onProjectDragStart(event: DragEvent, id: string): void {
   event.dataTransfer.effectAllowed = 'copy'
 }
 
-const PROJECT_STATUS_LABEL: Record<string, string> = {
-  draft: '草稿',
-  tested: '测试通过',
-  published: '已发布'
+const PROJECT_STATUS_KEY: Record<string, string> = {
+  draft: 'project.palette.statusDraft',
+  tested: 'project.palette.statusTested',
+  published: 'project.palette.statusPublished'
 }
 </script>
 
@@ -96,8 +99,8 @@ const PROJECT_STATUS_LABEL: Record<string, string> = {
     <!-- 搜索 + 新增：侧栏唯一的常驻操作行 -->
     <SidebarHeader>
       <div class="flex items-center gap-[6px]">
-        <UiInput v-model="keyword" size="sm" block prefix-icon="search" placeholder="搜索工作流" clearable />
-        <UiIconButton icon="plus" size="sm" title="新增工作流（选类型后自动加入画布）" @click="emit('create')" />
+        <UiInput v-model="keyword" size="sm" block prefix-icon="search" :placeholder="t('project.palette.searchPlaceholder')" clearable />
+        <UiIconButton icon="plus" size="sm" :title="t('project.palette.createTitle')" @click="emit('create')" />
       </div>
     </SidebarHeader>
 
@@ -107,14 +110,14 @@ const PROJECT_STATUS_LABEL: Record<string, string> = {
         <SidebarGroup v-if="nestedProjects.length">
           <SidebarGroupLabel class="!gap-[6px] !text-[11px]">
             <UiIcon name="sitemap" />
-            <span>子项目</span>
+            <span>{{ t('project.kindProject') }}</span>
           </SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
               <SidebarMenuItem v-for="item in nestedProjects" :key="item.id">
                 <SidebarMenuButton
                   class="!pr-[76px]"
-                  :title="`拖到画布或点击加入为子项目：${item.name}`"
+                  :title="t('project.palette.itemProjectTitle', { name: item.name })"
                   draggable="true"
                   @dragstart="onProjectDragStart($event, item.id)"
                   @click="emit('addProject', item.id)"
@@ -122,7 +125,7 @@ const PROJECT_STATUS_LABEL: Record<string, string> = {
                   <span class="ml-[6px] min-w-0 flex-1 truncate text-[11px]" :title="item.name">{{ item.name }}</span>
                 </SidebarMenuButton>
                 <SidebarMenuBadge>
-                  <span class="whitespace-nowrap text-[10px]">{{ PROJECT_STATUS_LABEL[item.status] ?? item.status }}</span>
+                  <span class="whitespace-nowrap text-[10px]">{{ PROJECT_STATUS_KEY[item.status] ? t(PROJECT_STATUS_KEY[item.status]) : item.status }}</span>
                 </SidebarMenuBadge>
               </SidebarMenuItem>
             </SidebarMenu>
@@ -132,21 +135,21 @@ const PROJECT_STATUS_LABEL: Record<string, string> = {
         <SidebarGroup v-for="group in groups" :key="group.type">
           <SidebarGroupLabel class="!gap-[6px] !text-[11px]">
             <UiIcon :name="group.meta.icon" />
-            <span>{{ group.meta.label }}</span>
+            <span>{{ t(group.meta.labelKey) }}</span>
           </SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
               <SidebarMenuItem v-for="item in group.items" :key="item.id">
                 <SidebarMenuButton
                   class="!pr-[56px]"
-                  :title="`拖到画布或点击添加：${item.name}`"
+                  :title="t('project.palette.itemTitle', { name: item.name })"
                   draggable="true"
                   @dragstart="onDragStart($event, item.id)"
                   @click="emit('add', item.id)"
                 >
                   <span class="ml-[6px] min-w-0 flex-1 truncate text-[11px]" :title="item.name">{{ item.name }}</span>
                 </SidebarMenuButton>
-                <SidebarMenuBadge><span class="whitespace-nowrap text-[10px]">{{ item.nodeCount }}步</span></SidebarMenuBadge>
+                <SidebarMenuBadge><span class="whitespace-nowrap text-[10px]">{{ t('project.palette.steps', { count: item.nodeCount }) }}</span></SidebarMenuBadge>
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>
@@ -154,13 +157,13 @@ const PROJECT_STATUS_LABEL: Record<string, string> = {
       </template>
 
       <div v-else class="p-[8px]">
-        <UiEmpty compact icon="search" :title="workflows.length || projects.length ? '没有匹配的条目' : '还没有可用的工作流'"
+        <UiEmpty compact icon="search" :title="workflows.length || projects.length ? t('project.palette.noMatchTitle') : t('project.palette.emptyTitle')"
           :description="workflows.length || projects.length
-            ? '换个关键词试试。'
-            : '新增一条工作流（页面 / 请求 / 加工），创建后会自动加入画布。'
+            ? t('project.palette.searchEmptyDesc')
+            : t('project.palette.emptyDesc')
           ">
           <UiButton v-if="!workflows.length" variant="primary" size="sm" icon="plus" @click="emit('create')">
-            新增工作流
+            {{ t('project.palette.create') }}
           </UiButton>
         </UiEmpty>
       </div>

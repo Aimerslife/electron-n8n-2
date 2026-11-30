@@ -1,4 +1,5 @@
 import { CH } from '@shared/channels'
+import { zKeyPayload } from '@shared/schemas'
 import { handle } from './handle'
 import { httpCacheDao } from '../store/dao/http-cache.dao'
 
@@ -9,8 +10,11 @@ import { httpCacheDao } from '../store/dao/http-cache.dao'
  */
 export function registerHttpIpc(): void {
   handle(CH.http.cacheList, () => httpCacheDao.list())
-  handle(CH.http.cacheRemove, (payload: { key: string }) => {
-    const key = String(payload?.key ?? '')
-    if (key) httpCacheDao.remove(key)
-  })
+  handle(
+    CH.http.cacheRemove,
+    ({ key }) => {
+      httpCacheDao.remove(key)
+    },
+    zKeyPayload
+  )
 }

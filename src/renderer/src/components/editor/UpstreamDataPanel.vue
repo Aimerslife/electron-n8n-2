@@ -9,6 +9,7 @@
  * 是整条链路里的全局数据，引用根 `input`。
  */
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { Project, ProjectCanvasNode, RunNodeEvent, Workflow, WorkflowEdge } from '@shared/types'
 import { api } from '@/lib/api'
 import { useRunStore } from '@/stores/run'
@@ -27,6 +28,8 @@ const props = defineProps<{
   nodeKey: string
 }>()
 
+const { t } = useI18n()
+
 /**
  * 本面板看的是**连线喂进来的数据**——它就是工作流入参（全局数据，画布上游
  * 工作流产出经连线传入），统一语义里引用根是 `input`。
@@ -44,7 +47,7 @@ interface UpstreamNode {
   tableable: boolean
   /** 该上游工作流「自定义输出映射」的键：字段列表据此区分映射字段与自动字段 */
   mappedKeys: Set<string>
-  /** 数据来历标识（循环体首节点的迭代项 / 循环入口），空串不显示 */
+  /** 数据来历标识：存词条键（如 firstRunOrigin），渲染处 t() 翻译；空串不显示 */
   originLabel: string
   /**
    * 字段引用的根前缀，与引擎 lookup 的语义一一对应：
@@ -188,7 +191,7 @@ function resolveTargets(
         graph.nodes.find((node) => node.nodeKey === innerKey) ?? null,
         `${body.forKey}//${innerKey}`,
         innerKey,
-        '循环体内上游',
+        t('editor.upstream.bodyUpstream'),
         // 循环体内部节点之间的数据引用根是 run（input 是画布传入的全局数据）
         'run'
       )
@@ -202,10 +205,10 @@ function resolveTargets(
     targets.push({
       key: `${body.forKey}//@item`,
       node: null,
-      name: '循环迭代项（第 1 项）',
+      name: t('editor.upstream.iterationItem'),
       output: firstItem,
       hasRun: true,
-      originLabel: '首节点 run',
+      originLabel: 'editor.upstream.firstRunOrigin',
       refPrefix: 'run'
     })
   }
@@ -249,17 +252,17 @@ async function load(): Promise<void> {
           const nested = target.node.projectId
             ? await api.project.get(target.node.projectId).catch(() => null)
             : null
-          return { name: nested?.name ?? '已删除的项目', mappedKeys: new Set<string>() }
+          return { name: nested?.name ?? t('editor.upstream.projectDeleted'), mappedKeys: new Set<string>() }
         }
         // 控制节点没有引用的工作流：「运行输出」组里按类型给可读名字
         if (target.node.kind === 'control') {
-          const label = target.node.control?.type === 'if' ? '条件节点' : '循环节点'
+          const label = target.node.control?.type === 'if' ? t('editor.upstream.controlIf') : t('editor.upstream.controlLoop')
           return { name: label, mappedKeys: new Set<string>() }
         }
         const workflow = await api.workflow
           .get(target.node.workflowId ?? '')
           .catch(() => null)
-        return { name: workflow?.name ?? '已删除的工作流', mappedKeys: mappingKeysOf(workflow) }
+        return { name: workflow?.name ?? t('editor.upstream.workflowDeleted'), mappedKeys: mappingKeysOf(workflow) }
       })
     )
 
@@ -328,45 +331,62 @@ watch(
   <aside class="flex flex-col min-h-0">
     <header class="flex h-[32px] flex-none items-center gap-[6px] border-b border-hairline px-[10px] text-[11.5px] font-600 text-2">
       <UiIcon name="arrow-right-arrow-left" />
-      <span>上游数据</span>
+      <span>{{ t('editor.upstream.title') }}</span>
       <div class="ml-auto flex items-center gap-[6px]">
-        <span v-if="loading" class="font-[var(--font-mono)] text-[10px] font-400 text-3">加载中…</span>
+        <span v-if="loading" class="font-[var(--font-mono)] text-[10px] font-400 text-3">{{ t('editor.upstream.loading') }}</span>
         <!-- 收起成右侧窄条：编辑器本体让出宽度，需要时点窄条展开 -->
         <UiIconButton
           icon="chevron-right"
           size="xs"
-          title="收起上游数据"
+          :title="t('editor.upstream.collapsePanel')"
           @click="emit('collapse')"
         />
       </div>
     </header>
 
     <div class="flex-1 min-h-0 p-[10px] scroll-area">
-      <p class="mb-[10px] text-[10.5px] leading-[1.55] text-3">
-        把字段拖到左侧输入框，插入 <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{input.x}}</code> 引用（上游传入的全局数据，循环体内也可直接用）；脚本里拖入为 <code class="font-[var(--font-mono)] text-[10px] text-2">input.x</code>。
-        <span class="text-[var(--state-warning-text)]">「映射」</span>= 上游自定义输出映射产生的字段；<span class="text-2">「自动」</span>= 状态 / 响应体等自动输出。
-      </p>
-      <p v-if="isBodyNode" class="mb-[10px] text-[10.5px] leading-[1.55] text-3">
-        当前节点在<strong class="text-2">循环体内部</strong>，引用根按组分、永不变形：
-        「首节点 run / 循环体内上游」→
-        <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{run.x}}</code>
-        （迭代项与前序节点输出）；循环入口的整份数据 →
-        <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{input.x}}</code>
-        （工作流入参，全局不随迭代变化）；变量 →
-        <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{vars.x}}</code>。
-      </p>
+      <i18n-t keypath="editor.upstream.hintIntro" tag="p" class="mb-[10px] text-[10.5px] leading-[1.55] text-3">
+        <template #inputTpl>
+          <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{input.x}}</code>
+        </template>
+        <template #scriptTpl>
+          <code class="font-[var(--font-mono)] text-[10px] text-2">input.x</code>
+        </template>
+      </i18n-t>
+      <i18n-t keypath="editor.upstream.mappedLegend" tag="span" class="mb-[10px] block text-[10.5px] leading-[1.55] text-3">
+        <template #mappedBadge>
+          <span class="text-[var(--state-warning-text)]">{{ t('editor.upstream.mapped') }}</span>
+        </template>
+        <template #autoBadge>
+          <span class="text-2">{{ t('editor.upstream.auto') }}</span>
+        </template>
+      </i18n-t>
+      <i18n-t v-if="isBodyNode" keypath="editor.upstream.bodyIntro" tag="p" class="mb-[10px] text-[10.5px] leading-[1.55] text-3">
+        <template #loopInner>
+          <strong class="text-2">{{ t('editor.upstream.bodyInner') }}</strong>
+        </template>
+        <template #runTpl>
+          <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{run.x}}</code>
+        </template>
+        <template #inputTpl>
+          <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{input.x}}</code>
+        </template>
+        <template #varsTpl>
+          <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{vars.x}}</code>
+        </template>
+      </i18n-t>
 
       <template v-if="!loading && noUpstream">
         <UiEmpty
           compact
           icon="share-alt"
-          title="该节点没有上游连线"
-          description="回到项目画布，把上游节点的输出端口连到本节点的输入端口。"
+          :title="t('editor.upstream.noUpstreamTitle')"
+          :description="t('editor.upstream.noUpstreamDesc')"
         />
       </template>
 
       <template v-else-if="!loading && !upstreams.length">
-        <UiEmpty compact icon="box" title="还没有运行数据" description="在项目画布上测试运行一次，上游输出会显示在这里。" />
+        <UiEmpty compact icon="box" :title="t('editor.upstream.noRunTitle')" :description="t('editor.upstream.noRunDesc')" />
       </template>
 
       <section
@@ -379,9 +399,9 @@ watch(
           <span
             v-if="node.originLabel"
             class="flex-none rounded-[3px] bg-subtle px-[4px] py-[1px] text-[9px] font-600 leading-none text-3"
-          >{{ node.originLabel }}</span>
+          >{{ t(node.originLabel) }}</span>
           <span class="flex-none text-[9.5px]" :class="node.hasRun ? 'text-[var(--state-success)]' : 'text-3'">
-            {{ node.hasRun ? '最近测试运行' : '无运行数据' }}
+            {{ node.hasRun ? t('editor.upstream.ranRecently') : t('editor.upstream.noRunData') }}
           </span>
         </div>
 
@@ -391,7 +411,7 @@ watch(
             :key="field.path"
             class="flex cursor-grab select-none items-center gap-[6px] rounded-[var(--r-chip)] px-[6px] py-[4px] text-[10.5px] hover:bg-subtle active:cursor-grabbing"
             draggable="true"
-            :title="`拖到输入框引用 ${field.path}`"
+            :title="t('editor.upstream.dragHint', { path: field.path })"
             @dragstart="onDragStart($event, field.path)"
           >
             <span
@@ -399,9 +419,9 @@ watch(
               :class="isMapped(node, field)
                 ? 'bg-[var(--state-warning-tint)] text-[var(--state-warning-text)]'
                 : 'bg-subtle text-3'"
-              :title="isMapped(node, field) ? '来自上游的自定义输出映射' : '自动输出字段'"
+              :title="isMapped(node, field) ? t('editor.upstream.mappedTitle') : t('editor.upstream.autoTitle')"
             >
-              {{ isMapped(node, field) ? '映射' : '自动' }}
+              {{ isMapped(node, field) ? t('editor.upstream.mapped') : t('editor.upstream.auto') }}
             </span>
             <span class="max-w-[45%] flex-none overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-1">{{ field.path }}</span>
             <span class="flex-none text-[9px] text-3">{{ field.typeLabel }}</span>
@@ -410,7 +430,7 @@ watch(
 
           <div class="mt-[6px] flex flex-wrap items-center gap-[6px]">
             <UiButton variant="ghost" size="x-sm" @click="toggleRaw(node.nodeKey)">
-              {{ showRaw[node.nodeKey] ? '收起完整数据' : '查看完整数据' }}
+              {{ showRaw[node.nodeKey] ? t('editor.upstream.collapseFull') : t('editor.upstream.viewFull') }}
             </UiButton>
             <UiButton
               v-if="node.tableable"
@@ -419,7 +439,7 @@ watch(
               icon="grid-2"
               @click="openTable(node.name, node.output)"
             >
-              表格查看
+              {{ t('editor.upstream.tableView') }}
             </UiButton>
           </div>
           <div v-if="showRaw[node.nodeKey]" class="mt-[6px] max-h-[280px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[10px] py-[8px]">
@@ -428,7 +448,7 @@ watch(
         </template>
 
         <p v-else class="m-0 rounded-[var(--r-card)] border border-dashed border-hairline px-[12px] py-[10px] text-[11px] text-3">
-          上游节点尚未成功运行，先在项目画布上跑一次。
+          {{ t('editor.upstream.notRunYet') }}
         </p>
       </section>
     </div>

@@ -15,8 +15,8 @@
  *   其余键为 outputMappings 用 JSONPath 提取出的自定义输出
  */
 import { createHash } from 'node:crypto'
-import { createReadStream, createWriteStream, existsSync, statSync } from 'node:fs'
-import { mkdir, rm } from 'node:fs/promises'
+import { createReadStream, existsSync, statSync } from 'node:fs'
+import { mkdir, open, rm, type FileHandle } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import { Transform, type Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -34,7 +34,9 @@ import {
   defaultContentType,
   effectiveRows,
   EXPOSE_NAME_PATTERN,
+  httpFailureMessage,
   readHttpConfigOf,
+  redactCacheOutput,
   type HttpRequestConfig,
   type OutputMapping
 } from '@shared/http-config'
@@ -145,7 +147,7 @@ function parseCookies(header: string[] | string | undefined): Array<Record<strin
 /** 只保留 basename 并清掉文件系统非法字符，防止 saveFileName 携带路径片段 */
 function sanitizeFileName(name: string): string {
   const base = basename(name.trim())
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_') // eslint-disable-line no-control-regex -- 剔除控制字符正是本函数职责
     .replace(/\s+/g, ' ')
     .trim()
   return base || ''
@@ -180,19 +182,29 @@ function fileNameFromUrl(url: string): string {
   }
 }
 
-/** 重名自动加序号：report.zip → report(1).zip → report(2).zip */
-async function resolveUniquePath(dir: string, fileName: string): Promise<string> {
+/**
+ * 重名自动加序号并原子占位：report.zip → report(1).zip → report(2).zip。
+ * 用 `wx` 独占创建而不是 existsSync 试探——检查与写文件之间有 TOCTOU 窗口，
+ * 同一运行中两个下载节点（或并发运行）用同名文件时会互相覆盖。
+ * 返回的 FileHandle 直接交给写入流，避免「释放占位 → 再打开写」第二次竞态。
+ */
+async function reserveUniquePath(
+  dir: string,
+  fileName: string
+): Promise<{ path: string; handle: FileHandle }> {
   await mkdir(dir, { recursive: true })
   const ext = extname(fileName)
   const stem = ext ? fileName.slice(0, -ext.length) : fileName
-  let candidate = fileName
-  let index = 1
-  while (existsSync(join(dir, candidate))) {
-    candidate = `${stem}(${index})${ext}`
-    index += 1
-    if (index > 999) throw new Error(`下载目录同名文件过多：${fileName}`)
+  for (let index = 0; index <= 999; index += 1) {
+    const candidate = index === 0 ? fileName : `${stem}(${index})${ext}`
+    const path = join(dir, candidate)
+    try {
+      return { path, handle: await open(path, 'wx') }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
   }
-  return join(dir, candidate)
+  throw new Error(`下载目录同名文件过多：${fileName}`)
 }
 
 function formatBytes(bytes: number): string {
@@ -228,15 +240,17 @@ function isTransientNetworkError(error: unknown): boolean {
 /** 可被运行中止信号打断的 sleep：停止运行时立即退出重试等待 */
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms)
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer)
-        reject(new Error('请求被中止'))
-      },
-      { once: true }
-    )
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new Error('请求被中止'))
+    }
+    // 整次运行级 signal 上每次重试都挂一个监听：正常 resolve 时必须摘掉，
+    // 否则长流程里闭包一直累积到运行结束才回收
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
   })
 }
 
@@ -470,6 +484,7 @@ export const httpExecutor: NodeExecutor = {
         run: roots.run,
         global: ctx.globals,
         timeoutMs: SCRIPT_TIMEOUT_MS,
+        signal: ctx.signal,
         onLog: (level, message) => ctx.logger(`[请求前脚本] ${message}`, { level })
       })
       if (!pre.ok) throw new Error(`请求前脚本执行失败：${pre.error ?? '未知错误'}`)
@@ -572,7 +587,7 @@ export const httpExecutor: NodeExecutor = {
           // binary body 是一次性文件流，重试前必须重新打开；文本 body 天然可重放
           if (typeof built.body !== 'string' && built.body !== undefined) {
             const rebuilt = buildBody({ ...config, body: resolvedBody })
-            if (rebuilt.error) throw new Error(rebuilt.error)
+            if (rebuilt.error) throw new Error(rebuilt.error, { cause: error })
             built.body = rebuilt.body
           }
           continue
@@ -588,16 +603,17 @@ export const httpExecutor: NodeExecutor = {
           fileNameFromDisposition(responseHeaders['content-disposition']) ||
           fileNameFromUrl(url) ||
           `response-${Date.now()}`
-        const target = await resolveUniquePath(dir, name)
+        const { path: target, handle } = await reserveUniquePath(dir, name)
         try {
           await pipeline(
             response.body,
             downloadSizeLimiter(),
-            createWriteStream(target),
+            handle.createWriteStream(),
             { signal: ctx.signal }
           )
         } catch (pipeError) {
-          // 中止/写失败不留半截文件
+          // 中止/写失败不留半截文件（createWriteStream 结束会自动关闭 handle）
+          await handle.close().catch(() => undefined)
           await rm(target, { force: true }).catch(() => undefined)
           throw pipeError
         }
@@ -608,7 +624,21 @@ export const httpExecutor: NodeExecutor = {
         }
         text = ''
       } else {
-        text = await response.body.text()
+        // 与落盘管道同一道闸门：不落盘也得防「接口异常吐回几百 MB」把主进程内存打满。
+        // 分块累加字节数，超限立刻中止读取；raw/parseBody 的截断发生在读完以后，救不了现场。
+        const limitMb = getSettings().maxDownloadSizeMb
+        const chunks: Buffer[] = []
+        let bytes = 0
+        for await (const chunk of response.body) {
+          bytes += (chunk as Buffer).length
+          if (limitMb > 0 && bytes > limitMb * 1024 * 1024) {
+            throw new Error(
+              `响应体超过单文件大小上限（${limitMb}MB），可在「设置 → 资源限额」调整，设为 0 表示不限制`
+            )
+          }
+          chunks.push(chunk as Buffer)
+        }
+        text = Buffer.concat(chunks).toString('utf8')
       }
       break // 请求与响应读取全部成功，退出重试循环
       }
@@ -617,7 +647,7 @@ export const httpExecutor: NodeExecutor = {
         ? '请求被中止'
         : `请求失败：${(error as Error).message}`
       ctx.logger(message)
-      throw new Error(message)
+      throw new Error(message, { cause: error })
     } finally {
       // Agent 持有连接池，必须回收，否则每跑一次请求都会多留一组 keep-alive 连接
       await agent.close().catch(() => undefined)
@@ -645,9 +675,9 @@ export const httpExecutor: NodeExecutor = {
         { status }
       )
     } else {
-      const sizeKb = Math.max(1, Math.round(Buffer.byteLength(text) / 1024))
+      const responseSize = formatBytes(Buffer.byteLength(text))
       ctx.logger(
-        `← ${status} ${method} ${url}（${durationMs}ms · ${sizeKb}KB${
+        `← ${status} ${method} ${url}（${durationMs}ms · ${responseSize}${
           cookies.length ? ` · ${cookies.length} 个 Cookie` : ''
         }）`,
         { status }
@@ -655,13 +685,10 @@ export const httpExecutor: NodeExecutor = {
     }
 
     if (config.failOnError && (status < 200 || status >= 300)) {
-      // 落盘场景的错误响应也已经在磁盘上，提示路径方便排障
-      const preview = savedFile
-        ? `（响应已保存到 ${savedFile.path}）`
-        : text
-          ? `：${text.length > 500 ? `${text.slice(0, 500)}…` : text}`
-          : '（空响应体）'
-      throw new Error(`HTTP ${status}${preview}`)
+      // 错误文本会进运行日志和 AI 诊断上下文，必须自带方法/地址/响应摘要，见 httpFailureMessage
+      throw new Error(
+        httpFailureMessage({ status, method, url, responseText: text, savedFilePath: savedFile?.path })
+      )
     }
 
     const raw = savedFile
@@ -693,6 +720,7 @@ export const httpExecutor: NodeExecutor = {
         run: roots.run,
         global: ctx.globals,
         timeoutMs: SCRIPT_TIMEOUT_MS,
+        signal: ctx.signal,
         onLog: (level, message) => ctx.logger(`[响应后脚本] ${message}`, { level })
       })
       if (!post.ok) throw new Error(`响应后脚本执行失败：${post.error ?? '未知错误'}`)
@@ -721,7 +749,7 @@ export const httpExecutor: NodeExecutor = {
           method,
           url,
           status,
-          output: stored,
+          output: redactCacheOutput(stored),
           createdAt: nowIso(),
           expiresAt: config.cacheTtlSec > 0 ? Date.now() + config.cacheTtlSec * 1000 : 0
         })

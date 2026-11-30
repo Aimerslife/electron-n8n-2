@@ -22,7 +22,9 @@ import RunTimeline from '@/components/run/RunTimeline.vue'
 import { useRunStore } from '@/stores/run'
 import { useSettingsStore } from '@/stores/settings'
 import { useRobotStore } from '@/stores/robot'
+import { useI18n } from 'vue-i18n'
 const router = useRouter()
+const { t } = useI18n()
 const robot = useRobotStore()
 
 /**
@@ -49,11 +51,12 @@ const MATRIX_CLASS: Record<MatrixStatus, string> = {
   paused: 'bg-[var(--state-idle-tint)] shadow-[0_0_3px_1px_rgba(140,145,155,0.5)] opacity-80'
 }
 
-const MATRIX_LEGEND: Array<{ key: MatrixStatus; label: string; dot: string }> = [
-  { key: 'running', label: '正常', dot: 'bg-[var(--state-success)]' },
-  { key: 'low', label: '内存紧张', dot: 'bg-[var(--state-warning)]' },
-  { key: 'error', label: '错误', dot: 'bg-[var(--state-danger)]' },
-  { key: 'paused', label: '空闲', dot: 'bg-[var(--state-idle)]' }
+/** label 存词条键，渲染处再用 t() 翻译（模块级常量拿不到 t） */
+const MATRIX_LEGEND: Array<{ key: MatrixStatus; labelKey: string; dot: string }> = [
+  { key: 'running', labelKey: 'lab.legend.running', dot: 'bg-[var(--state-success)]' },
+  { key: 'low', labelKey: 'lab.legend.low', dot: 'bg-[var(--state-warning)]' },
+  { key: 'error', labelKey: 'lab.legend.error', dot: 'bg-[var(--state-danger)]' },
+  { key: 'paused', labelKey: 'lab.legend.paused', dot: 'bg-[var(--state-idle)]' }
 ]
 
 /** 3 行 × 24 列 = 72 桶，每桶 15 分钟 → 覆盖最近 18 小时；行优先自旧向新，右下角是「现在」 */
@@ -291,7 +294,6 @@ function updateStageScale(): void {
 onMounted(async () => {
   // 矩阵历史：启动拉一次，之后 60s 刷新（桶粒度 15 分钟，无需更高频）
   void refreshHistory()
-  historyTimer = window.setInterval(() => void refreshHistory(), 60_000)
   seedRobotMotes()
   attachRobotParallax()
   // 本地动画状态随上次卸载丢失：从全局点亮状态恢复（在其他页面点亮的机器人，回来仍是醒的）
@@ -310,14 +312,34 @@ onMounted(async () => {
 
   await refreshStats()
   seedHistory()
+  startTimers()
+})
+
+/**
+ * KeepAlive 缓存下切走页面只触发 onDeactivated（不触发 onBeforeUnmount），
+ * 定时器若只在卸载时清理，用户离开本页后 2s/60s 轮询仍会在后台持续跑 IPC。
+ * 所以：失活即停表，激活再恢复。
+ */
+function startTimers(): void {
+  if (statsTimer !== undefined || historyTimer !== undefined) return
+  historyTimer = window.setInterval(() => void refreshHistory(), 60_000)
   statsTimer = window.setInterval(() => {
     void refreshStats().then(pushSample)
   }, 2000)
-})
+}
 
-onBeforeUnmount(() => {
+function stopTimers(): void {
   window.clearInterval(statsTimer)
   window.clearInterval(historyTimer)
+  statsTimer = undefined
+  historyTimer = undefined
+}
+
+onActivated(() => startTimers())
+onDeactivated(() => stopTimers())
+
+onBeforeUnmount(() => {
+  stopTimers()
   // 动画随页面卸载中断，全局状态按「当前去向」落定，保证点亮在其他页面留存：
   // 唤醒中离开 = 已点亮；休眠中离开 = 已熄灭（setPower(false) 的兜底会归零残留亮度）
   if (robotState.value === 'waking') {
@@ -613,7 +635,7 @@ function attachRobotParallax(): void {
           <Button unstyled
             class="group inline-flex cursor-pointer items-center gap-[8px] border-0 bg-transparent p-0 text-[13px] font-500 text-[var(--text-primary)] transition-[color,text-shadow] duration-[250ms] [-webkit-app-region:no-drag] hover:text-[var(--viz-amber)] hover:[text-shadow:0_0_10px_rgba(245,158,11,0.45),0_0_22px_rgba(245,158,11,0.25)]"
             @click="enterConsole">
-            进入控制台
+            {{ t('lab.enterConsole') }}
             <UiIcon name="angle-double-right"
               class="text-[14px] transition-[transform,color,text-shadow] duration-[250ms] group-hover:translate-x-[3px] group-hover:text-[var(--viz-amber)] group-hover:[text-shadow:0_0_10px_rgba(245,158,11,0.6)]" />
           </Button>
@@ -634,10 +656,10 @@ function attachRobotParallax(): void {
                 </div>
                 <h1
                   class="m-0 mt-[10px] text-[30px] font-600 leading-[1.3] tracking-[-0.005em] text-[var(--text-primary)]">
-                  流程会自己往前走
+                  {{ t('lab.heroTitle') }}
                 </h1>
                 <p class="m-0 mt-[10px]  text-[13px] leading-[23px] text-[var(--text-secondary)]">
-                  你写下规则，它负责跑完。编排、重试、回报，都在后台自己发生。
+                  {{ t('lab.heroDesc') }}
                 </p>
               </div>
 
@@ -649,10 +671,10 @@ function attachRobotParallax(): void {
                   <Card :pt="CARD_PT">
                     <template #content>
                       <div class="flex items-center justify-between">
-                        <span class="text-[12.5px] font-500 text-[var(--text-primary)]">系统负载</span>
+                        <span class="text-[12.5px] font-500 text-[var(--text-primary)]">{{ t('lab.sysLoad') }}</span>
                         <span class="inline-flex items-center gap-[5px] text-[10.5px] text-[var(--text-primary)]">
                           <span class="h-[5px] w-[5px] rounded-full bg-[var(--text-primary)]" />
-                          本机实时
+                          {{ t('lab.realtimeHost') }}
                         </span>
                       </div>
 
@@ -678,7 +700,7 @@ function attachRobotParallax(): void {
                       <div class="mt-[8px]">
                         <div class="flex items-baseline justify-between gap-[8px]">
                           <span
-                            class="[font-family:var(--font-mono)] text-[9px] tracking-[0.1em] text-[var(--text-tertiary)]">内存</span>
+                            class="[font-family:var(--font-mono)] text-[9px] tracking-[0.1em] text-[var(--text-tertiary)]">{{ t('lab.memLabel') }}</span>
                           <span class="flex items-baseline gap-[10px]">
                             <em
                               class="[font-family:var(--font-mono)] text-[9px] not-italic text-[var(--text-tertiary)]">{{
@@ -706,10 +728,10 @@ function attachRobotParallax(): void {
                     <template #content>
                       <div class="flex h-full flex-col">
                         <div class="flex items-center justify-between">
-                          <span class="text-[12.5px] font-500 text-[var(--text-primary)]">工作流运行</span>
+                          <span class="text-[12.5px] font-500 text-[var(--text-primary)]">{{ t('lab.wfRuns') }}</span>
                           <span class="inline-flex items-center gap-[5px] text-[10.5px] text-[var(--text-primary)]">
                             <span class="h-[5px] w-[5px] rounded-full bg-[var(--text-primary)]" />
-                            实时
+                            {{ t('lab.realtime') }}
                           </span>
                         </div>
                         <!-- 四个面板状态：与运行面板的 KPI 卡片同口径 -->
@@ -718,14 +740,14 @@ function attachRobotParallax(): void {
                             <b
                               class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
                                 runningWorkflowCount }}</b>
-                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">运行工作流</span>
+                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">{{ t('lab.runningWf') }}</span>
                           </div>
                           <div>
                             <b
                               class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
                                 runToday }}</b>
                             <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">
-                              今日运行 · {{ successText }}
+                              {{ t('lab.todayRuns', { rate: successText }) }}
                             </span>
                           </div>
                           <div>
@@ -735,13 +757,13 @@ function attachRobotParallax(): void {
                                 projectCount
                                 }}</small>
                             </b>
-                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">工作流 / 项目</span>
+                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">{{ t('lab.workflowsProjects') }}</span>
                           </div>
                           <div>
                             <b
                               class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
                                 formatMemory(appMemoryMb) }}</b>
-                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">内存水位</span>
+                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">{{ t('lab.memLevel') }}</span>
                           </div>
                         </div>
 
@@ -757,12 +779,12 @@ function attachRobotParallax(): void {
 
               <!-- 机器人：铁皮七号 · 芯核点亮（点击抬头 / 低头） -->
               <div class="lab-robot relative mx-auto lg:col-span-4 lg:row-start-2 lg:mx-0 lg:self-end">
-                <div ref="robotRoot" class="robot-stage" role="button" tabindex="0" aria-label="点击机器人，让它抬起头或低下头"
+                <div ref="robotRoot" class="robot-stage" role="button" tabindex="0" :aria-label="t('lab.robotAria')"
                   @click="toggleRobot" @keydown.enter.prevent="toggleRobot" @keydown.space.prevent="toggleRobot">
                   <div class="robot-visual">
                     <div class="robot-frame">
                       <img v-for="(src, index) in ROBOT_FRAMES" :key="index" class="robot-frame__img" :src="src"
-                        :alt="index === 0 ? '铁皮机器人' : ''" />
+                        :alt="index === 0 ? t('lab.robotAlt') : ''" />
                     </div>
                   </div>
 
@@ -840,7 +862,7 @@ function attachRobotParallax(): void {
 
               <!-- 运行矩阵（右下）：左侧并排一颗缩小版启动按钮 -->
               <section class="lab-lit-panel ml-auto w-full lg:col-span-5 lg:col-start-8 lg:row-start-3 lg:self-end"
-                :class="{ 'is-lit': litPanel }" :style="litPanel ? litGlow : undefined" aria-label="运行矩阵">
+                :class="{ 'is-lit': litPanel }" :style="litPanel ? litGlow : undefined" :aria-label="t('lab.matrixTitle')">
                 <div class="flex items-start gap-[clamp(12px,1.6vw,24px)]">
                   <!-- 缩小到 sm（96px）：只为呼应矩阵，不再做主视觉 -->
                   <UiLaunchButton v-model:active="robotLaunchActive" size="sm" class="mt-[2px] flex-none" />
@@ -849,9 +871,9 @@ function attachRobotParallax(): void {
                     <!-- 头部：标题在左、两个统计数字在右 -->
                     <div class="flex items-start justify-between gap-[16px]">
                       <div class="min-w-0">
-                        <h3 class="m-0 text-[12.5px] font-500 text-[var(--text-primary)]">运行矩阵</h3>
+                        <h3 class="m-0 text-[12.5px] font-500 text-[var(--text-primary)]">{{ t('lab.matrixTitle') }}</h3>
                         <p class="m-0 mt-[6px] text-[10.5px] text-[var(--text-tertiary)]">
-                          最近 18 小时 · 每格 15 分钟 · 实时状态
+                          {{ t('lab.matrixHint') }}
                         </p>
                       </div>
 
@@ -860,13 +882,13 @@ function attachRobotParallax(): void {
                           <b
                             class="block [font-family:var(--font-mono)] text-[17px] font-600 leading-[1.3] text-[var(--text-primary)]">{{
                               successRateText }}</b>
-                          <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">整体成功率</span>
+                          <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">{{ t('lab.successRate') }}</span>
                         </div>
                         <div class="text-right">
                           <b
                             class="block [font-family:var(--font-mono)] text-[17px] font-600 leading-[1.3] text-[var(--text-primary)]">{{
                               medianDurationText }}</b>
-                          <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">中位耗时</span>
+                          <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">{{ t('lab.medianDuration') }}</span>
                         </div>
                       </div>
                     </div>
@@ -885,7 +907,7 @@ function attachRobotParallax(): void {
                       class="mt-[6px] flex flex-wrap items-center gap-x-[12px] gap-y-[6px] [font-family:var(--font-mono)] text-[9px] tracking-[0.06em] text-[var(--text-tertiary)]">
                       <span v-for="item in MATRIX_LEGEND" :key="item.key" class="inline-flex items-center gap-[5px]">
                         <i class="h-[5px] w-[5px] rounded-full" :class="item.dot" />
-                        {{ item.label }} {{ matrixCounts[item.key] }}
+                        {{ t(item.labelKey) }} {{ matrixCounts[item.key] }}
                       </span>
                     </div>
                   </div>

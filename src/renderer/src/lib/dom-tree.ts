@@ -108,7 +108,7 @@ export function parseDomTree(html: string, options: ParseOptions = {}): ParseRes
   const maxNodes = options.maxNodes ?? 4000
   const maxChildren = options.maxChildren ?? 400
 
-  let root: TreeElement | null = null
+  let root: TreeElement | null
   let nodeCount = 0
   let truncated = false
 

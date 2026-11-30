@@ -685,7 +685,7 @@ export function saveProjectCanvas(id: string, canvas: ProjectCanvas): Project {
  * 所以这里既不需要先跑测试，也不再锁定版本快照。
  */
 export function publishProject(id: string): Project {
-  const project = requireProject(id)
+  requireProject(id) // 存在性检查（不存在时抛错），结果本身不需要
   const validation = validateProject(id)
   const errors = validation.issues.filter((issue) => issue.level === 'error')
   if (errors.length) {

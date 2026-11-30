@@ -9,6 +9,7 @@
  * 多个引用逐行显示；找不到的字段标黄提示，避免带着错误引用去发请求。
  */
 import UiIconButton from '@/ui/UiIconButton.vue'
+import { useI18n } from 'vue-i18n'
 import { api } from '@/lib/api'
 import { typeLabelOf } from '@/lib/expr-drop'
 import { findWorkflowContext, fullText, loadInputPort, pickPath, previewText } from '@/lib/upstream-refs'
@@ -25,6 +26,8 @@ const props = defineProps<{
   /** 脚本模式：匹配裸 input.x.y 引用（数据加工流 Monaco 里拖入的形式） */
   bare?: boolean
 }>()
+
+const { t } = useI18n()
 
 /**
  * 文本框：{{run.x.y}} / {{input.x.y}}；脚本：run.x.y / input.x.y
@@ -162,10 +165,10 @@ const resolvedList = computed<Resolved[]>(() => {
       viaPort,
       warn:
         alt !== undefined
-          ? `连线源端口是「${inputPortKey.value ?? '无'}」，input 已被收窄为它的值；该引用按上游完整输出（「${viaPort ?? '?'}」）解析`
+          ? t('editor.upstream.expr.viaPortWarn', { port: inputPortKey.value ?? t('editor.upstream.expr.noPort'), via: viaPort ?? '?' })
           : undefined,
       typeLabel: alt !== undefined ? typeLabelOf(alt) : '',
-      text: alt !== undefined ? previewText(alt) : '未在上游数据中找到',
+      text: alt !== undefined ? previewText(alt) : t('editor.upstream.expr.notFound'),
       full: alt !== undefined ? fullText(alt) : ''
     }
   })
@@ -205,7 +208,7 @@ async function copy(item: Resolved): Promise<void> {
             size="xs"
             variant="ghost"
             :icon-size="10"
-            :title="`复制 ${item.path} 的实际值`"
+            :title="t('editor.upstream.expr.copyValue', { path: item.path })"
             @click="copy(item)"
           />
         </div>
@@ -214,19 +217,19 @@ async function copy(item: Resolved): Promise<void> {
     </template>
 
     <p v-else-if="portState === 'no-upstream'" class="m-0 text-[10.5px] leading-[1.5] text-3">
-      该节点没有上游连线，引用将解析为空。
+      {{ t('editor.upstream.expr.noUpstream') }}
     </p>
 
     <p v-else-if="portState === 'no-run'" class="m-0 text-[10.5px] leading-[1.5] text-3">
-      尚无运行数据：在项目画布上测试运行一次后，这里会显示引用的实际值。
+      {{ t('editor.upstream.expr.noRun') }}
     </p>
 
     <p v-else-if="portState === 'no-project'" class="m-0 text-[10.5px] leading-[1.5] text-3">
-      该工作流未被任何编排项目引用，input 暂无上游数据可预览。
+      {{ t('editor.upstream.expr.noProject') }}
     </p>
 
     <p v-else-if="portState === 'error'" class="m-0 text-[10.5px] leading-[1.5] text-3">
-      预览加载失败，请重试（详情见控制台）。
+      {{ t('editor.upstream.expr.loadFailed') }}
     </p>
   </div>
 </template>

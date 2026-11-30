@@ -13,9 +13,12 @@ import {
   zSchedulePreview
 } from '@shared/schemas'
 import { zProjectExport } from '@shared/project-bundle'
+import { z } from 'zod'
 import { BrowserWindow, dialog } from 'electron'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { resolve, sep } from 'node:path'
 import { handle } from './handle'
+import { getSettings } from '../services/config.service'
 import { projectDao } from '../store/dao/project.dao'
 import { projectService } from '../services/project.service'
 import { schedulerService } from '../services/scheduler.service'
@@ -25,6 +28,8 @@ import {
   exportDefaultName,
   importProjectContent
 } from '../services/project-bundle.service'
+
+const zProjectImport = z.object({ sourcePath: z.string().min(1).optional() })
 
 export function registerProjectIpc(): void {
   handle(CH.project.list, () => projectDao.all())
@@ -141,32 +146,55 @@ export function registerProjectIpc(): void {
         if (result.canceled || !result.filePath) return null
         targetPath = result.filePath
       }
+      // 直传 targetPath 时只接受工作空间 / 下载目录内的路径：
+      // 对话框返回的 filePath 已在上面赋值，同样过这道闸，杜绝把「导出」变成任意文件写入原语
+      const settings = getSettings()
+      const target = resolve(targetPath)
+      const roots = [settings.workspaceDir, settings.downloadDir].map((dir) => resolve(dir))
+      if (!roots.some((root) => target === root || target.startsWith(root + sep))) {
+        throw new Error('导出路径必须在工作空间或下载目录内')
+      }
       const content =
         format === 'json' ? JSON.stringify(bundle, null, 2) : bundleToMarkdown(bundle)
-      writeFileSync(targetPath, content, 'utf-8')
+      writeFileSync(target, content, 'utf-8')
+      targetPath = target
       return { path: targetPath, format }
     },
     zProjectExport
   )
 
   // 导入：文件对话框（或 sourcePath 直传）→ JSON 走全量重建，纯 Markdown 走骨架生成
-  handle(CH.project.import, async ({ sourcePath }) => {
-    let file = sourcePath
-    if (!file) {
-      const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null
-      const result = await dialog.showOpenDialog(window, {
-        title: '导入项目',
-        filters: [{ name: 'FlowPilot 项目', extensions: ['json', 'md', 'markdown'] }],
-        properties: ['openFile']
-      })
-      if (result.canceled || !result.filePaths[0]) return null
-      file = result.filePaths[0]
-    }
-    const imported = importProjectContent(readFileSync(file, 'utf-8'), file.split(/[\\/]/).pop() ?? file)
-    // 导入的项目可能带 cron 触发配置：同步一次调度计划
-    schedulerService.syncProject(imported.projectId)
-    return imported
-  })
+  handle(
+    CH.project.import,
+    async ({ sourcePath }) => {
+      let file = sourcePath
+      if (!file) {
+        const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null
+        const result = await dialog.showOpenDialog(window, {
+          title: '导入项目',
+          filters: [{ name: 'FlowPilot 项目', extensions: ['json', 'md', 'markdown'] }],
+          properties: ['openFile']
+        })
+        if (result.canceled || !result.filePaths[0]) return null
+        file = result.filePaths[0]
+      } else {
+        // 直传路径（自动化 / CLI 场景）必须限制在工作空间 / 下载目录内，
+        // 否则这个通道就是渲染层的任意文件读取原语；对话框路径由用户主动选择，天然可信
+        const settings = getSettings()
+        const target = resolve(file)
+        const roots = [settings.workspaceDir, settings.downloadDir].map((dir) => resolve(dir))
+        if (!roots.some((root) => target === root || target.startsWith(root + sep))) {
+          throw new Error('导入路径必须在工作空间或下载目录内')
+        }
+      }
+      if (!/\.(json|md|markdown)$/i.test(file)) throw new Error('只支持导入 json / md 文件')
+      const imported = importProjectContent(readFileSync(file, 'utf-8'), file.split(/[\\/]/).pop() ?? file)
+      // 导入的项目可能带 cron 触发配置：同步一次调度计划
+      schedulerService.syncProject(imported.projectId)
+      return imported
+    },
+    zProjectImport
+  )
 
   // cron 表达式预览：可视化生成器据此展示「接下来 N 次触发时间」
   handle(

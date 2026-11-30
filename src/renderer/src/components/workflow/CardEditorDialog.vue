@@ -86,7 +86,7 @@ function onSave() {
         title: s.title.trim(),
         ...(s.detail?.trim() ? { detail: s.detail.trim() } : {})
       })),
-    docs: draft.docs.filter((d) => d.content.trim()).map((d) => ({ name: d.name.trim() || '文档', content: d.content })),
+    docs: draft.docs.filter((d) => d.content.trim()).map((d) => ({ name: d.name.trim() || t('aiCard.docDefaultName'), content: d.content })),
     syncedAt: draft.syncedAt
   })
 }

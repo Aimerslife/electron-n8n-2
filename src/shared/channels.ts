@@ -201,3 +201,17 @@ export const EVENT_CH = {
   /** 主窗口导航请求：独立窗口里点「去设置」等跨页动作时，让主窗口跳路由并聚焦 */
   appNavigate: 'app:navigate'
 } as const
+
+/**
+ * 递归收集嵌套常量对象的全部叶子字符串值 → 通道名联合类型。
+ * 只做类型派生（import type 消费），无运行时代码。
+ */
+type FlattenChannels<T> = T extends string
+  ? T
+  : { [K in keyof T]: FlattenChannels<T[K]> }[keyof T]
+
+/** 全部 invoke 通道名（从 CH 派生；ApiMap 键集合必须与它完全一致，审计在 api.ts） */
+export type ChannelName = FlattenChannels<typeof CH>
+
+/** 全部主→渲染事件通道名（从 EVENT_CH 派生；EventMap 键集合必须与它完全一致） */
+export type EventChannelName = FlattenChannels<typeof EVENT_CH>

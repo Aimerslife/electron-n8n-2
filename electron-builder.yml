@@ -34,6 +34,13 @@ asarUnpack:
 # 原生模块按 Electron ABI 重建（postinstall 已跑过一次，这里保证打包时也一致）
 npmRebuild: true
 
+# 只打包中英文 locale（Chromium 默认带 66 个 locale pak，约占 40MB）
+electronLanguages:
+  - zh-CN
+  - en-US
+# 最高压缩比：安装包体积优先，构建时间换体积
+compression: maximum
+
 win:
   target:
     - target: nsis

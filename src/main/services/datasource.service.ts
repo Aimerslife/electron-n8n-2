@@ -274,6 +274,21 @@ async function readSqlitePayload(config: Record<string, unknown>, maxRows: numbe
   }
 }
 
+/** SQL 语句级超时：慢查询不中止会占死连接，轮询场景还会逐轮叠积 */
+const QUERY_TIMEOUT_MS = 20_000
+
+/** mysql2 无语句级超时参数：race 兜底，超时回调负责让底层 promise reject（如 destroy 连接） */
+function withQueryTimeout<T>(promise: Promise<T>, onTimeout: () => void): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  const gate = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      onTimeout()
+      reject(new Error(`SQL 查询超过 ${Math.round(QUERY_TIMEOUT_MS / 1000)}s 未返回，已中止`))
+    }, QUERY_TIMEOUT_MS)
+  })
+  return Promise.race([promise, gate]).finally(() => clearTimeout(timer))
+}
+
 async function readMysqlPayload(
   config: Record<string, unknown>,
   password: string,
@@ -305,12 +320,15 @@ async function readMysqlPayload(
     connectTimeout: 8000
   })
   try {
-    const [result] = await connection.query(query)
+    // mysql2 无语句级超时参数：race 一层兜底，超时 destroy 连接让 query promise reject
+    const [result] = await withQueryTimeout(connection.query(query), () => connection.destroy())
     const rows = (Array.isArray(result) ? result : [result]) as Row[]
     const limited = limitRows(rows, maxRows)
     return { value: limited.value, total: rows.length }
   } finally {
-    await connection.end()
+    await connection.end().catch(() => {
+      /* destroy() 之后再 end() 会报错，连接已死无需清理 */
+    })
   }
 }
 
@@ -343,7 +361,9 @@ async function readPostgresPayload(
     user,
     password,
     database,
-    connectionTimeoutMillis: 8000
+    connectionTimeoutMillis: 8000,
+    // 语句级超时：慢查询由 PostgreSQL 服务端中止（connectTimeout 只管建连）
+    statement_timeout: QUERY_TIMEOUT_MS
   })
   await client.connect()
   try {
@@ -390,6 +410,8 @@ interface PollCacheEntry {
 
 const pollTimers = new Map<string, NodeJS.Timeout>()
 const pollCache = new Map<string, PollCacheEntry>()
+/** 上一轮还没回来的数据源 id：轮询重入保护（慢对端时 setInterval 逐轮叠积并发连接） */
+const pollInflight = new Set<string>()
 
 /** 轮询间隔下限：防止误配 1 秒把对端 API 打爆 */
 const POLL_INTERVAL_MIN_SEC = 30
@@ -401,15 +423,18 @@ function pollConfigOf(config: Record<string, unknown>): { enabled: boolean; inte
 }
 
 async function refreshPollCache(id: string): Promise<void> {
+  // 重入保护：上一轮还没回来就跳过本轮（慢对端/慢查询时避免逐轮叠积并发连接与查询）
+  if (pollInflight.has(id)) return
   const row = dataSourceDao.get(id)
   if (!row) return
-  let config: Record<string, unknown> = {}
+  let config: Record<string, unknown>
   try {
     config = JSON.parse(row.configJson) as Record<string, unknown>
   } catch {
     return
   }
   const password = isPasswordType(row.type) ? decryptSecret(row.secret) : ''
+  pollInflight.add(id)
   try {
     const result = await readPayload({ type: row.type as DataSourceType, config, password, maxRows: 0 })
     pollCache.set(id, { value: result.value, fetchedAt: Date.now(), error: null })
@@ -418,6 +443,8 @@ async function refreshPollCache(id: string): Promise<void> {
     const message = error instanceof Error ? error.message : String(error)
     pollCache.set(id, { value: prev?.value ?? null, fetchedAt: prev?.fetchedAt ?? 0, error: message })
     mainLog.warn(`数据源轮询失败：${row.name}`, message)
+  } finally {
+    pollInflight.delete(id)
   }
 }
 
@@ -444,7 +471,7 @@ function startPolling(id: string, config: Record<string, unknown>): void {
 export function startDataSourcePolling(): void {
   for (const row of dataSourceDao.list()) {
     if (row.type !== 'api') continue
-    let config: Record<string, unknown> = {}
+    let config: Record<string, unknown>
     try {
       config = JSON.parse(row.configJson) as Record<string, unknown>
     } catch {

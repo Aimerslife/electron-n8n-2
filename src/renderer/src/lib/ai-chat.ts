@@ -22,7 +22,7 @@ export function serializeResult(result: AiWorkflowResult): string {
       } catch {
         continue
       }
-      out[key] = text.length > 800 ? `${text.slice(0, 800)}…（截断）` : value
+      out[key] = text.length > 800 ? `${text.slice(0, 800)}…（历史展示截断，实际配置请以画布为准）` : value
     }
     return out
   }
@@ -31,12 +31,15 @@ export function serializeResult(result: AiWorkflowResult): string {
     type: result.type,
     summary: result.summary,
     nodes: result.graph.nodes.map((n) => ({ type: n.type, name: n.name, config: compact(n.config) })),
-    edges: result.graph.edges.map((e) => ({
-      source: result.graph.nodes.findIndex((n) => n.id === e.source),
-      target: result.graph.nodes.findIndex((n) => n.id === e.target),
-      sourceHandle: e.sourceHandle,
-      targetHandle: e.targetHandle
-    }))
+    edges: result.graph.edges
+      .map((e) => ({
+        source: result.graph.nodes.findIndex((n) => n.id === e.source),
+        target: result.graph.nodes.findIndex((n) => n.id === e.target),
+        sourceHandle: e.sourceHandle,
+        targetHandle: e.targetHandle
+      }))
+      // 悬空边写 -1 会诱使模型照抄一条非法连线；直接丢弃更稳
+      .filter((e) => e.source >= 0 && e.target >= 0)
   })
 }
 
@@ -70,6 +73,24 @@ export function turnToProtocolTurn(turn: HistoryTurn): AiWorkflowTurn {
   }
 }
 
+/** 最近一条失败轮压缩成简短提示进历史：模型需要知道自己上次为什么失败，否则会重复同一个错；
+ * 更早的失败仍丢弃（失败原文通常是长堆栈，全量回灌会挤掉有效上下文）。 */
+function compressLatestFailure(turns: HistoryTurn[]): HistoryTurn[] {
+  let idx = -1
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (turns[i].failed) {
+      idx = i
+      break
+    }
+  }
+  if (idx < 0) return turns
+  return turns.map((turn, i) =>
+    i === idx
+      ? { role: turn.role, content: `【上次生成失败，避免重复同样的错误】${turn.content.trim().slice(0, 180)}`, failed: false }
+      : turn
+  )
+}
+
 export function buildHistory(turns: HistoryTurn[]): AiWorkflowTurn[] {
-  return splitOverflow(turns).recent.map(turnToProtocolTurn)
+  return splitOverflow(compressLatestFailure(turns)).recent.map(turnToProtocolTurn)
 }

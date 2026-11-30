@@ -200,7 +200,10 @@ export const useProjectStore = defineStore('project', () => {
 
   /* ---------------- 画布编辑 ---------------- */
 
+  // 两个用途必须分开：延迟保存的定时器若被「保存后延迟校验」复用，
+  // 用户在 IPC 飞行期间的新编辑会被 clearTimeout 吞掉，改动只留在内存
   let saveTimer: number | undefined
+  let validationTimer: number | undefined
 
   async function save(): Promise<void> {
     if (!project.value) return
@@ -214,8 +217,8 @@ export const useProjectStore = defineStore('project', () => {
       project.value = await api.project.saveCanvas(project.value.id, deepClone(canvas.value))
       lastSavedAt.value = new Date().toISOString()
       dirty.value = false
-      window.clearTimeout(saveTimer)
-      saveTimer = window.setTimeout(() => void refreshValidation(), 250)
+      window.clearTimeout(validationTimer)
+      validationTimer = window.setTimeout(() => void refreshValidation(), 250)
     } finally {
       saving.value = false
     }

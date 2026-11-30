@@ -6,12 +6,15 @@
  * 字段名与体积标注在卡片头；无可预览内容时整块不渲染。
  */
 import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { scanPreviewables } from '../lib/preview'
 import UiBadge from './UiBadge.vue'
 import UiIcon from './UiIcon.vue'
 import type { IconName } from './icons'
 
 const props = defineProps<{ value: unknown }>()
+
+const { t } = useI18n()
 
 const previews = computed(() => scanPreviewables(props.value))
 
@@ -22,15 +25,18 @@ const toggle = (index: number): void => {
 }
 
 const KIND_ICON: Record<'image' | 'html', IconName> = { image: 'image', html: 'code' }
-const KIND_LABEL: Record<'image' | 'html', string> = { image: '图片', html: 'HTML' }
+const KIND_LABEL_KEY: Record<'image' | 'html', string> = {
+  image: 'resultPreview.kindImage',
+  html: 'resultPreview.kindHtml'
+}
 </script>
 
 <template>
   <div v-if="previews.length" class="flex flex-col gap-[8px]">
     <div class="flex items-center gap-[6px]">
       <UiIcon name="eye" class="text-[12px] text-3" />
-      <span class="text-[11px] font-medium text-2">输出预览</span>
-      <UiBadge size="sm" tone="neutral">{{ previews.length }} 项</UiBadge>
+      <span class="text-[11px] font-medium text-2">{{ t('resultPreview.title') }}</span>
+      <UiBadge size="sm" tone="neutral">{{ t('resultPreview.itemCount', { count: previews.length }) }}</UiBadge>
     </div>
 
     <div
@@ -41,7 +47,7 @@ const KIND_LABEL: Record<'image' | 'html', string> = { image: '图片', html: 'H
       <div class="flex flex-none items-center gap-[6px] border-b border-hairline px-[8px] py-[5px]">
         <UiIcon :name="KIND_ICON[item.kind]" class="flex-none text-[12px] text-3" />
         <span class="min-w-0 truncate font-[var(--font-mono)] text-[10.5px] text-2" :title="item.label">{{ item.label }}</span>
-        <UiBadge size="sm" tone="neutral">{{ KIND_LABEL[item.kind] }}</UiBadge>
+        <UiBadge size="sm" tone="neutral">{{ t(KIND_LABEL_KEY[item.kind]) }}</UiBadge>
         <span class="flex-1" />
         <span class="flex-none font-[var(--font-mono)] text-[10px] text-3">{{ (item.bytes / 1024).toFixed(1) }} KB</span>
       </div>
@@ -49,7 +55,7 @@ const KIND_LABEL: Record<'image' | 'html', string> = { image: '图片', html: 'H
       <img
         v-if="item.kind === 'image'"
         :src="item.content"
-        alt="输出图片预览"
+        :alt="t('resultPreview.imageAlt')"
         class="block w-full cursor-zoom-in bg-white object-contain"
         :class="expanded[index] ? '' : 'max-h-[240px]'"
         @click="toggle(index)"
@@ -59,7 +65,7 @@ const KIND_LABEL: Record<'image' | 'html', string> = { image: '图片', html: 'H
         v-else
         :srcdoc="item.content"
         sandbox=""
-        title="HTML 预览"
+        :title="t('resultPreview.htmlTitle')"
         class="block h-[280px] w-full border-0 bg-white"
       />
     </div>

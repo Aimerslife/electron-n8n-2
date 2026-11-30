@@ -59,7 +59,7 @@ export function renderMarkdown(src: string): string {
   for (const rawLine of text.split('\n')) {
     const line = rawLine.replace(/\s+$/, '')
 
-    const blockMatch = line.match(/^\u0000(\d+)\u0000$/)
+    const blockMatch = line.match(/^\u0000(\d+)\u0000$/) // eslint-disable-line no-control-regex -- NUL 哨兵包裹代码块占位，故意使用控制字符
     if (blockMatch) {
       flushPara()
       flushList()

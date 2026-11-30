@@ -243,9 +243,9 @@ assert.equal(HISTORY_WINDOW, 29, 'A1')
   const msgs = calls[0].messages
   assert.equal(msgs[0].role, 'system', 'D1 system 首位')
   const digestIdx = msgs.findIndex((m) => m.content.includes('【历史摘要】'))
-  assert.equal(digestIdx, 1, 'D1 digest 紧随 system')
   const historyIdx = msgs.findIndex((m) => m.content === '上一轮：建了个脚本流')
-  assert.equal(historyIdx, 2, 'D1 history 在 digest 之后')
+  assert.equal(historyIdx, 1, 'D1 history 紧跟 system（前缀缓存稳定）')
+  assert.equal(digestIdx, 2, 'D1 digest 在 history 之后（摘要变化不击穿历史缓存）')
   const digestMsg = msgs[digestIdx]
   assert.ok(digestMsg.content.includes('早期目标：亚马逊图片批量上传'), 'D1 digest 内容')
   assert.ok(digestMsg.content.includes('早期对话已压缩'), 'D1 digest 说明')
@@ -266,7 +266,7 @@ assert.equal(HISTORY_WINDOW, 29, 'A1')
   assert.equal(calls[0].messages.some((m) => m.content.includes('【历史摘要】')), false, 'D3')
 }
 
-// D4 多轮历史 + digest：相对顺序恒为 system → digest → history…
+// D4 多轮历史 + digest：相对顺序恒为 system → history… → digest（历史段在前保住前缀缓存）
 {
   reset()
   await generateWorkflowFromChat({
@@ -276,9 +276,9 @@ assert.equal(HISTORY_WINDOW, 29, 'A1')
   })
   const msgs = calls[0].messages
   assert.equal(msgs[0].role, 'system', 'D4')
-  assert.ok(msgs[1].content.includes('【历史摘要】'), 'D4 digest 位置')
-  assert.equal(msgs[2].content, '第一轮', 'D4 history 起点')
-  assert.equal(msgs[4].content, '第二轮', 'D4 history 终点')
+  assert.equal(msgs[1].content, '第一轮', 'D4 history 起点')
+  assert.equal(msgs[3].content, '第二轮', 'D4 history 终点')
+  assert.ok(msgs[4].content.includes('【历史摘要】'), 'D4 digest 在历史之后')
 }
 
 reset()

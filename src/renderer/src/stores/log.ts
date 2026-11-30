@@ -74,18 +74,22 @@ export const useLogStore = defineStore('log', () => {
    * 永远从第 0 条开始：分页游标由「已加载条数」隐式决定，不再维护 offset 状态，
    * 避免筛选后忘了重置游标导致列表从中间开始。
    */
+  // 快速切换筛选条件时，慢的旧查询不能覆盖新结果
+  let refreshSeq = 0
   async function refresh(): Promise<void> {
+    const seq = ++refreshSeq
     loading.value = true
     try {
       query.limit = query.limit && query.limit > 0 ? query.limit : PAGE_SIZE
       query.offset = 0
       const result = await api.log.list({ ...query })
+      if (seq !== refreshSeq) return
       items.value = result.items
       total.value = result.total
       hasMore.value = result.items.length < result.total
       revision.value += 1
     } finally {
-      loading.value = false
+      if (seq === refreshSeq) loading.value = false
     }
   }
 

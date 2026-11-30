@@ -5,8 +5,11 @@
  *
  * 悬停显示复制按钮用 Uno 的 group：根节点声明 group，按钮写 group-hover。
  */
+import { useI18n } from 'vue-i18n'
 import { api } from '@/lib/api'
 import UiIconButton from './UiIconButton.vue'
+
+const { t } = useI18n()
 
 withDefaults(
   defineProps<{
@@ -38,7 +41,7 @@ async function copy(text: string): Promise<void> {
       :icon="copied ? 'check' : 'copy'"
       size="xs"
       variant="ghost"
-      title="复制"
+      :title="t('common.copy')"
       class="opacity-0 transition-opacity duration-[var(--t-fast)] group-hover:opacity-100 focus-visible:opacity-100"
       @click="copy(text ?? '')"
     />

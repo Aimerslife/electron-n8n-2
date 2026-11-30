@@ -7,3 +7,7 @@ release
 .vite
 coverage
 .flowpilot-workspace
+
+# unplugin-auto-import 生成物（构建时自动产出，不入库）
+src/renderer/src/auto-imports.d.ts
+dist2/

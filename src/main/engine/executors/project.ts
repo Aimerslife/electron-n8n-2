@@ -15,8 +15,12 @@ import { projectDao } from '../../store/dao/project.dao'
 import { composeProjectGraph } from '../../services/project.service'
 import { engineLog } from '../../utils/logger'
 
-/** 正在执行的子项目链：同一 runId 下重复进入即视为环 */
+/**
+ * 正在执行的子项目链：同一 runId 内重复进入同一子项目才算环。
+ * 键必须带 runId —— 只按 projectId 会让「两次运行同时引用同一个子项目」被误判成循环引用。
+ */
 const activeProjects = new Set<string>()
+const cycleKeyOf = (runId: string, projectId: string): string => `${runId}\u0000${projectId}`
 
 /** 子项目产出 = 各出口画布节点的输出并集（与画布端口推导同一规则） */
 function flattenTerminalOutputs(
@@ -61,7 +65,8 @@ export const projectRefExecutor: NodeExecutor = {
     if (mode === 'snapshot' && project.status !== 'published') {
       throw new Error(`子项目「${project.name}」尚未发布：正式运行要求子项目已发布`)
     }
-    if (activeProjects.has(projectId)) {
+    const cycleKey = cycleKeyOf(ctx.runId, projectId)
+    if (activeProjects.has(cycleKey)) {
       throw new Error(`检测到子项目循环引用：「${project.name}」`)
     }
 
@@ -71,7 +76,7 @@ export const projectRefExecutor: NodeExecutor = {
       return { result: null }
     }
 
-    activeProjects.add(projectId)
+    activeProjects.add(cycleKey)
     try {
       engineLog.debug('子项目开始', { project: project.name, mode, nodes: graph.nodes.length })
 
@@ -153,7 +158,7 @@ export const projectRefExecutor: NodeExecutor = {
       output.__steps = steps
       return output
     } finally {
-      activeProjects.delete(projectId)
+      activeProjects.delete(cycleKey)
     }
   }
 }

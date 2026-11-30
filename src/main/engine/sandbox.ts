@@ -439,10 +439,14 @@ async function executeSandboxFetch(
     const reasonName = (signal.reason as { name?: string } | undefined)?.name
     const errorName = error instanceof Error ? error.name : ''
     if (errorName === 'TimeoutError' || reasonName === 'TimeoutError') {
-      throw new Error(`fetch：请求超过 ${timeout}ms 被中止`)
+      throw new Error(`fetch：请求超过 ${timeout}ms 被中止`, { cause: error })
     }
-    if (signal.aborted) throw new Error('fetch：请求已随运行中止')
+    if (signal.aborted) throw new Error('fetch：请求已随运行中止', { cause: error })
     throw error
+  } finally {
+    // 每次 fetch 都 new 了一个 Agent：不关闭会遗留 keep-alive socket/timer，
+    // 循环里连续 fetch 几十次就泄漏几十组连接（与 http.request 执行器同规）。
+    await dispatcher.close().catch(() => undefined)
   }
 }
 

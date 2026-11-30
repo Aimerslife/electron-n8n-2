@@ -34,6 +34,7 @@ import { deepClone } from '@/lib/clone'
 import { formatDuration, formatRelative } from '@/lib/format'
 import { findWorkflowContext, loadInputPort } from '@/lib/upstream-refs'
 import { compactJsonForDisplay, unwrapJsonForDisplay } from '@/lib/preview'
+import { useI18n } from 'vue-i18n'
 
 /** 流程节点条的状态描边：静态类名表，避免 `st-${status}` 拼接（UnoCSS 扫不到） */
 const NODE_STATUS_BORDER: Partial<Record<NodeStatus, string>> = {
@@ -46,6 +47,8 @@ function statusBorder(status: NodeStatus | undefined): string {
   return status ? NODE_STATUS_BORDER[status] ?? '' : ''
 }
 
+const { t } = useI18n()
+
 /** 输出 JSON 展示文本：字符串形式的 JSON 解包成对象再展示（去掉 \"{…}\" 转义层），
  *  长 base64 截断成占位符（图片本体由 UiResultPreview 渲染预览） */
 function prettyOutput(value: unknown): string {
@@ -56,7 +59,6 @@ const props = defineProps<{ workflow: Workflow }>()
 
 /** 选中节点上报给外层容器：右侧「本节点收取」面板按点中的卡片切换数据 */
 const emit = defineEmits<{ 'select-node': [{ id: string; name: string } | null] }>()
-const router = useRouter()
 const route = useRoute()
 const store = useWorkflowStore()
 const run = useRunStore()
@@ -164,12 +166,6 @@ async function refreshDataSources(): Promise<void> {
   }
 }
 
-/** 数据源是可选项：下拉里留一条「不使用」，避免必须先建节点才能清空 */
-const dataSourceSelectOptions = computed(() => [
-  { value: '', label: '不使用数据源' },
-  ...dataSourceOptions.value
-])
-
 const dataSourceId = computed({
   get: () => String(activeNode.value?.config.dataSourceId ?? ''),
   set: (value: string) => {
@@ -204,7 +200,7 @@ async function save(): Promise<void> {
     lastSavedAt.value = new Date().toISOString()
     dirty.value = false
   } catch (error) {
-    ui.toast('保存失败', 'danger', error instanceof Error ? error.message : String(error))
+    ui.toast(t('editor.script.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
   }
 }
 
@@ -265,7 +261,7 @@ function defaultNodeName(type: string, prefix: string): string {
 function addNode(): void {
   const last = graph.value.nodes[graph.value.nodes.length - 1]
   const created = createNodeFromSpec('script.js', nextPosition())
-  created.name = defaultNodeName('script.js', '脚本')
+  created.name = defaultNodeName('script.js', t('editor.script.nodeNameScript'))
   graph.value.nodes.push(created as WorkflowNode)
   if (last) {
     graph.value.edges.push({
@@ -284,7 +280,7 @@ function addNode(): void {
 /** HTML 转图片节点：接在链尾，把上游（通常是 JS 加工节点）产出的 HTML 渲染成 PNG 报告图 */
 function addHtml2pngNode(): void {
   const created = createNodeFromSpec('render.html2png', nextPosition())
-  created.name = defaultNodeName('render.html2png', '报告图')
+  created.name = defaultNodeName('render.html2png', t('editor.script.nodeNameHtml2png'))
   graph.value.nodes.push(created as WorkflowNode)
   const last = graph.value.nodes[graph.value.nodes.length - 2]
   if (last) {
@@ -304,7 +300,7 @@ function addHtml2pngNode(): void {
 /** 数据源读取节点：作为流程起点，把外部数据喂给下游加工节点 */
 function addDataSourceNode(): void {
   const created = createNodeFromSpec('datasource.read', { x: 60, y: 60 })
-  created.name = defaultNodeName('datasource.read', '数据读取')
+  created.name = defaultNodeName('datasource.read', t('editor.script.nodeNameDatasource'))
   const first = graph.value.nodes[0]
   graph.value.nodes.unshift(created as WorkflowNode)
   if (first) {
@@ -448,7 +444,7 @@ watch(
         resultValue.value = value
         stepOutputs.value.push({
           nodeId: last.nodeKey ?? '',
-          nodeName: last.nodeName ?? last.nodeKey ?? '节点',
+          nodeName: last.nodeName ?? last.nodeKey ?? t('editor.script.nodeNameFallback'),
           value
         })
       }
@@ -521,7 +517,7 @@ async function testRun(): Promise<void> {
     try {
       parsedInput = JSON.parse(sampleInput.value)
     } catch {
-      inputError.value = '样例输入不是合法 JSON'
+      inputError.value = t('editor.script.invalidSampleJson')
       panelTab.value = 'input'
       return
     }
@@ -597,7 +593,7 @@ async function pauseRun(): Promise<void> {
     }
     runStatus.value = 'paused'
   } catch (error) {
-    ui.toast('暂停失败', 'danger', error instanceof Error ? error.message : String(error))
+    ui.toast(t('editor.common.pauseFailed'), 'danger', error instanceof Error ? error.message : String(error))
   }
 }
 
@@ -611,7 +607,7 @@ async function resumeRun(): Promise<void> {
     }
     runStatus.value = 'running'
   } catch (error) {
-    ui.toast('恢复失败', 'danger', error instanceof Error ? error.message : String(error))
+    ui.toast(t('editor.common.resumeFailed'), 'danger', error instanceof Error ? error.message : String(error))
   }
 }
 
@@ -623,15 +619,6 @@ async function openSource(): Promise<void> {
 }
 
 type RunUiStatus = 'idle' | 'running' | 'paused' | 'success' | 'failed' | 'stopped'
-
-const RUN_LABEL: Record<RunUiStatus, string> = {
-  idle: '尚未运行',
-  running: '运行中',
-  paused: '已暂停',
-  success: '成功',
-  failed: '失败',
-  stopped: '已中止'
-}
 
 const RUN_TONE: Record<RunUiStatus, 'success' | 'danger' | 'running' | 'muted'> = {
   idle: 'muted',
@@ -685,12 +672,12 @@ const backTo = computed(() => (backProjectId.value ? `/project/${backProjectId.v
 /** 面包屑：空间面板 ›（编排项目）› 数据加工流；末级是当前位置，不可点 */
 const breadcrumb = computed<Crumb[]>(() => {
   const crumbs: Crumb[] = [
-    { label: '空间面板', to: '/workspace', icon: 'home', iconOnly: true }
+    { label: t('editor.common.breadcrumbWorkspace'), to: '/workspace', icon: 'home', iconOnly: true }
   ]
   if (backProjectId.value) {
-    crumbs.push({ label: '编排项目', to: backTo.value })
+    crumbs.push({ label: t('editor.script.crumbProject'), to: backTo.value })
   }
-  crumbs.push({ label: '数据加工流' })
+  crumbs.push({ label: t('editor.script.crumbScript') })
   return crumbs
 })
 </script>
@@ -699,28 +686,28 @@ const breadcrumb = computed<Crumb[]>(() => {
   <div class="flex flex-1 min-h-0 flex-col">
     <ContextBar :title="name" :breadcrumb="breadcrumb" compact>
       <template #title-actions>
-        <UiIconButton icon="pencil" size="sm" title="重命名" @click="renameOpen = true" />
+        <UiIconButton icon="pencil" size="sm" :title="t('editor.common.rename')" @click="renameOpen = true" />
       </template>
 
       <div class="flex items-center gap-[10px]">
-        <span v-if="dirty" class="text-[11px] text-3">未保存的修改…</span>
-        <span v-else class="font-[var(--font-mono)] text-[11px] text-3">已保存 {{ formatRelative(lastSavedAt) }}</span>
+        <span v-if="dirty" class="text-[11px] text-3">{{ t('editor.common.unsaved') }}</span>
+        <span v-else class="font-[var(--font-mono)] text-[11px] text-3">{{ t('editor.common.saved', { time: formatRelative(lastSavedAt) }) }}</span>
       </div>
       <template #actions>
-        <UiIconButton icon="file-edit" title="生成 Playwright 源码" @click="openSource" />
+        <UiIconButton icon="file-edit" :title="t('editor.common.sourceTitle')" @click="openSource" />
         <!-- AI 助手：问答 / 修改画布 / 失败诊断，右侧滑出面板 -->
-        <UiIconButton icon="sparkles" title="AI 助手" @click="aiOpen = true" />
-        <UiIconButton v-if="running && !runPaused" icon="pause" title="暂停" @click="pauseRun" />
-        <UiIconButton v-if="runPaused" icon="play" title="继续" @click="resumeRun" />
+        <UiIconButton icon="sparkles" :title="t('aiWorkflow.entry')" @click="aiOpen = true" />
+        <UiIconButton v-if="running && !runPaused" icon="pause" :title="t('editor.script.pause')" @click="pauseRun" />
+        <UiIconButton v-if="runPaused" icon="play" :title="t('editor.script.resume')" @click="resumeRun" />
         <UiButton
           variant="primary"
           size="sm"
           icon="play"
           :loading="running"
-          title="只运行到当前选中的节点（上游自动喂入），后面的节点不执行"
+          :title="t('editor.script.testRunHint')"
           @click="testRun"
         >
-          测试运行
+          {{ t('editor.common.testRun') }}
         </UiButton>
       </template>
     </ContextBar>
@@ -728,7 +715,7 @@ const breadcrumb = computed<Crumb[]>(() => {
     <div class="flex flex-1 min-h-0 flex-col">
       <!-- 流程节点条 -->
       <div class="flex h-[44px] flex-none items-center gap-[6px] border-b border-hairline bg-surface px-[12px]">
-        <span class="section-label">流程</span>
+        <span class="section-label">{{ t('editor.script.flowLabel') }}</span>
         <UiButton
           v-for="(node, index) in graph.nodes"
           :key="node.id"
@@ -756,20 +743,20 @@ const breadcrumb = computed<Crumb[]>(() => {
           <span
             v-else
             class="max-w-[160px] overflow-hidden text-ellipsis whitespace-nowrap"
-            title="双击重命名"
+            :title="t('editor.script.dblclickRename')"
             @dblclick.stop="startRename(node)"
           >{{ node.name }}</span>
           <UiStatusDot v-if="activeRunId" :status="nodeStatuses[node.id] ?? 'pending'" :size="6" />
         </UiButton>
-        <UiIconButton icon="database" size="sm" title="添加数据源读取" @click="addDataSourceNode" />
-        <UiIconButton icon="plus" size="sm" title="追加加工节点" @click="addNode" />
-        <UiIconButton icon="image" size="sm" title="添加 HTML 转图片" @click="addHtml2pngNode" />
+        <UiIconButton icon="database" size="sm" :title="t('editor.script.addDatasource')" @click="addDataSourceNode" />
+        <UiIconButton icon="plus" size="sm" :title="t('editor.script.addNode')" @click="addNode" />
+        <UiIconButton icon="image" size="sm" :title="t('editor.script.addHtml2png')" @click="addHtml2pngNode" />
         <span class="flex-1" />
         <UiIconButton
           v-if="graph.nodes.length > 1 && activeNode"
           icon="trash"
           size="sm"
-          title="删除当前节点"
+          :title="t('editor.script.deleteNode')"
           @click="removeNode(activeNode.id)"
         />
       </div>
@@ -778,17 +765,17 @@ const breadcrumb = computed<Crumb[]>(() => {
       <div class="flex flex-1 min-h-0">
         <div class="flex flex-1 min-w-0 min-h-0 flex-col">
           <div class="flex h-[32px] flex-none items-center gap-[10px] border-b bg-surface px-[12px] [border-bottom-color:var(--border-subtle)]">
-            <span class="text-[11px] font-500 text-1">{{ activeNode?.name ?? '未选择节点' }}</span>
+            <span class="text-[11px] font-500 text-1">{{ activeNode?.name ?? t('editor.script.noNode') }}</span>
             <UiIconButton
               v-if="activeNode"
               icon="pencil"
               size="xs"
-              title="重命名节点"
+              :title="t('editor.script.renameNode')"
               @click="startRename(activeNode)"
             />
-            <span v-if="activeNode?.type === 'datasource.read'" class="section-label">从数据源读取数据，输出到 data 端口喂给下游</span>
-            <span v-else-if="activeNode?.type === 'render.html2png'" class="section-label">把上游 HTML 离屏渲染为 PNG，输出 image / path 两个端口</span>
-            <span v-else class="section-label">input 为上游数据，return 的值传给下一步；await html2png(html) 可在脚本内生成报告图（返回 image / path）</span>
+            <span v-if="activeNode?.type === 'datasource.read'" class="section-label">{{ t('editor.script.descDatasource') }}</span>
+            <span v-else-if="activeNode?.type === 'render.html2png'" class="section-label">{{ t('editor.script.descHtml2png') }}</span>
+            <span v-else class="section-label">{{ t('editor.script.descScript') }}</span>
           </div>
           <div
             class="flex-1 min-h-0"
@@ -797,19 +784,19 @@ const breadcrumb = computed<Crumb[]>(() => {
           >
             <!-- 数据源读取节点：数据源选择配置 -->
             <div v-if="activeNode?.type === 'datasource.read'" class="flex h-full flex-col gap-[14px] scroll-area p-[16px]">
-              <UiField label="数据源" required>
+              <UiField :label="t('editor.script.fieldDatasource')" required>
                 <UiSelect
                   block
                   :model-value="dataSourceId"
                   :options="dataSourceOptions"
-                  placeholder="选择数据源"
+                  :placeholder="t('editor.script.placeholderDatasource')"
                   @update:model-value="dataSourceId = $event"
                 />
                 <p v-if="!dataSourceOptions.length" class="m-0 mt-[4px] text-[11px] leading-[1.5] text-3">
-                  还没有数据源，请先在「数据源」页面创建连接器。
+                  {{ t('editor.script.noDatasource') }}
                 </p>
               </UiField>
-              <UiField label="最多读取行数" hint="0 = 不限制">
+              <UiField :label="t('editor.script.fieldMaxRows')" :hint="t('editor.script.maxRowsHint')">
                 <UiInput
                   type="number"
                   block
@@ -820,10 +807,10 @@ const breadcrumb = computed<Crumb[]>(() => {
             </div>
             <!-- HTML 转图片节点：渲染配置（HTML 留空 = 自动取上游输出） -->
             <div v-else-if="activeNode?.type === 'render.html2png'" class="flex h-full flex-col gap-[14px] scroll-area p-[16px]">
-              <UiField label="HTML 内容" hint="留空 = 自动使用上游节点的 HTML 输出">
-                <UiInput v-model="h2pHtml" multiline :rows="6" mono block placeholder="留空自动取上游 HTML" />
+              <UiField :label="t('editor.script.fieldHtml')" :hint="t('editor.script.htmlHint')">
+                <UiInput v-model="h2pHtml" multiline :rows="6" mono block :placeholder="t('editor.script.placeholderHtml')" />
               </UiField>
-              <UiField label="视口宽度 (px)">
+              <UiField :label="t('editor.script.fieldViewport')">
                 <UiInput
                   type="number"
                   block
@@ -831,7 +818,7 @@ const breadcrumb = computed<Crumb[]>(() => {
                   @update:model-value="h2pWidth = Number($event)"
                 />
               </UiField>
-              <UiField label="缩放倍率" hint="2 = 2 倍高清输出">
+              <UiField :label="t('editor.script.fieldScale')" :hint="t('editor.script.scaleHint')">
                 <UiInput
                   type="number"
                   block
@@ -839,7 +826,7 @@ const breadcrumb = computed<Crumb[]>(() => {
                   @update:model-value="h2pScale = Number($event)"
                 />
               </UiField>
-              <UiField label="背景色">
+              <UiField :label="t('editor.script.fieldBackground')">
                 <UiInput
                   block
                   :model-value="h2pBackground"
@@ -857,7 +844,7 @@ const breadcrumb = computed<Crumb[]>(() => {
               syntax="color"
               :minimap="false"
             />
-            <UiEmpty v-else compact icon="code" title="没有可编辑的节点" />
+            <UiEmpty v-else compact icon="code" :title="t('editor.script.noEditableNode')" />
           </div>
           <!-- 脚本里的 run.x / input.x 引用：下方小字显示该变量的类型与实际数据，可复制 -->
           <ExprRefPreview
@@ -870,7 +857,7 @@ const breadcrumb = computed<Crumb[]>(() => {
           />
           <div class="flex h-[32px] flex-none items-center gap-[10px] border-t border-hairline bg-surface px-[12px]">
             <label v-if="activeNode?.type !== 'datasource.read' && activeNode?.type !== 'render.html2png'" class="inline-flex items-center gap-[8px]">
-              <span class="section-label">超时 (ms)</span>
+              <span class="section-label">{{ t('editor.script.timeoutMs') }}</span>
               <UiInput
                 size="sm"
                 type="number"
@@ -881,7 +868,7 @@ const breadcrumb = computed<Crumb[]>(() => {
             </label>
             <span class="flex-1" />
             <span class="section-label">
-              {{ graph.nodes.length }} 节点 · {{ graph.edges.length }} 连线
+              {{ t('editor.script.graphSummary', { nodes: graph.nodes.length, connections: graph.edges.length }) }}
             </span>
           </div>
         </div>
@@ -895,9 +882,9 @@ const breadcrumb = computed<Crumb[]>(() => {
               v-model="panelTab"
               size="sm"
               :items="[
-                { value: 'input', label: '样例输入' },
-                { value: 'output', label: '运行输出' },
-                { value: 'logs', label: '日志', count: consoleLines.length }
+                { value: 'input', label: t('editor.script.tabs.input') },
+                { value: 'output', label: t('editor.script.tabs.output') },
+                { value: 'logs', label: t('editor.script.tabs.logs'), count: consoleLines.length }
               ]"
             />
           </div>
@@ -905,19 +892,16 @@ const breadcrumb = computed<Crumb[]>(() => {
           <div class="flex-1 min-h-0 p-[12px] scroll-area">
             <!-- 输入 -->
             <div v-if="panelTab === 'input'" class="flex flex-col gap-[10px]">
-              <p v-if="inputSource === 'upstream'" class="m-0 text-[11px] leading-[1.6] text-3">
-                本次测试将使用<b class="text-1">上游节点的真实输出</b>（项目最近一次测试运行的数据）作为
-                <code class="rounded-[4px] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-2">input</code>
-                注入，下方样例输入不生效。
-              </p>
-              <p v-else-if="inputSource === 'sample'" class="m-0 text-[11px] leading-[1.6] text-3">
-                暂无上游运行数据，测试时使用下方样例输入作为
-                <code class="rounded-[4px] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-2">input</code>；
-                在项目画布上测试运行一次后，会自动改用上游节点的真实输出。
-              </p>
-              <p v-else class="m-0 text-[11px] leading-[1.6] text-3">
-                单测数据会作为脚本里的 <code class="rounded-[4px] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-2">input</code> 变量注入，非法 JSON 会拒绝运行；有上游运行数据时优先使用上游节点的真实输出。
-              </p>
+              <i18n-t v-if="inputSource === 'upstream'" keypath="editor.script.upstreamReady" tag="p" class="m-0 text-[11px] leading-[1.6] text-3">
+                <template #real><b class="text-1">{{ t('editor.script.upstreamRealOutput') }}</b></template>
+                <template #run><code class="rounded-[4px] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-2">run</code></template>
+              </i18n-t>
+              <i18n-t v-else-if="inputSource === 'sample'" keypath="editor.script.upstreamMissing" tag="p" class="m-0 text-[11px] leading-[1.6] text-3">
+                <template #run><code class="rounded-[4px] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-2">run</code></template>
+              </i18n-t>
+              <i18n-t v-else keypath="editor.script.upstreamNone" tag="p" class="m-0 text-[11px] leading-[1.6] text-3">
+                <template #run><code class="rounded-[4px] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-2">run</code></template>
+              </i18n-t>
               <UiInput v-model="sampleInput" multiline :rows="12" mono block />
               <p v-if="inputError" class="m-0 text-[11px] text-[var(--state-danger)]">{{ inputError }}</p>
             </div>
@@ -927,7 +911,7 @@ const breadcrumb = computed<Crumb[]>(() => {
               <div class="flex items-center justify-between gap-[8px]">
                 <UiBadge size="sm" :tone="RUN_TONE[runStatus]">
                   <UiStatusDot :status="runStatus" :size="6" />
-                  {{ RUN_LABEL[runStatus] }}
+                  {{ t('editor.script.status.' + runStatus) }}
                 </UiBadge>
                 <span v-if="runDuration !== null" class="font-[var(--font-mono)] text-3">{{ formatDuration(runDuration) }}</span>
               </div>
@@ -941,13 +925,13 @@ const breadcrumb = computed<Crumb[]>(() => {
               <!-- 当前节点输出：上游只是喂入，中间输出不上屏 -->
               <div v-if="lastStepOutput" class="flex min-h-0 flex-1 flex-col gap-[8px]">
                 <p class="m-0 flex-none text-[11px] text-3">
-                  本次只运行到当前节点（上游节点会为它喂数据），后面的节点不参与测试。
+                  {{ t('editor.script.stopAtHint') }}
                 </p>
                 <UiResultPreview :value="lastStepOutput.value" class="flex-none" />
                 <div class="flex min-h-0 flex-1 flex-col gap-[6px] overflow-hidden border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[10px]">
                   <div class="flex flex-none items-center gap-[6px]">
                     <span class="truncate text-[11px] font-medium text-1">{{ lastStepOutput.nodeName }}</span>
-                    <UiBadge size="sm" tone="neutral">当前节点</UiBadge>
+                    <UiBadge size="sm" tone="neutral">{{ t('editor.script.currentBadge') }}</UiBadge>
                   </div>
                   <pre class="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words font-[var(--font-mono)] text-[11px] leading-[1.6] text-2">{{ prettyOutput(lastStepOutput.value) }}</pre>
                 </div>
@@ -962,8 +946,8 @@ const breadcrumb = computed<Crumb[]>(() => {
                 v-else-if="runStatus === 'idle'"
                 compact
                 icon="play"
-                title="点击右上角「测试运行」"
-                description="测试只执行到当前选中的节点（上游自动喂入），后面的节点不参与；结果与日志显示在这里。"
+                :title="t('editor.script.emptyOutputTitle')"
+                :description="t('editor.script.emptyOutputDesc')"
               />
             </div>
 
@@ -996,8 +980,8 @@ const breadcrumb = computed<Crumb[]>(() => {
                 v-else
                 compact
                 icon="code"
-                title="没有控制台输出"
-                description="脚本中的 console.log / warn / error 会在这里按级别展示。"
+                :title="t('editor.script.emptyLogsTitle')"
+                :description="t('editor.script.emptyLogsDesc')"
               />
             </div>
           </div>
@@ -1007,8 +991,8 @@ const breadcrumb = computed<Crumb[]>(() => {
 
     <UiDialog
       :open="sourceOpen"
-      title="生成的 Playwright 源码"
-      description="只读参考：把节点图翻译为可运行的 TypeScript 脚本。"
+      :title="t('editor.common.sourceTitle')"
+      :description="t('editor.common.sourceDesc')"
       :width="760"
       @close="sourceOpen = false"
     >
@@ -1019,9 +1003,9 @@ const breadcrumb = computed<Crumb[]>(() => {
         <UiButton
           variant="primary"
           icon="copy"
-          @click="api.clipboard.writeText(sourceCode); ui.toast('已复制到剪贴板', 'success')"
+          @click="api.clipboard.writeText(sourceCode); ui.toast(t('editor.common.copied'), 'success')"
         >
-          复制全文
+          {{ t('editor.common.copyAll') }}
         </UiButton>
       </template>
     </UiDialog>

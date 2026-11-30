@@ -8,6 +8,7 @@
  * 插入 {{run.x}} 引用（n8n 式数据接驳）。
  */
 import { computed, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import type { Workflow } from '@shared/types'
 import { useWorkflowStore } from '@/stores/workflow'
@@ -23,6 +24,7 @@ import PageEditorView from './editor/PageEditorView.vue'
 import HttpEditor from './editor/HttpEditor.vue'
 
 const props = defineProps<{ id: string }>()
+const { t } = useI18n()
 const store = useWorkflowStore()
 const route = useRoute()
 const router = useRouter()
@@ -83,10 +85,16 @@ const canSelectNode = computed(
 const host = ref<HTMLElement | null>(null)
 useExprDrop(() => host.value)
 
+const loadError = ref('')
 async function load(): Promise<void> {
   loading.value = true
+  loadError.value = ''
+  // 切换 id 时先清掉旧数据：加载失败还显示上一张工作流会让人以为路由没生效
+  workflow.value = null
   try {
     workflow.value = await store.loadOne(props.id)
+  } catch (error) {
+    loadError.value = error instanceof Error ? error.message : String(error)
   } finally {
     loading.value = false
   }
@@ -99,7 +107,7 @@ watch(() => props.id, load)
 <template>
   <div v-if="loading" class="flex flex-1 items-center justify-center gap-[8px] text-[12px] text-3">
     <UiIcon name="spinner" class="animate-spin" />
-    <span>加载工作流…</span>
+    <span>{{ t('project.view.wfLoading') }}</span>
   </div>
 
   <div v-else-if="workflow" ref="host" class="flex flex-1 min-h-0 min-w-0">
@@ -124,12 +132,12 @@ watch(() => props.id, load)
       <button
         v-if="upstreamCollapsed"
         class="flex w-[26px] flex-none cursor-pointer flex-col items-center gap-[8px] border-l border-hairline py-[10px] text-3 surface-panel transition-colors duration-[var(--t-fast)] hover:text-1"
-        title="展开上游数据"
-        aria-label="展开上游数据"
+        :title="t('project.view.expandUpstream')"
+        :aria-label="t('project.view.expandUpstream')"
         @click="upstreamCollapsed = false"
       >
         <UiIcon name="chevron-left" />
-        <span class="text-[10px] tracking-[0.08em] [writing-mode:vertical-rl]">上游数据</span>
+        <span class="text-[10px] tracking-[0.08em] [writing-mode:vertical-rl]">{{ t('project.view.upstreamLabel') }}</span>
       </button>
 
       <template v-else>
@@ -188,9 +196,14 @@ watch(() => props.id, load)
 
   <!-- 找不到工作流时必须给出明确出口，否则用户只会看到一个空白页 -->
   <div v-else class="flex flex-1 items-center justify-center">
-    <UiEmpty icon="question-circle" title="找不到这个工作流" description="它可能已被删除，或链接里的 ID 不正确。">
+    <UiEmpty
+      :icon="loadError ? 'exclamation-circle' : 'question-circle'"
+      :title="t('project.view.wfNotFoundTitle')"
+      :description="loadError || t('project.view.notFoundDesc')"
+    >
+      <UiButton v-if="loadError" variant="secondary" icon="refresh" @click="load()">{{ t('common.retry') }}</UiButton>
       <UiButton variant="primary" icon="grid-2" @click="router.push('/workspace')">
-        返回空间面板
+        {{ t('project.view.backToWorkspace') }}
       </UiButton>
     </UiEmpty>
   </div>

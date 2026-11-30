@@ -97,7 +97,7 @@ export function registerWorkflowIpc(): void {
       const workflow = workflowService.get(id)
       if (!workflow) throw new Error('工作流不存在')
       const { code } = workflowService.previewScript(id)
-      const safeName = (workflow.name || 'workflow').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+      const safeName = (workflow.name || 'workflow').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_') // eslint-disable-line no-control-regex -- 剔除控制字符防止非法文件名
       const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null
       const options = {
         title: '导出 Playwright 脚本',

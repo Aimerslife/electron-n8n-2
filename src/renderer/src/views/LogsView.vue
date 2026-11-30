@@ -12,7 +12,6 @@ import UiIconButton from '@/ui/UiIconButton.vue'
 import UiSelect from '@/ui/UiSelect.vue'
 import UiStatusDot from '@/ui/UiStatusDot.vue'
 import UiMono from '@/ui/UiMono.vue'
-import UiIcon from '@/ui/UiIcon.vue'
 import UiLoading from '@/ui/UiLoading.vue'
 import UiInlineError from '@/ui/UiInlineError.vue'
 import UiDialog from '@/ui/UiDialog.vue'
@@ -26,6 +25,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import JsonTree from '@/components/common/JsonTree.vue'
 import JsonTableDialog from '@/components/common/JsonTableDialog.vue'
 import { hasTableData } from '@/lib/table-view'
+import { createFreshnessGate } from '@/lib/freshness'
 import { unwrapJsonForDisplay } from '@/lib/preview'
 import { useLogStore, type TimeRange } from '@/stores/log'
 import { useUiStore } from '@/stores/ui'
@@ -35,7 +35,6 @@ import type { Project, RunStatus, TriggerType } from '@shared/types'
 import { useI18n } from 'vue-i18n'
 
 const route = useRoute()
-const router = useRouter()
 const log = useLogStore()
 const ui = useUiStore()
 const { t } = useI18n()
@@ -207,18 +206,23 @@ const screenshotPaths = computed<string[]>(() => {
 const screenshots = ref<Array<{ path: string; dataUrl: string | null }>>([])
 const shotLoading = ref(false)
 
+let screenshotLoadSeq = 0
 watch(
   () => screenshotPaths.value.join('|'),
   async () => {
     screenshots.value = []
     if (!screenshotPaths.value.length) return
+    // 连续打开两条运行记录时，慢的旧请求不能覆盖新记录的截图列表
+    const seq = ++screenshotLoadSeq
     shotLoading.value = true
     try {
-      screenshots.value = await Promise.all(
+      const loaded = await Promise.all(
         screenshotPaths.value.map(async (path) => ({ path, dataUrl: await log.screenshot(path) }))
       )
+      if (seq !== screenshotLoadSeq) return
+      screenshots.value = loaded
     } finally {
-      shotLoading.value = false
+      if (seq === screenshotLoadSeq) shotLoading.value = false
     }
   },
   { immediate: true }
@@ -294,15 +298,35 @@ onMounted(async () => {
   measure()
 })
 
+// 页面被 KeepAlive 缓存：切走再回来 onMounted 不再触发，3s 门控兜底重拉
+const activationFresh = createFreshnessGate()
+onActivated(() => {
+  if (activationFresh()) void log.refresh()
+})
+
+// 删除失败的 IPC 错误必须提示，否则确认弹窗停在原处却毫无反馈
+const removing = ref(false)
 async function removeOne(runId: string): Promise<void> {
-  await log.removeRuns([runId])
-  ui.toast(t('logs.toast.deleted'), 'neutral')
+  if (removing.value) return
+  removing.value = true
+  try {
+    await log.removeRuns([runId])
+    ui.toast(t('logs.toast.deleted'), 'neutral')
+  } catch (error) {
+    ui.toast(t('logs.title'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    removing.value = false
+  }
 }
 
 async function confirmClear(): Promise<void> {
-  const removed = await log.clearAll()
-  clearOpen.value = false
-  ui.toast(t('logs.toast.cleared', { count: removed }), 'neutral')
+  try {
+    const removed = await log.clearAll()
+    clearOpen.value = false
+    ui.toast(t('logs.toast.cleared', { count: removed }), 'neutral')
+  } catch (error) {
+    ui.toast(t('logs.title'), 'danger', error instanceof Error ? error.message : String(error))
+  }
 }
 </script>
 

@@ -125,8 +125,23 @@ export function resetSettings(): AppSettings {
   return next
 }
 
+/**
+ * 广播用的脱敏 DTO：`setting:changed` 是推给所有窗口的全局事件，
+ * 渲染层一旦被注入脚本，就能从事件载荷里读到 MCP 令牌（本地 MCP 的唯一鉴权凭据）。
+ * 令牌与 AI 密钥密文在这里清空；需要它们的设置页在挂载/保存时通过
+ * `setting:get`（受控的主动请求）拿到完整值。
+ */
+export function publicSettings(payload: AppSettings): AppSettings {
+  return {
+    ...payload,
+    ai: { ...payload.ai, apiKeyEnc: '', apiKeyEncByModel: {} },
+    mcp: { ...payload.mcp, token: '' }
+  }
+}
+
 function broadcastSettings(payload: AppSettings): void {
+  const safe = publicSettings(payload)
   for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send(EVENT_CH.settingChanged, payload)
+    win.webContents.send(EVENT_CH.settingChanged, safe)
   }
 }

@@ -706,6 +706,10 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         .map((n) => n.id)
       const continueOnError = node.config.continueOnError === true
       const results: Array<{ index: number; ok: boolean; output?: unknown; error?: string }> = []
+      // 循环输出会随运行记录落库：100 轮 × 1MB 表格就是 100MB 常驻。
+      // 正常结果原样保留；只在总量超预算时把后续轮次压成摘要，保证 done.items 可追溯但不撑爆内存。
+      const LOOP_ITEMS_BUDGET = 2 * 1024 * 1024
+      let loopItemsBytes = 0
       let last: RunGraphResult | null = null
 
       const loopGapMs = Math.max(0, options.loopIntervalMs ?? 0)
@@ -789,7 +793,20 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         const terminal = terminalIds.length
           ? sub.nodeOutputs[terminalIds[terminalIds.length - 1]]
           : undefined
-        results.push({ index, ok: true, output: terminal ?? null })
+        // 单轮先过 summarize（>64KB 压成简短预览），再累计总量；超预算的后续轮次只留索引与提示
+        const output = terminal ? summarize(terminal) : null
+        let kept = output
+        try {
+          const bytes = JSON.stringify(output).length
+          if (loopItemsBytes + bytes > LOOP_ITEMS_BUDGET) {
+            kept = { _truncated: true, reason: '循环输出总量超过 2MB，本轮明细已省略', bytes }
+          } else {
+            loopItemsBytes += bytes
+          }
+        } catch {
+          // 无法序列化的值不该让循环失败，交给 summarize 的兜底形态
+        }
+        results.push({ index, ok: true, output: kept })
         ctx.logger(`第 ${index + 1}/${items.length} 项完成`)
       }
 
@@ -847,11 +864,11 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
           node.type.startsWith('browser.')
             ? queueBrowserTask(getBrowserMutex(runVars), () =>
                 timeoutMs && Number(timeoutMs) > 0
-                  ? raceWithTimeout(executor.run(ctx, node), Number(timeoutMs))
+                  ? raceWithTimeout(executor.run(ctx, node), Number(timeoutMs), nodeAbort ?? undefined)
                   : executor.run(ctx, node)
               )
             : timeoutMs && Number(timeoutMs) > 0
-              ? raceWithTimeout(executor.run(ctx, node), Number(timeoutMs))
+              ? raceWithTimeout(executor.run(ctx, node), Number(timeoutMs), nodeAbort)
               : executor.run(ctx, node)
         /**
          * 暂停立即生效：可安全重跑的节点（等待 / 提取 / 导航）在暂停请求到达的
@@ -1540,10 +1557,19 @@ function isSandboxScriptNode(type: string): boolean {
  * 还是一个无人接管的 rejected promise（Node 会报 unhandledRejection，
  * 而 Electron 主进程对此的默认行为是打印警告，长流程里会不断堆积）。
  */
-function raceWithTimeout<T>(execution: Promise<T>, timeoutMs: number): Promise<T> {
+function raceWithTimeout<T>(
+  execution: Promise<T>,
+  timeoutMs: number,
+  abort?: AbortController
+): Promise<T> {
   let timer: NodeJS.Timeout | undefined
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`节点执行超时（${timeoutMs}ms）`)), timeoutMs)
+    timer = setTimeout(() => {
+      // 只 reject race 不够：落败的执行器可能还在等浏览器窗口 / 网络 / 沙箱，
+      // 超时后不掐断信号就会留下离屏窗口到它自己的 90s 硬超时才销毁，连续超时会堆积。
+      abort?.abort(new Error(`节点执行超时（${timeoutMs}ms）`))
+      reject(new Error(`节点执行超时（${timeoutMs}ms）`))
+    }, timeoutMs)
   })
   return Promise.race([execution, timeout]).finally(() => {
     if (timer) clearTimeout(timer)

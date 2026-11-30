@@ -57,8 +57,8 @@ export function parseShiftableCron(expr: string): ShiftableCron | null {
   if (values.some((value) => !Number.isInteger(value) || value < 0 || value > 59)) return null
   if (values.length === 1) return { phase: values[0], period: 60, tail }
 
-  // 多值必须是等差且首尾环绕闭合（5,35 → 周期 30；3,13,23 → 周期 10），
-  // 否则平移无法保持语义同构（如 5,20,50 间隔不均匀）
+  // 多值必须是等差且首尾环绕闭合（5,35 → 周期 30；0,10,20,30,40,50 → 周期 10），
+  // 否则平移无法保持语义同构（如 5,20,50 间隔不均匀；3,13,23 缺 33/43/53 不是完整周期）
   const period = values[1] - values[0]
   if (period <= 0 || period >= 60) return null
   for (let i = 1; i < values.length; i += 1) {

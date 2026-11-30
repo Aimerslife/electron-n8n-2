@@ -135,7 +135,7 @@ test('截断的深层预览被修复成合法 JSON（展示端可解包，无转
   const leaf = { list: Array.from({ length: 50 }, (_, i) => ({ idx: i, note: `n-${i}` })) }
   const marked = deepMark(truncateForLog(nest(2, leaf)))
   // 标记串形态：…[标记] {修复后的 JSON 文本}
-  const match = marked.match(/^(…\[[^\]]+\])\s*([\[{][\s\S]*)$/)
+  const match = marked.match(/^(…\[[^\]]+\])\s*([[{][\s\S]*)$/)
   assert.ok(match, '预览串应为「标记 + JSON 文本」形态')
   const parsed: unknown = JSON.parse(match![2])
   assert.equal(typeof parsed, 'object')

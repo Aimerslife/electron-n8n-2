@@ -66,7 +66,8 @@ async function invoke<K extends keyof ApiMap>(
     // 这里统一转成带通道名的可读错误，排障成本从「猜」变成「看」。
     const err = error as Error
     throw new Error(
-      `IPC ${String(channel)} 调用失败：${err?.name ?? 'Error'} · ${err?.message ?? String(error)}`
+      `IPC ${String(channel)} 调用失败：${err?.name ?? 'Error'} · ${err?.message ?? String(error)}`,
+      { cause: error }
     )
   }
   if (!raw) throw new Error(`IPC 无响应：${String(channel)}`)

@@ -35,7 +35,6 @@ import UiIcon from '@/ui/UiIcon.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import UiInput from '@/ui/UiInput.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
-import UiMono from '@/ui/UiMono.vue'
 import MonacoEditor from '@/components/common/MonacoEditor.vue'
 import ProjectPalette from './ProjectPalette.vue'
 import ProjectNodeCard from './ProjectNodeCard.vue'
@@ -64,7 +63,7 @@ const runFromNode = inject<((nodeKey: string) => void) | null>(nodeRunKey, null)
 
 function runToFor(): void {
   if (!runFromNode) {
-    ui?.toast('无法启动运行：请先在编排画布打开此项目', 'warning')
+    ui?.toast(t('editor.body.needCanvasRun'), 'warning')
     return
   }
   runFromNode(props.forKey)
@@ -95,9 +94,9 @@ function fallbackState(node: ProjectCanvasNode): ProjectNodeState {
     workflowId: node.workflowId,
     projectId: node.projectId,
     workflow: null,
-    name: '加载中…',
+    name: t('editor.body.loading'),
     type: null,
-    ports: { inputs: [{ key: 'input', label: '输入', dataType: 'any' }], outputs: [] },
+    ports: { inputs: [{ key: 'input', label: t('project.canvas.inputPort'), dataType: 'any' }], outputs: [] },
     control: null
   }
 }
@@ -414,8 +413,8 @@ const incomingData = computed<IncomingDatum[]>(() => {
     if (first !== undefined) {
       list.push({
         key: `${props.forKey}//@item`,
-        name: '迭代项（第 1 项）',
-        note: '首节点 input',
+        name: t('editor.body.itemFirst'),
+        note: t('editor.body.noteFirstInput'),
         output: stripSidecar(first),
         hasRun: true
       })
@@ -427,7 +426,7 @@ const incomingData = computed<IncomingDatum[]>(() => {
     list.push({
       key: `${props.forKey}//${source}`,
       name: bodyStates.value[source]?.name ?? source,
-      note: '循环体内上游',
+      note: t('editor.body.noteBodyUpstream'),
       output: resolved.value,
       hasRun: resolved.hasRun
     })
@@ -436,8 +435,8 @@ const incomingData = computed<IncomingDatum[]>(() => {
   if (loopEntry.value.hasRun) {
     list.push({
       key: props.forKey,
-      name: '循环入口',
-      note: '循环节点收到的数据（体内用 input 或 out.<上游key> 引用）',
+      name: t('editor.body.loopEntryName'),
+      note: t('editor.body.noteLoopEntry'),
       output: stripSidecar(loopEntry.value.value),
       hasRun: true
     })
@@ -491,14 +490,14 @@ async function selectNode(key: string): Promise<void> {
   detailLoading.value = true
   try {
     const wf = await api.workflow.get(state.workflowId)
-    if (!wf) throw new Error('工作流不存在')
+    if (!wf) throw new Error(t('editor.body.workflowMissing'))
     detailName.value = wf.name
     detailType.value = wf.type
     const scriptNode = (wf.draft?.nodes ?? []).find((node) => node.type === 'script.js')
     scriptCode.value = scriptNode ? String(scriptNode.config?.code ?? '') : ''
     savedScriptCode.value = scriptCode.value
   } catch (error) {
-    ui?.toast('读取节点详情失败', 'danger', error instanceof Error ? error.message : String(error))
+    ui?.toast(t('editor.body.loadDetailFailed'), 'danger', error instanceof Error ? error.message : String(error))
   } finally {
     detailLoading.value = false
   }
@@ -516,18 +515,18 @@ async function persistScript(code: string): Promise<boolean> {
   savingScript.value = true
   try {
     const wf = await api.workflow.get(workflowId)
-    if (!wf) throw new Error('工作流不存在')
+    if (!wf) throw new Error(t('editor.body.workflowMissing'))
     const draft = structuredClone(wf.draft)
     const scriptNode = (draft.nodes ?? []).find((node) => node.type === 'script.js')
-    if (!scriptNode) throw new Error('工作流内没有脚本节点')
+    if (!scriptNode) throw new Error(t('editor.body.noScriptNode'))
     scriptNode.config = { ...scriptNode.config, code }
     await api.workflow.saveGraph(workflowId, draft)
     scriptCode.value = code
     savedScriptCode.value = code
-    ui?.toast('脚本已保存', 'success')
+    ui?.toast(t('editor.body.scriptSaved'), 'success')
     return true
   } catch (error) {
-    ui?.toast('脚本保存失败', 'danger', error instanceof Error ? error.message : String(error))
+    ui?.toast(t('editor.body.scriptSaveFailed'), 'danger', error instanceof Error ? error.message : String(error))
     return false
   } finally {
     savingScript.value = false
@@ -546,11 +545,11 @@ function openWorkflowEditor(): void {
 <template>
   <div class="absolute inset-0 z-30 flex min-h-0 flex-col bg-[var(--surface-app)]">
     <header class="flex h-[34px] flex-none items-center gap-[8px] border-b border-hairline bg-surface px-[10px]">
-      <UiIconButton icon="chevron-left" size="sm" title="返回编排画布" @click="emit('close')" />
+      <UiIconButton icon="chevron-left" size="sm" :title="t('editor.body.backToCanvas')" @click="emit('close')" />
       <UiIcon name="sync" class="text-[12px] text-3" />
-      <span class="text-[11px] font-600 text-1">{{ control?.name || '循环节点' }}</span>
-      <span class="text-[11px] text-3">循环体</span>
-      <UiBadge size="sm" tone="neutral">{{ body.nodes.length }} 个内部步骤</UiBadge>
+      <span class="text-[11px] font-600 text-1">{{ control?.name || t('editor.body.defaultLoopName') }}</span>
+      <span class="text-[11px] text-3">{{ t('editor.body.loopLabel') }}</span>
+      <UiBadge size="sm" tone="neutral">{{ t('editor.body.innerSteps', { count: body.nodes.length }) }}</UiBadge>
       <span class="flex-1" />
       <span
         v-if="rejection"
@@ -559,12 +558,12 @@ function openWorkflowEditor(): void {
         <UiIcon name="exclamation-triangle" />
         {{ rejection }}
       </span>
-      <UiButton variant="secondary" size="sm" icon="play" title="只跑上游并把数据喂到循环节点，右侧即可看到上游数据" @click="runToFor" >
-        执行到循环节点
+      <UiButton variant="secondary" size="sm" icon="play" :title="t('editor.body.runToLoopHint')" @click="runToFor" >
+        {{ t('editor.body.runToLoop') }}
       </UiButton>
-      <UiIconButton icon="search-minus" size="sm" title="缩小" @click="zoomOut()" />
-      <UiIconButton icon="search-plus" size="sm" title="放大" @click="zoomIn()" />
-      <UiIconButton icon="expand" size="sm" title="适配视图" @click="fitView({ padding: 0.2 })" />
+      <UiIconButton icon="search-minus" size="sm" :title="t('project.canvas.zoomOut')" @click="zoomOut()" />
+      <UiIconButton icon="search-plus" size="sm" :title="t('project.canvas.zoomIn')" @click="zoomIn()" />
+      <UiIconButton icon="expand" size="sm" :title="t('project.canvas.fitView')" @click="fitView({ padding: 0.2 })" />
     </header>
 
     <div class="flex flex-1 min-h-0">
@@ -646,8 +645,8 @@ function openWorkflowEditor(): void {
           v-else
           compact
           icon="th-large"
-          title="循环体还是空的"
-          description="从左侧把要逐项执行的工作流放进来并连线：每一项数据都会按这条链路跑一遍，没有数据时自动结束。"
+          :title="t('editor.body.emptyTitle')"
+          :description="t('editor.body.emptyDesc')"
         />
       </div>
 
@@ -659,14 +658,14 @@ function openWorkflowEditor(): void {
             :class="panelTab === 'upstream' ? 'bg-subtle text-1' : 'text-3 hover:text-2'"
             @click="panelTab = 'upstream'"
           >
-            上游输出
+            {{ t('editor.body.tabUpstream') }}
           </button>
           <button
             class="cursor-pointer rounded-[var(--r-chip)] px-[8px] py-[3px] text-[11px] font-600 transition-colors duration-[var(--t-fast)]"
             :class="panelTab === 'loop' ? 'bg-subtle text-1' : 'text-3 hover:text-2'"
             @click="panelTab = 'loop'"
           >
-            迭代项
+            {{ t('editor.body.tabItems') }}
             <UiBadge v-if="itemCount !== null" size="sm" tone="neutral">{{ itemCount }}</UiBadge>
           </button>
           <button
@@ -674,33 +673,33 @@ function openWorkflowEditor(): void {
             :class="panelTab === 'node' ? 'bg-subtle text-1' : 'text-3 hover:text-2'"
             @click="panelTab = 'node'"
           >
-            节点详情
+            {{ t('editor.body.tabNode') }}
           </button>
         </div>
 
         <div v-if="panelTab === 'upstream'" class="flex min-h-0 flex-1 flex-col">
           <p class="m-0 flex-none px-[10px] pt-[8px] text-[11px] leading-[1.5] text-3">
-            上游节点喂给循环节点的完整输出（input）。迭代数组表达式在这里面取字段。
+            {{ t('editor.body.upstreamHint') }}
           </p>
           <pre v-if="upstreamJson" class="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-[10px] font-[var(--font-mono)] text-[10.5px] leading-[1.6] text-2">{{ upstreamJson }}</pre>
           <p v-else class="m-0 px-[10px] py-[16px] text-[11px] leading-[1.6] text-3">
-            还没有上游数据：点上方「执行到循环节点」跑一次，上游输出就会出现在这里。
+            {{ t('editor.body.upstreamEmpty') }}
           </p>
         </div>
 
         <div v-else-if="panelTab === 'loop'" class="flex min-h-0 flex-1 flex-col">
           <p class="m-0 flex-none px-[10px] pt-[8px] text-[11px] leading-[1.5] text-3">
             <template v-if="evaluatedItems">
-              迭代数组表达式「{{ control?.items || 'input' }}」的求值预览（{{ evaluatedItems.length }} 项）：每一项都会让循环体执行一遍。
+              {{ t('editor.body.itemsPreviewExpr', { expr: control?.items || 'input', count: evaluatedItems.length }) }}
             </template>
             <template v-else>
-              无法在编辑器内直接求值时，显示上次运行的迭代执行结果。
+              {{ t('editor.body.itemsFallback') }}
             </template>
           </p>
           <pre v-if="evaluatedItems" class="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-[10px] font-[var(--font-mono)] text-[10.5px] leading-[1.6] text-2">{{ compactJsonForDisplay(JSON.stringify(unwrapJsonForDisplay(evaluatedItems), null, 2)) }}</pre>
           <pre v-else-if="loopJson" class="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-[10px] font-[var(--font-mono)] text-[10.5px] leading-[1.6] text-2">{{ loopJson }}</pre>
           <p v-else class="m-0 px-[10px] py-[16px] text-[11px] leading-[1.6] text-3">
-            还没有上游数据：点上方「执行到循环节点」跑一次，迭代数组就会出现在这里。
+            {{ t('editor.body.itemsEmpty') }}
           </p>
         </div>
 
@@ -708,36 +707,38 @@ function openWorkflowEditor(): void {
         <div v-else class="flex min-h-0 flex-1 flex-col">
           <template v-if="!selectedKey || !selectedState?.workflowId">
             <p class="m-0 px-[10px] py-[16px] text-[11px] leading-[1.6] text-3">
-              点击画布中的节点查看详情：名称、类型、端口与版本状态一目了然；脚本工作流可以直接在这里改脚本体，不用跳转编辑器。
+              {{ t('editor.body.nodeDetailHint') }}
             </p>
           </template>
           <template v-else>
             <div class="flex flex-none items-center gap-[8px] px-[10px] pt-[10px]">
               <b class="min-w-0 truncate text-[13px] font-600 text-1">{{ detailName }}</b>
-              <UiBadge size="sm" tone="neutral">{{ selectedState.type ?? '未知' }}</UiBadge>
+              <UiBadge size="sm" tone="neutral">{{ selectedState.type ?? t('editor.body.unknownType') }}</UiBadge>
               <span class="flex-1" />
               <UiIconButton
                 v-if="detailType !== 'script'"
                 icon="pencil"
                 size="sm"
                 :icon-size="13"
-                title="打开工作流编辑器"
+                :title="t('editor.body.openWorkflowEditor')"
                 @click="openWorkflowEditor"
               />
             </div>
             <p class="m-0 flex-none px-[10px] pt-[4px] text-[11px] leading-[1.5] text-3">
-              输入 {{ selectedState.ports.inputs.map((p) => p.key).join(' / ') || '—' }} ·
-              输出 {{ selectedState.ports.outputs.map((p) => p.key).join(' / ') || '—' }}
+              {{ t('editor.body.portsLine', {
+                inputs: selectedState.ports.inputs.map((p) => p.key).join(' / ') || '—',
+                outputs: selectedState.ports.outputs.map((p) => p.key).join(' / ') || '—'
+              }) }}
             </p>
 
             <!-- 前面节点的数据：循环体内 = 子画布前序节点的输出；首节点 = 迭代项 + 循环入口的完整上游 -->
             <div v-if="!detailLoading" class="flex flex-none flex-col gap-[6px] px-[10px] pt-[10px]">
               <div class="flex items-center gap-[6px]">
-                <span class="text-[11px] font-500 text-2">前面节点的数据</span>
+                <span class="text-[11px] font-500 text-2">{{ t('editor.body.incomingTitle') }}</span>
                 <UiBadge v-if="incomingData.length" size="sm" tone="neutral">{{ incomingData.length }}</UiBadge>
                 <span class="flex-1" />
                 <UiButton variant="bare" size="x-sm" @click="incomingOpen = !incomingOpen">
-                  {{ incomingOpen ? '收起' : '展开' }}
+                  {{ incomingOpen ? t('editor.body.collapse') : t('editor.body.expand') }}
                 </UiButton>
               </div>
               <div v-if="incomingOpen" class="flex max-h-[190px] min-h-0 flex-col gap-[6px] overflow-auto scroll-area">
@@ -751,23 +752,23 @@ function openWorkflowEditor(): void {
                     <span class="flex-none text-[9.5px] text-3">{{ item.note }}</span>
                     <span class="flex-1" />
                     <span class="flex-none text-[9px]" :class="item.hasRun ? 'text-[var(--state-success)]' : 'text-3'">
-                      {{ item.hasRun ? '最近运行' : '无运行数据' }}
+                      {{ item.hasRun ? t('editor.body.runTag') : t('editor.body.noRunTag') }}
                     </span>
                   </div>
                   <div class="px-[8px] py-[5px]">
                     <JsonTree v-if="item.hasRun" :data="item.output" :expand-depth="2" />
                     <span v-else class="text-[10.5px] text-3">
-                      这次运行的记录里没有该节点的输出：重新跑一次（或点上方「执行到循环节点」）后再看。
+                      {{ t('editor.body.outputMissing') }}
                     </span>
                   </div>
                 </div>
                 <p v-if="!incomingData.length" class="m-0 text-[10.5px] leading-[1.5] text-3">
-                  还没有运行数据：测试运行一次后，这里会显示该节点拿到的上游输出。
+                  {{ t('editor.body.incomingEmpty') }}
                 </p>
               </div>
             </div>
 
-            <div v-if="detailLoading" class="flex-1 px-[10px] pt-[14px] text-[11px] text-3">加载中…</div>
+            <div v-if="detailLoading" class="flex-1 px-[10px] pt-[14px] text-[11px] text-3">{{ t('editor.body.loading') }}</div>
 
             <!-- 脚本工作流：Monaco 就地编辑脚本体（撑满面板宽度与剩余高度），Ctrl+S 保存 -->
             <div
@@ -777,31 +778,31 @@ function openWorkflowEditor(): void {
               @keydown.meta.s.prevent="saveScript"
             >
               <div class="flex flex-none items-center gap-[6px]">
-                <span class="text-[11px] font-500 text-2">脚本体</span>
-                <UiBadge v-if="scriptDirty" size="sm" tone="warning">未保存</UiBadge>
+                <span class="text-[11px] font-500 text-2">{{ t('editor.body.scriptBody') }}</span>
+                <UiBadge v-if="scriptDirty" size="sm" tone="warning">{{ t('editor.body.unsaved') }}</UiBadge>
                 <span class="flex-1" />
-                <span class="text-[10.5px] text-3">Ctrl+S 保存</span>
+                <span class="text-[10.5px] text-3">{{ t('editor.body.saveHint') }}</span>
               </div>
               <div class="min-h-0 flex-1 overflow-hidden rounded-[8px] border border-hairline">
                 <MonacoEditor v-model="scriptCode" language="javascript" syntax="color" :minimap="false" />
               </div>
               <p class="m-0 flex-none text-[10.5px] leading-[1.5] text-3">
-                可用 input（上游数据）、run（本次运行入参）、params（节点参数）、$item（循环体当前迭代项）；return 的值即输出
+                {{ t('editor.body.scriptVarsHint') }}
               </p>
               <div class="flex flex-none items-center gap-[6px]">
                 <UiButton size="sm" :disabled="savingScript || !scriptDirty" @click="saveScript">
-                  {{ savingScript ? '保存中…' : '保存脚本' }}
+                  {{ savingScript ? t('editor.body.saving') : t('editor.body.saveScript') }}
                 </UiButton>
                 <!-- 整段脚本写起来还是整屏 Monaco 舒服：独立界面，配置与数据加工流一致 -->
                 <UiButton variant="secondary" size="sm" icon="code" @click="openScriptStudio">
-                  代码编辑器
+                  {{ t('editor.body.codeEditor') }}
                 </UiButton>
               </div>
             </div>
 
             <!-- page / http：只读详情 + 编辑入口 -->
             <p v-else class="m-0 px-[10px] py-[14px] text-[11px] leading-[1.6] text-3">
-              此类节点的编辑在对应工作流编辑器里进行，点右上角铅笔图标前往。
+              {{ t('editor.body.readonlyHint') }}
             </p>
           </template>
         </div>
@@ -816,18 +817,18 @@ function openWorkflowEditor(): void {
       @keydown.meta.s.prevent="saveScriptStudio"
     >
       <header class="flex h-[34px] flex-none items-center gap-[8px] border-b border-hairline bg-surface px-[10px]">
-        <UiIconButton icon="chevron-left" size="sm" title="返回循环体" @click="closeScriptStudio" />
+        <UiIconButton icon="chevron-left" size="sm" :title="t('editor.body.backToBody')" @click="closeScriptStudio" />
         <UiIcon name="code" class="text-[12px] text-3" />
         <span class="max-w-[280px] truncate text-[11px] font-600 text-1">{{ detailName }}</span>
         <span class="text-[11px] text-3">script.js</span>
-        <UiBadge v-if="studioDirty" size="sm" tone="warning">未保存</UiBadge>
+        <UiBadge v-if="studioDirty" size="sm" tone="warning">{{ t('editor.body.unsaved') }}</UiBadge>
         <span class="flex-1" />
-        <span class="text-[10.5px] text-3">Ctrl+S 保存</span>
+        <span class="text-[10.5px] text-3">{{ t('editor.body.saveHint') }}</span>
         <UiButton variant="secondary" size="sm" :disabled="savingScript" @click="closeScriptStudio">
-          放弃修改
+          {{ t('editor.body.discard') }}
         </UiButton>
         <UiButton size="sm" :disabled="savingScript || !studioDirty" @click="saveScriptStudio">
-          {{ savingScript ? '保存中…' : '保存脚本' }}
+          {{ savingScript ? t('editor.body.saving') : t('editor.body.saveScript') }}
         </UiButton>
       </header>
 
@@ -836,9 +837,9 @@ function openWorkflowEditor(): void {
       </div>
 
       <div class="flex h-[26px] flex-none items-center gap-[10px] border-t border-hairline bg-surface px-[12px] text-[10.5px] text-3">
-        <span>input = 上游数据 · params = 节点参数 · $item = 当前迭代项 · return 的值即输出</span>
+        <span>{{ t('editor.body.studioVarsHint') }}</span>
         <span class="flex-1" />
-        <span>{{ studioCode.split('\n').length }} 行</span>
+        <span>{{ t('editor.body.lineCount', { count: studioCode.split('\n').length }) }}</span>
       </div>
     </div>
   </div>

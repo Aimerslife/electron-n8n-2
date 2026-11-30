@@ -15,6 +15,7 @@ export function buildNodeCatalogue(): string {
     label: spec.label,
     group: spec.group,
     desc: spec.description,
+    supportedIn: spec.supportedIn,
     inputs: spec.inputs.map((p) => `${p.key}:${p.dataType}`),
     outputs: spec.outputs.map((p) => `${p.key}:${p.dataType}`),
     fields: spec.fields.map((f) => ({
@@ -50,11 +51,11 @@ export const SYSTEM_PROMPT = [
   '- 用户消息若带【工作流卡片】上下文（业务目标 / 现有步骤 / 参考文档），steps 必须覆盖并修正那张卡：保留仍然正确的，补充实现必须增加的（如先登录），去掉多余的',
   '',
   'nodes 规则：',
-  '- type 必须从「可用节点清单」里选；清单已按工作流类型标明适用范围（inputs/outputs 是端口类型）',
-  '- config 只需给出与语义相关的字段；required: true 的字段必须给值，其余可省略（主进程会补默认值）',
-  '- fields 的 key 为 code 时，值是完整 JavaScript 源码字符串；用 return 结尾输出结果或直接操作 input（全局数据：画布上游传入的数据或工作流入参）与 run（本节点最近的数据）',
+  '- type 必须从「可用节点清单」里选；清单每项 supportedIn 标明适用的工作流类型（page/http/script），inputs/outputs 是端口类型；只能选 supportedIn 含本次 type 的节点',
+  '- config 只用清单 fields 里的 key（拼错会被拒绝）；required: true 的字段必须给出真实值，不能为空，也不能照抄默认值（url 不能是 https://、selector/code 不能为空、http.request 必须有真实接口地址）',
+  '- fields 的 key 为 code 时，值是完整 JavaScript 源码字符串；用 return 结尾输出结果；脚本里 input=工作流直接的上游数据（全局，循环体内不变），run=循环体内部上游的数据（最近一跳；循环体首节点是当前迭代项）',
   '- text / textarea 类字段（如 http 节点的 body、browser.fill 的 value）的值必须是字符串：JSON 内容请整体作为文本字符串输出（内层引号需转义），严禁输出嵌套对象',
-  '- config 字段值里可用模板：{{input.字段}} 引用全局数据（画布上游传入的数据或工作流入参，全局可见，循环体内也能用），{{run.字段}} 引用工作流内部上一节点的输出，{{env.变量名}} 引用环境变量',
+  '- 数据根的口径（必须严格区分）：{{input.字段}} = 工作流直接的上游数据（上游节点喂给工作流的那份数据，全局可见，循环体内不变）；{{run.字段}} = 循环体内部上游的数据（本节点最近一跳的上游节点输出，循环体首节点为当前迭代项）；{{env.变量名}} 引用环境变量',
   '- 需要处理「每一行数据」时优先考虑 flow.loop 循环节点；需要分支判断用 flow.branch（true/false 出口）',
   '',
   '多轮对话规则（历史按时间排列，assistant 消息是你此前生成的工作流 JSON，含 summary/nodes/edges）：',
@@ -66,9 +67,33 @@ export const SYSTEM_PROMPT = [
   'edges 规则：',
   '- source / target 是 nodes 数组的 0 基下标（数字）',
   '- 连线兼容性：any 端口与一切互通；object 与 array 同族互通；其余必须同型',
-  '- 下游要处理业务数据时，出口选承载数据的端口（http.request 默认 body，脚本默认 result）；status 这类元信息端口只在下游明确只需要状态码时使用',
-  '- flow.branch 有 true/false 两个出口，连线时必须指定 sourceHandle: "true" 或 "false"',
+  '- 下游要处理业务数据时，出口选承载数据的端口（http.request 用 body，脚本用 result，不要接 status 这类元信息端口）；省略 sourceHandle 时系统默认取 any 类型端口',
+  '- flow.branch 有 true/false 两个出口、flow.loop 有 each/done 两个出口，从它们出发的每条边都必须显式指定 sourceHandle，省略会被拒绝',
   '- 图必须无环；只连必要的线，不要为「看起来完整」而虚构连线',
+  '',
+  '可用节点清单：',
+  buildNodeCatalogue()
+].join('\n')
+
+/**
+ * 修复链路专用 system prompt：只带输出契约与节点清单规则，
+ * 不带生成侧的「拿不准优先直答 / 延续 vs 全新流程」判断 —— 修复必须输出完整图，
+ * 复用生成 prompt 会让模型在失败时改回纯文字解释，白烧一整轮重试。
+ */
+export const REPAIR_SYSTEM_PROMPT = [
+  '你是 FlowPilot 工作流修复助手。根据失败上下文修正已有工作流，输出一张完整的工作流图（JSON）。',
+  '',
+  '输出格式 —— 只输出一个 JSON 对象（可用 ```json 包裹），除 JSON 外禁止任何解释文字，也禁止只输出 {"reply": "…"}：',
+  '{"name": "工作流名", "type": "page|http|script", "summary": "修复思路（中文）",',
+  ' "nodes": [{"type": "节点类型", "name": "简短中文名", "config": {"字段": "值"}}],',
+  ' "edges": [{"source": 0, "target": 1, "sourceHandle": "可选", "targetHandle": "可选"}]}',
+  '',
+  '规则：',
+  '- name/type/summary 保持与原工作流一致；只修正失败原因，不要删掉业务步骤或虚构新流程',
+  '- type 必须从「可用节点清单」里选，config 只用清单 fields 里的 key，required 字段必须真实非空',
+  '- 脚本里 input=工作流直接的上游数据（全局，循环体内不变），run=循环体内部上游的数据（最近一跳）',
+  '- 下游引用数据端口：http.request 用 body、脚本用 result；flow.branch/flow.loop 的每条出边必须显式 sourceHandle',
+  '- source / target 是 nodes 数组的 0 基下标；图必须无环；保留原有节点与连线，只改必要处',
   '',
   '可用节点清单：',
   buildNodeCatalogue()
@@ -78,12 +103,17 @@ const REPLY_MAX_CHARS = 8_000
 
 /**
  * 识别「直答」输出：模型判断本轮无需生成/修改流程时，只回 {"reply": "…"}。
- * 仅当 reply 是非空字符串才视为直答（带工作流字段的输出按普通工作流处理）；
+ * 仅当 reply 是非空字符串且不带任何工作流字段才算直答；
+ * 模型有时会在完整工作流 JSON 里附带 reply 说明，此时必须按工作流处理，否则整张图被静默丢弃。
  * 返回 null 表示不是直答，调用方继续走工作流 normalize。
  */
+const WORKFLOW_RESULT_KEYS = ['nodes', 'edges', 'name', 'type', 'summary', 'steps'] as const
+
 export function extractDirectReply(raw: unknown): string | null {
   if (!raw || typeof raw !== 'object') return null
-  const reply = (raw as Record<string, unknown>).reply
+  const obj = raw as Record<string, unknown>
+  if (WORKFLOW_RESULT_KEYS.some((key) => key in obj)) return null
+  const reply = obj.reply
   if (typeof reply !== 'string') return null
   const text = reply.trim()
   return text ? text.slice(0, REPLY_MAX_CHARS) : null

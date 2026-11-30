@@ -16,7 +16,10 @@ import InputText from 'primevue/inputtext'
 import Textarea from 'primevue/textarea'
 import UiIcon from './UiIcon.vue'
 import UiIconButton from './UiIconButton.vue'
+import { useI18n } from 'vue-i18n'
 import type { IconName } from './icons'
+
+const { t } = useI18n()
 
 const props = withDefaults(
   defineProps<{
@@ -131,7 +134,7 @@ const chromePt = {
       icon="times"
       size="xs"
       variant="ghost"
-      title="清空"
+      :title="t('common.clear')"
       :icon-size="12"
       class="flex-none"
       @click="model = ''"

@@ -9,6 +9,7 @@
  * UnoCSS 扫描的是文件文本，script 里的完整类名同样会被收集。
  */
 import { computed, nextTick, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
@@ -24,6 +25,8 @@ const ui = useUiStore()
 const route = useRoute()
 const router = useRouter()
 const tabs = useTabsStore()
+
+const { t } = useI18n()
 
 /* 标签页：路由变化落到激活标签（侧栏导航 = 在当前标签里跳转），点标签 = 路由跳转 */
 watch(
@@ -75,17 +78,14 @@ function commitEdit(): void {
 
 const isMac = computed(() => settings.appInfo?.platform === 'darwin')
 
-const WIN_BTN_CLASS =
-  'inline-flex h-[var(--h-titlebar)] w-[44px] cursor-pointer items-center justify-center border-0 bg-transparent text-[13px] text-2 transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1'
-
 async function pickWorkspace(): Promise<void> {
   const dir = await api.app.pickDirectory({
-    title: '选择工作空间目录',
+    title: t('titlebar.pickDirTitle'),
     defaultPath: settings.settings?.workspaceDir
   })
   if (!dir) return
   await settings.update({ workspaceDir: dir })
-  ui.toast('工作空间已切换，重启后生效', 'warning')
+  ui.toast(t('titlebar.switched'), 'warning')
 }
 
 async function openWorkspace(): Promise<void> {
@@ -108,7 +108,7 @@ async function openWorkspace(): Promise<void> {
       <button
         type="button"
         class="no-drag inline-flex h-[28px] max-w-[420px] min-w-0 cursor-pointer items-center gap-[8px] rounded-[var(--r-field)] border border-hairline bg-surface px-[10px] text-[12px] transition-colors duration-[var(--t-fast)] hover:bg-subtle"
-        title="切换工作空间目录"
+        :title="t('titlebar.switchDir')"
         @click="pickWorkspace"
       >
         <UiIcon name="folder" class="flex-none text-[13px] text-2" />
@@ -123,7 +123,7 @@ async function openWorkspace(): Promise<void> {
         icon="folder-open"
         size="sm"
         variant="ghost"
-        title="在文件管理器中打开工作空间"
+        :title="t('titlebar.openInExplorer')"
         @click="openWorkspace"
       />
     </div>
@@ -159,20 +159,20 @@ async function openWorkspace(): Promise<void> {
           <span
             v-else
             class="min-w-0 flex-1 cursor-text overflow-hidden text-ellipsis whitespace-nowrap"
-            title="双击重命名"
+            :title="t('titlebar.renameHint')"
             @dblclick.stop="startEdit(tab)"
           >{{ tab.title }}</span>
           <span
             class="no-drag flex h-[16px] w-[16px] flex-none items-center justify-center rounded-[4px] text-3 opacity-0 transition-colors duration-[var(--t-fast)] group-hover:opacity-100 hover:bg-[var(--surface-selected)] hover:text-1"
             :class="tab.id === tabs.activeId && 'opacity-100'"
-            title="关闭标签页（中键同效）"
+            :title="t('titlebar.closeTab')"
             @click.stop="closeTab(tab)"
           >
             <UiIcon name="times" size="10" />
           </span>
         </div>
       </div>
-      <UiIconButton icon="plus" size="sm" variant="ghost" title="新建标签页" @click="newTab" />
+      <UiIconButton icon="plus" size="sm" variant="ghost" :title="t('titlebar.newTab')" @click="newTab" />
     </div>
 
     <!-- 与全屏页共用同一套窗口控制 -->

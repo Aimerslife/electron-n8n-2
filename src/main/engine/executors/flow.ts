@@ -67,6 +67,7 @@ export const branchExecutor: NodeExecutor = {
       // 条件表达式支持 $Global.x（其他工作流暴露的运行级全局变量）
       global: ctx.globals,
       timeoutMs,
+      signal: ctx.signal,
       onLog: (level, message) => ctx.logger(message, { level })
     })
 
@@ -139,6 +140,7 @@ export const loopExecutor: NodeExecutor = {
       // 循环数据表达式支持 $Global.x（如 items: $Global.orderList）
       global: ctx.globals,
       timeoutMs,
+      signal: ctx.signal,
       onLog: (level, message) => ctx.logger(message, { level })
     })
 

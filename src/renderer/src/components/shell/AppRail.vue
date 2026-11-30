@@ -4,7 +4,7 @@
     <button
       class="mb-[20px] flex h-[40px] w-[40px] cursor-pointer items-center justify-center border border-hairline rounded-[var(--r-card)] bg-surface p-0 text-[18px] text-1 transition-colors duration-[var(--t-fast)] hover:bg-subtle focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
       title="FlowPilot"
-      aria-label="打开测试页"
+      :aria-label="t('nav.openLab')"
       type="button"
       @click="openLab"
     >
@@ -19,8 +19,8 @@
         :key="item.key"
         class="flex h-[35px] w-[35px] cursor-pointer items-center justify-center border-0 rounded-[10px] bg-transparent text-[16px] text-body transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1 focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
         :class="activeKey === item.key && '!bg-[var(--surface-selected)] !text-[var(--text-primary)] hover:!bg-[var(--surface-selected)] hover:!text-[var(--text-primary)]'"
-        :title="item.label"
-        :aria-label="item.label"
+        :title="t(item.labelKey)"
+        :aria-label="t(item.labelKey)"
         type="button"
         @click="go(item)"
       >
@@ -32,8 +32,8 @@
         v-if="!ui.chatDetached"
         class="flex h-[35px] w-[35px] cursor-pointer items-center justify-center border-0 rounded-[10px] bg-transparent text-[16px] text-body transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1 focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
         :class="route.path.startsWith('/chat') && '!bg-[var(--surface-selected)] !text-[var(--text-primary)] hover:!bg-[var(--surface-selected)] hover:!text-[var(--text-primary)]'"
-        title="AI 聊天"
-        aria-label="AI 聊天"
+        :title="t('nav.chat')"
+        :aria-label="t('nav.chat')"
         type="button"
         @click="goChat"
       >
@@ -45,8 +45,8 @@
       <!-- 主题三态循环：明亮 → 暗色 → chip gray → 明亮（图标 = 下一个主题） -->
       <button
         class="flex h-[35px] w-[35px] cursor-pointer items-center justify-center border-0 rounded-[10px] bg-transparent text-[16px] text-body transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1 focus-visible:outline-1 focus-visible:outline-[var(--ring-border)] focus-visible:[box-shadow:0_0_0_3px_var(--ring-color)]"
-        :title="themeMeta.label"
-        aria-label="切换主题"
+        :title="t(themeMeta.labelKey)"
+        :aria-label="t('nav.switchTheme')"
         type="button"
         @click="cycleTheme"
       >
@@ -70,6 +70,7 @@
  * 否则加一个导航项就要多一行 import，且「全应用用了哪些图标」再也无从查看。
  */
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { cycleTheme, nextTheme } from '@/design/theme'
 import { useSettingsStore } from '@/stores/settings'
@@ -82,19 +83,21 @@ const router = useRouter()
 const settings = useSettingsStore()
 const ui = useUiStore()
 
+const { t } = useI18n()
+
 interface RailItem {
   key: string
-  label: string
+  labelKey: string
   icon: IconName
   to: string
   match: string
 }
 const items: RailItem[] = [
-  { key: 'run', label: '运行', icon: 'home', to: '/dashboard', match: '/dashboard' },
-  { key: 'workspace', label: '空间', icon: 'sparkles', to: '/workspace', match: '/workspace' },
-  { key: 'logs', label: '日志', icon: 'clipboard', to: '/logs', match: '/logs' },
-  { key: 'datasources', label: '数据源', icon: 'database', to: '/datasources', match: '/datasources' },
-  { key: 'settings', label: '设置', icon: 'cog', to: '/settings', match: '/settings' }
+  { key: 'run', labelKey: 'nav.run', icon: 'home', to: '/dashboard', match: '/dashboard' },
+  { key: 'workspace', labelKey: 'nav.workspace', icon: 'sparkles', to: '/workspace', match: '/workspace' },
+  { key: 'logs', labelKey: 'nav.logs', icon: 'clipboard', to: '/logs', match: '/logs' },
+  { key: 'datasources', labelKey: 'nav.datasources', icon: 'database', to: '/datasources', match: '/datasources' },
+  { key: 'settings', labelKey: 'nav.settings', icon: 'cog', to: '/settings', match: '/settings' }
 ]
 
 const activeKey = computed(() => items.find((i) => route.path.startsWith(i.match))?.key ?? '')
@@ -105,10 +108,10 @@ const version = computed(() => settings.appInfo?.appVersion ?? '0.0.0')
  * 三态循环「下一个主题」的图标与提示：按钮表达的是「点下去会切到哪」，
  * 所以文案/图标都跟着 nextTheme 走；三态之外（system / ocean 等彩色主题）回落到明亮。
  */
-const THEME_META: Record<string, { label: string; icon: IconName }> = {
-  light: { label: '切换到明亮主题', icon: 'sun' },
-  dark: { label: '切换到暗色主题', icon: 'moon' },
-  chipGray: { label: '切换到暖色调主题', icon: 'palette' }
+const THEME_META: Record<string, { labelKey: string; icon: IconName }> = {
+  light: { labelKey: 'nav.toLight', icon: 'sun' },
+  dark: { labelKey: 'nav.toDark', icon: 'moon' },
+  chipGray: { labelKey: 'nav.toWarm', icon: 'palette' }
 }
 
 const themeMeta = computed(() => THEME_META[nextTheme.value] ?? THEME_META.light)

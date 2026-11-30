@@ -13,9 +13,12 @@
  *   给数据加工这类需要长时间书写脚本的编辑器用，靠色相而非字重分辨结构。
  */
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type * as Monaco from 'monaco-editor/editor/editor.api'
 import { isDark } from '@/design/theme'
 import UiIcon from '@/ui/UiIcon.vue'
+
+const { t } = useI18n()
 
 const props = withDefaults(
   defineProps<{
@@ -305,7 +308,7 @@ defineExpose({ insertAt })
       class="absolute inset-0 flex items-center justify-center gap-[8px] bg-surface text-[11px] text-3"
     >
       <UiIcon name="spinner" class="animate-spin" />
-      <span>编辑器加载中…</span>
+      <span>{{ t('editor.common.editorLoading') }}</span>
     </div>
   </div>
 </template>

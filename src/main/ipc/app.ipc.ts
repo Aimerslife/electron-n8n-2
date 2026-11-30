@@ -3,6 +3,7 @@ import { CH } from '@shared/channels'
 import type { ApiMap, WindowState } from '@shared/api'
 import type { UpdateCheckResult } from '@shared/types'
 import { compareVersions } from '@shared/version'
+import { isSafeExternalUrl } from '@shared/http-config'
 import {
   zClipboardWrite,
   zEnvRename,
@@ -20,7 +21,6 @@ import { mcpService } from '../services/mcp.service'
 import {
   chatWindowOpen,
   closeChatWindow,
-  focusMainWindow,
   navigateMainWindow,
   openChatWindow
 } from '../window'
@@ -90,6 +90,8 @@ export function registerAppIpc(): void {
   handle(CH.app.info, () => getAppInfo())
   handle(CH.app.stats, () => getWorkspaceStats())
   handle(CH.app.openExternal, async ({ url }) => {
+    // 只放行 http(s)：file: / smb: / javascript: 等交给系统处理器会变成任意文件打开原语
+    if (!isSafeExternalUrl(url)) throw new Error('只允许打开 http:// 或 https:// 外链')
     await shell.openExternal(url)
   }, zUrlPayload)
   handle(
@@ -198,7 +200,13 @@ export function registerAppIpc(): void {
       : await dialog.showSaveDialog({ defaultPath: 'flowpilot-config.json' })
     if (result.canceled || !result.filePath) return null
     const { writeFile } = await import('node:fs/promises')
-    await writeFile(result.filePath, JSON.stringify(getSettings(), null, 2), 'utf8')
+    // 与导入侧的 dropSecrets 对称：导出的配置文件不携带本机 MCP 令牌与 AI 密钥密文
+    const safe: AppSettings = {
+      ...getSettings(),
+      ai: { ...getSettings().ai, apiKeyEnc: '', apiKeyEncByModel: {} },
+      mcp: { ...getSettings().mcp, token: '' }
+    }
+    await writeFile(result.filePath, JSON.stringify(safe, null, 2), 'utf8')
     return result.filePath
   })
   // 导出 MCP 连接配置：标准 mcpServers JSON（stdio 桥 + 端口/令牌 env），

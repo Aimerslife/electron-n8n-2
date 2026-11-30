@@ -8,7 +8,6 @@
  * 用条件类表达，避免 `st-${status}` 这类 UnoCSS 扫不到的拼接。
  */
 import { computed, onBeforeUnmount } from 'vue'
-import { useI18n } from 'vue-i18n'
 import type { ManualPendingRequest, RunInstance } from '@shared/types'
 import UiBadge from '@/ui/UiBadge.vue'
 import UiButton from '@/ui/UiButton.vue'
@@ -20,6 +19,7 @@ import UiIcon from '@/ui/UiIcon.vue'
 import { formatDuration, formatMemory } from '@/lib/format'
 import { cnCron } from '@/lib/cron'
 import { useSharedNow } from '@/lib/shared-now'
+import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{ instance: RunInstance }>()
 const emit = defineEmits<{
@@ -35,14 +35,7 @@ const emit = defineEmits<{
 const { now, release } = useSharedNow()
 onBeforeUnmount(release)
 
-const STATUS_LABEL: Record<string, string> = {
-  running: '运行中',
-  paused: '已暂停',
-  queued: '排队中',
-  success: '成功',
-  failed: '失败',
-  stopped: '已停止'
-}
+const { t } = useI18n()
 
 const TONE: Record<string, 'running' | 'success' | 'warning' | 'danger' | 'neutral'> = {
   running: 'running',
@@ -78,7 +71,7 @@ const noteDraft = ref<Record<string, string>>({})
 
 function waitingMinutes(since: string): string {
   const mins = Math.floor(Math.max(0, now.value - new Date(since).getTime()) / 60000)
-  return mins < 1 ? '刚刚' : `${mins} 分钟`
+  return mins < 1 ? t('runCard.waitingJustNow') : t('runCard.waitingMins', { n: mins })
 }
 
 function confirmDisabled(req: ManualPendingRequest): boolean {
@@ -116,11 +109,11 @@ function respond(req: ManualPendingRequest, action: 'confirm' | 'reject'): void 
 
       <div class="flex flex-none items-center gap-[5px]">
         <UiBadge v-if="instance.overQuota" tone="warning" icon="exclamation-triangle" size="sm">
-          超限
+          {{ t('runCard.overQuota') }}
         </UiBadge>
         <UiBadge :tone="TONE[instance.status]" size="sm">
           <UiStatusDot :status="instance.status" :size="6" />
-          {{ STATUS_LABEL[instance.status] }}
+          {{ t(`runCard.status.${instance.status}`) }}
         </UiBadge>
       </div>
     </header>
@@ -140,7 +133,7 @@ function respond(req: ManualPendingRequest, action: 'confirm' | 'reject'): void 
         <span class="text-right font-[var(--font-mono)] text-[11px] text-2">{{ instance.metric.cpu.toFixed(0) }}%</span>
       </div>
       <div class="grid grid-cols-[32px_1fr_62px] items-center gap-[8px]">
-        <span class="text-[11px] text-3">内存</span>
+        <span class="text-[11px] text-3">{{ t('runCard.memory') }}</span>
         <UiMeter
           :value="instance.metric.memoryMb"
           :max="instance.quota?.maxMemoryMB ?? Math.max(512, instance.metric.memoryMb)"
@@ -158,21 +151,21 @@ function respond(req: ManualPendingRequest, action: 'confirm' | 'reject'): void 
     >
       <div class="flex items-center gap-[6px] text-[11px] font-600 text-2">
         <UiIcon name="comment" class="text-[13px] text-[var(--state-warning)]" />
-        待人工处理
+        {{ t('runCard.manualTitle') }}
       </div>
       <div v-for="req in instance.manualPending" :key="req.nodeKey" class="flex flex-col gap-[6px]">
         <div class="flex items-baseline justify-between gap-[8px]">
           <span class="overflow-hidden text-ellipsis whitespace-nowrap text-[12px] font-500 text-1">{{ req.nodeName }}</span>
-          <span class="flex-none font-[var(--font-mono)] text-[10px] text-3">已等待 {{ waitingMinutes(req.since) }}</span>
+          <span class="flex-none font-[var(--font-mono)] text-[10px] text-3">{{ t('runCard.waited', { time: waitingMinutes(req.since) }) }}</span>
         </div>
         <p class="line-clamp-3 text-[11px] leading-[1.5] text-3">{{ req.prompt }}</p>
         <UiInput
           v-model="noteDraft[req.nodeKey]"
           size="sm"
-          :placeholder="req.requireNote ? '备注（确认时必填）' : '备注（可选）'"
+          :placeholder="req.requireNote ? t('runCard.noteRequired') : t('runCard.noteOptional')"
         />
         <div class="flex items-center justify-end gap-[6px]">
-          <UiButton variant="bare" size="sm" @click="respond(req, 'reject')">拒绝</UiButton>
+          <UiButton variant="bare" size="sm" @click="respond(req, 'reject')">{{ t('runCard.reject') }}</UiButton>
           <UiButton
             variant="primary"
             size="sm"
@@ -180,7 +173,7 @@ function respond(req: ManualPendingRequest, action: 'confirm' | 'reject'): void 
             :disabled="confirmDisabled(req)"
             @click="respond(req, 'confirm')"
           >
-            确认继续
+            {{ t('runCard.confirmContinue') }}
           </UiButton>
         </div>
       </div>
@@ -196,7 +189,7 @@ function respond(req: ManualPendingRequest, action: 'confirm' | 'reject'): void 
         <span
           v-if="instance.metric.browserCount"
           class="inline-flex items-center gap-[4px] whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3"
-          title="该运行打开的浏览器进程数（内存为这些进程的合计）"
+          :title="t('runCard.browserTitle')"
         >
           <UiIcon name="desktop" />
           {{ instance.metric.browserCount }}
@@ -216,14 +209,14 @@ function respond(req: ManualPendingRequest, action: 'confirm' | 'reject'): void 
           v-if="instance.status === 'running'"
           icon="pause"
           size="md"
-          title="暂停"
+          :title="t('runCard.pause')"
           @click="emit('pause')"
         />
         <UiIconButton
           v-if="instance.status === 'paused'"
           icon="play"
           size="md"
-          title="继续"
+          :title="t('runCard.resume')"
           @click="emit('resume')"
         />
         <!-- 已经结束（成功/失败/停止）的实例不再提供「停止」 -->
@@ -231,13 +224,13 @@ function respond(req: ManualPendingRequest, action: 'confirm' | 'reject'): void 
           v-if="instance.status !== 'success' && instance.status !== 'failed' && instance.status !== 'stopped'"
           icon="stop"
           size="md"
-          title="停止"
+          :title="t('runCard.stop')"
           @click="emit('stop')"
         />
         <UiIconButton
           icon="align-left"
           size="md"
-          title="查看日志"
+          :title="t('runCard.viewLogs')"
           @click="emit('logs')"
         />
       </div>

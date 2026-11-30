@@ -282,3 +282,60 @@ export function defaultContentType(bodyType: HttpBodyType): string | null {
       return null
   }
 }
+
+/**
+ * 缓存落库前的脱敏：响应 headers / cookies 常带 Set-Cookie、Authorization 等凭据，
+ * 缓存命中时下游要的是业务数据，不需要这些元信息。
+ * 只剥这两个字段（浅拷贝，不动入参），body / 输出映射字段原样保留。
+ */
+export function redactCacheOutput(output: unknown): unknown {
+  if (!output || typeof output !== 'object' || Array.isArray(output)) return output
+  const copy: Record<string, unknown> = { ...(output as Record<string, unknown>) }
+  if ('headers' in copy) copy.headers = { _redacted: '响应头已脱敏' }
+  if ('cookies' in copy) copy.cookies = []
+  return copy
+}
+
+/**
+ * 外链协议白名单：`shell.openExternal` 会把 URL 交给系统默认程序，
+ * 放任 `file:` / `smb:` 等协议等于给渲染层一个「打开任意本地文件/处理器」的原语。
+ * 主进程所有外链出口（IPC handler + 两个窗口的 setWindowOpenHandler）共用这一份判定。
+ */
+export function isSafeExternalUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * HTTP 失败信息：必须能直接拿去排障。
+ *
+ * 旧文案只有「HTTP 405（空响应体）」——既看不出请求打到哪个地址、用的什么方法，
+ * 也没有下一步线索；AI 诊断同样缺证据，容易继续编造接口路径。
+ * 这里带上方法、完整 URL、压成单行的响应体摘要，并提示与库内同类成功工作流逐项比对。
+ */
+export function httpFailureMessage(input: {
+  status: number
+  method: string
+  url: string
+  responseText: string
+  savedFilePath?: string
+}): string {
+  const { status, method, url, responseText, savedFilePath } = input
+  let detail: string
+  if (savedFilePath) {
+    detail = `（响应已保存到 ${savedFilePath}）`
+  } else {
+    const normalized = responseText.replace(/\s+/g, ' ').trim()
+    if (normalized) {
+      const preview = normalized.length > 500 ? normalized.slice(0, 500) + '…' : normalized
+      detail = `：${preview}`
+    } else {
+      detail = '（空响应体）'
+    }
+  }
+  return `HTTP ${status} ${method} ${url}${detail}（排查提示：请核对请求方法、接口地址与版本路径、鉴权头是否和库内同类成功工作流一致）`
+}
