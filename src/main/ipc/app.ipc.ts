@@ -292,13 +292,42 @@ export function registerAppIpc(): void {
     const apiUrl = github
       ? `https://api.github.com/repos/${github[1]}/${github[2]}/releases/latest`
       : null
+    // 备用探测通道：github.com 网页跳转（不走 api.github.com 配额，API 被限流时仍可用）。
+    // 无 Release 时 302 落回 /releases 列表页；有 Release 时落点带 tag。
+    const pageUrl = github
+      ? `https://github.com/${github[1]}/${github[2]}/releases/latest`
+      : null
     try {
-      const response = await net.fetch(apiUrl ?? feedUrl, {
-        signal: AbortSignal.timeout(10_000),
-        headers: apiUrl
-          ? { Accept: 'application/vnd.github+json', 'User-Agent': 'FlowPilot-Updater' }
-          : undefined
-      })
+      const fetchOpts: RequestInit = { signal: AbortSignal.timeout(10_000) }
+      if (apiUrl) {
+        fetchOpts.headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'FlowPilot-Updater' }
+      }
+      let response = await net.fetch(apiUrl ?? feedUrl, fetchOpts)
+      // API 通道 403/429 = 匿名配额耗尽（api.github.com 每小时 60 次/IP，共享出口 IP 常被耗光）：
+      // 退到 releases 页面重定向探测，普通网页通道不计 API 配额
+      if ((response.status === 403 || response.status === 429) && pageUrl) {
+        const page = await net.fetch(pageUrl, { ...fetchOpts, redirect: 'follow' })
+        if (page.ok || page.status === 302) {
+          // 落回 /releases（无 tag）= 一次 Release 都没有；落点带 /tag/xxx = 最新版
+          const finalUrl = page.url || pageUrl
+          const tag = finalUrl.match(/\/releases\/tag\/([^/?#]+)/i)?.[1]
+          if (!tag) {
+            throw new Error(
+              `GitHub 仓库 ${github?.[1]}/${github?.[2]} 还没有发布过 Release（版本清单不存在）；打 tag 并发布 Release 后即可检测到新版本`
+            )
+          }
+          return {
+            current,
+            latest: decodeURIComponent(tag),
+            hasUpdate: compareVersions(decodeURIComponent(tag), current) > 0,
+            url: finalUrl,
+            notes: null,
+            configured: true,
+            error: null,
+            checkedAt
+          }
+        }
+      }
       if (!response.ok) {
         // GitHub 无 Release 时 latest API 返回 404：给「怎么做」而不只是「失败了」
         if (apiUrl && response.status === 404) {
