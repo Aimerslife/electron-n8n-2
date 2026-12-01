@@ -42,7 +42,7 @@ function cut(): void {
       size="xs"
       variant="outline"
       :icon-size="11"
-      class="pointer-events-auto absolute !rounded-full !border-hairline !bg-surface hover:!border-[var(--state-danger)] hover:!text-[var(--state-danger)]"
+      class="pointer-events-auto !absolute !left-0 !top-0 !rounded-full !border-hairline !bg-surface hover:!border-[var(--state-danger)] hover:!text-[var(--state-danger)]"
       :style="{ transform: `translate(-50%, -50%) translate(${path[1]}px, ${path[2]}px)` }"
       :title="t('project.edge.cut')"
       @click.stop="cut"

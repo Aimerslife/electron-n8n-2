@@ -31,13 +31,34 @@ import { useLogStore, type TimeRange } from '@/stores/log'
 import { useUiStore } from '@/stores/ui'
 import { api } from '@/lib/api'
 import { formatDuration, formatMemory, formatTime, shortPath } from '@/lib/format'
+import { classifyError, httpStatusOf } from '@/lib/error-friendly'
 import type { Project, RunStatus, TriggerType } from '@shared/types'
+import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 
 const route = useRoute()
+const router = useRouter()
 const log = useLogStore()
 const ui = useUiStore()
 const { t } = useI18n()
+
+/** 详情面板错误的归类（人话摘要用）；无错误时为 unknown 不渲染 */
+const errorKind = computed(() => classifyError(log.detail?.record.error?.message ?? ''))
+const errorCode = computed(() => httpStatusOf(log.detail?.record.error?.message ?? ''))
+
+/**
+ * 登录失效错误的「打开工作流重新登录」入口：
+ * 凭证与登录态在工作流编辑器里维护，跳转后可在原地重新登录。
+ */
+const authWorkflowLink = computed<{ path: string; query: Record<string, string> } | null>(() => {
+  const rec = log.detail?.record
+  if (!rec?.workflowId) return null
+  const query: Record<string, string> = {}
+  if (rec.projectId) query.project = rec.projectId
+  const nodeKey = rec.error?.nodeKey
+  if (nodeKey) query.node = nodeKey
+  return { path: `/workflow/${rec.workflowId}`, query }
+})
 
 /* 选项文案随语言切换重建，所以用 computed 而不是模块级常量 */
 const STATUS_FILTERS = computed(() => [
@@ -540,12 +561,48 @@ async function confirmClear(): Promise<void> {
             />
 
             <section v-if="log.detail.record.error" class="mb-[18px]">
-              <h4 class="mb-[8px] text-[11px] font-600 text-1">{{ t('logs.detail.error') }}</h4>
-              <UiInlineError
-                icon="exclamation-circle"
-                :message="log.detail.record.error.message"
-                :detail="log.detail.record.error.stack"
-              />
+              <h4 class="mb-[8px] text-[11px] font-600 text-1">{{ t('errors.summaryTitle') }}</h4>
+              <!-- 人话摘要：按错误归类给标题与建议动作；{code} 插值 HTTP 状态码 -->
+              <div class="mb-[8px] border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[12px] py-[10px]">
+                <p class="m-0 text-[13px] font-600 text-1">
+                  {{ t(`errors.${errorKind}.title`, { code: errorCode ?? '' }) }}
+                </p>
+                <p class="mb-0 mt-[4px] text-[11px] leading-[1.5] text-2">{{ t(`errors.${errorKind}.hint`) }}</p>
+                <!-- 带失败原因跳 AI 聊天（单工作流可增量修复，项目运行做诊断） -->
+                <UiButton
+                  v-if="log.detail.record.status === 'failed'"
+                  class="mt-[8px]"
+                  variant="secondary"
+                  size="sm"
+                  icon="sparkles"
+                  @click="router.push({ path: '/chat', query: { aiFixRun: log.detail.record.id } })"
+                >
+                  {{ t('runCard.aiFix') }}
+                </UiButton>
+                <!-- 登录失效：直达工作流编辑器重登（凭证与登录态在工作流里维护） -->
+                <UiButton
+                  v-if="errorKind === 'auth' && authWorkflowLink"
+                  class="ml-[8px] mt-[8px]"
+                  variant="secondary"
+                  size="sm"
+                  icon="lock"
+                  @click="router.push(authWorkflowLink)"
+                >
+                  {{ t('errors.auth.openWorkflow') }}
+                </UiButton>
+              </div>
+              <!-- 原始错误与堆栈：默认折叠，需要排查时展开 -->
+              <details>
+                <summary class="cursor-pointer select-none text-[11px] font-500 text-3 hover:text-2">
+                  {{ t('errors.rawTitle') }}
+                </summary>
+                <UiInlineError
+                  class="mt-[6px]"
+                  icon="exclamation-circle"
+                  :message="log.detail.record.error.message"
+                  :detail="log.detail.record.error.stack"
+                />
+              </details>
             </section>
 
             <section v-if="screenshots.length || shotLoading" class="mb-[18px]">

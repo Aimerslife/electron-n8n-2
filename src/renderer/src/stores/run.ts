@@ -167,11 +167,15 @@ export const useRunStore = defineStore('run', () => {
   /**
    * 启动运行并返回完整的启动结果（含主进程开跑前丢弃的钉住引用）。
    * 画布「钉住输出」（方案 A）需要 droppedPins 做失效提示，普通调用方用 start 即可。
+   *
+   * 实例投影刷新不等待：runId 必须在收到启动应答后立即交还调用方（画布同步绑定
+   * activeRunId），否则快速失败的 run:end 会在刷新等待的 IPC 空窗里到达、被画布的
+   * runId 过滤丢弃，输出面板永远停在「运行中」转圈。
    */
   async function startFull(payload: StartRunPayload) {
     const result = await api.run.start(payload)
     resetRunNodeStates(result.runId)
-    await refresh()
+    void refreshQuiet()
     return result
   }
 

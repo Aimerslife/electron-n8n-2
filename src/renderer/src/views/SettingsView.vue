@@ -479,6 +479,79 @@ function openReleasePage(): void {
   if (url) void api.app.openExternal(url)
 }
 
+/* ---------------- 自动更新（electron-updater + GitHub Releases） ----------------
+ * 与上面的轻量检查并存：这里走完整链路（检查 → 下载 → 退出安装）。
+ * 状态由主进程经 app:update:event 全量推送，reload 后用 updateStatus 恢复。
+ */
+import type { AppUpdateState } from '@shared/types'
+
+const appUpdate = ref<AppUpdateState | null>(null)
+let stopUpdateWatch: (() => void) | null = null
+
+const appUpdateBusy = computed(() => {
+  const s = appUpdate.value?.status
+  return s === 'checking' || s === 'downloading'
+})
+
+/** 速度展示：B/s → 可读文本（MB/s 一位小数，不足 1MB/s 走 KB/s） */
+function formatSpeed(bps: number): string {
+  if (bps >= 1024 * 1024) return `${(bps / 1024 / 1024).toFixed(1)} MB/s`
+  if (bps >= 1024) return `${Math.round(bps / 1024)} KB/s`
+  return `${bps} B/s`
+}
+
+async function checkAppUpdate(): Promise<void> {
+  appUpdate.value = await api.app.updateCheck()
+}
+
+async function downloadAppUpdate(): Promise<void> {
+  appUpdate.value = await api.app.updateDownload()
+}
+
+/** 退出并安装：主进程 quitAndInstall() 后应用自行收尾退出 */
+async function installAppUpdate(): Promise<void> {
+  const ok = await api.app.updateInstall()
+  if (!ok) ui.toast(t('settings.about.updateInstallFailed'), 'danger')
+}
+
+/** 徽标语义与 updateBadge 同构：supported=false 灰 / 出错红 / 下载中蓝 / 有新版橙 / 已最新绿 */
+const appUpdateBadge = computed<{ tone: 'muted' | 'danger' | 'warning' | 'success' | 'running'; text: string } | null>(
+  () => {
+    const s = appUpdate.value
+    if (!s || !s.supported) return null
+    switch (s.status) {
+      case 'checking':
+        return { tone: 'running', text: t('settings.about.updateChecking') }
+      case 'available':
+        return {
+          tone: 'warning',
+          text: t('settings.about.badgeHasUpdate', { latest: s.version ?? '—', current: s.currentVersion })
+        }
+      case 'downloading': {
+        const p = s.progress
+        const pct = p ? ` ${p.percent}%` : ''
+        return { tone: 'running', text: t('settings.about.updateDownloading') + pct }
+      }
+      case 'downloaded':
+        return { tone: 'success', text: t('settings.about.updateDownloaded', { version: s.version ?? '—' }) }
+      case 'none':
+        return { tone: 'success', text: t('settings.about.badgeUpToDate', { current: s.currentVersion }) }
+      case 'error':
+        return { tone: 'danger', text: t('settings.about.badgeCheckFailed', { error: s.error ?? '' }) }
+      default:
+        return null
+    }
+  }
+)
+
+onMounted(async () => {
+  // reload 后恢复：先查快照再订阅推送（订阅先于查询会丢一次推送间隙）
+  stopUpdateWatch = onEvent(ev.appUpdate, (next) => {
+    appUpdate.value = next
+  })
+  appUpdate.value = await api.app.updateStatus().catch(() => null)
+})
+
 /** 结果徽标：未配置=灰、出错=红、有新版=橙、已最新=绿 */
 const updateBadge = computed<{ tone: 'muted' | 'danger' | 'warning' | 'success'; text: string } | null>(
   () => {
@@ -556,7 +629,10 @@ onMounted(async () => {
     if (next.phase === 'done') void settings.refreshInfo()
   })
 })
-onUnmounted(() => stopDlWatch?.())
+onUnmounted(() => {
+  stopDlWatch?.()
+  stopUpdateWatch?.()
+})
 
 /** 已装内核就是期望版本：按钮降级为修复性重装，避免用户误以为每次都要下 160MB */
 const kernelUpToDate = computed(
@@ -698,6 +774,19 @@ async function cancelKernelDownload(): Promise<void> {
         <!-- 资源限额 -->
         <section v-if="active === 'resource'" class="flex max-w-[640px] flex-col gap-[18px]">
           <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.resource.title') }}</h2>
+          <!-- 专家模式开关：关闭（默认）时隐藏并发/节奏等高级参数，界面保持简单 -->
+          <div
+            class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[14px] py-[12px]"
+          >
+            <div class="flex min-w-0 flex-col gap-[3px]">
+              <span class="text-[12px] font-500 text-1">{{ t('settings.resource.expertMode') }}</span>
+              <span class="text-[11px] text-3">{{ t('settings.resource.expertModeHint') }}</span>
+            </div>
+            <UiToggle
+              :model-value="settings.settings.expertMode"
+              @update:model-value="patch('expertMode', $event)"
+            />
+          </div>
           <UiField :label="t('settings.resource.maxRuns')" :hint="t('settings.resource.maxRunsHint')">
             <UiInput
               type="number"
@@ -706,39 +795,41 @@ async function cancelKernelDownload(): Promise<void> {
               @update:model-value="patch('maxConcurrentRuns', Number($event))"
             />
           </UiField>
-          <UiField
-            :label="t('settings.resource.concurrency')"
-            :hint="t('settings.resource.concurrencyHint')"
-          >
-            <UiSelect
-              block
-              :model-value="String(settings.settings.maxNodeConcurrency)"
-              :options="nodeConcurrencyOptions"
-              @update:model-value="patch('maxNodeConcurrency', Number($event))"
-            />
-          </UiField>
-          <UiField
-            :label="t('settings.resource.nodeInterval')"
-            :hint="t('settings.resource.nodeIntervalHint')"
-          >
-            <UiInput
-              type="number"
-              block
-              :model-value="settings.settings.nodeIntervalMs"
-              @update:model-value="patch('nodeIntervalMs', Math.max(0, Number($event) || 0))"
-            />
-          </UiField>
-          <UiField
-            :label="t('settings.resource.loopInterval')"
-            :hint="t('settings.resource.loopIntervalHint')"
-          >
-            <UiInput
-              type="number"
-              block
-              :model-value="settings.settings.loopIntervalMs"
-              @update:model-value="patch('loopIntervalMs', Math.max(0, Number($event) || 0))"
-            />
-          </UiField>
+          <template v-if="settings.settings.expertMode">
+            <UiField
+              :label="t('settings.resource.concurrency')"
+              :hint="t('settings.resource.concurrencyHint')"
+            >
+              <UiSelect
+                block
+                :model-value="String(settings.settings.maxNodeConcurrency)"
+                :options="nodeConcurrencyOptions"
+                @update:model-value="patch('maxNodeConcurrency', Number($event))"
+              />
+            </UiField>
+            <UiField
+              :label="t('settings.resource.nodeInterval')"
+              :hint="t('settings.resource.nodeIntervalHint')"
+            >
+              <UiInput
+                type="number"
+                block
+                :model-value="settings.settings.nodeIntervalMs"
+                @update:model-value="patch('nodeIntervalMs', Math.max(0, Number($event) || 0))"
+              />
+            </UiField>
+            <UiField
+              :label="t('settings.resource.loopInterval')"
+              :hint="t('settings.resource.loopIntervalHint')"
+            >
+              <UiInput
+                type="number"
+                block
+                :model-value="settings.settings.loopIntervalMs"
+                @update:model-value="patch('loopIntervalMs', Math.max(0, Number($event) || 0))"
+              />
+            </UiField>
+          </template>
           <UiField
             :label="t('settings.resource.memoryLimit')"
             :hint="t('settings.resource.memoryLimitHint')"
@@ -1237,7 +1328,7 @@ async function cancelKernelDownload(): Promise<void> {
             <UiField :label="t('settings.about.feedUrl')">
               <UiInput
                 :model-value="settings.settings.updateFeedUrl"
-                placeholder="https://example.com/flowpilot-update.json"
+                placeholder="https://github.com/owner/repo"
                 @update:model-value="patch('updateFeedUrl', $event)"
               />
             </UiField>
@@ -1254,6 +1345,70 @@ async function cancelKernelDownload(): Promise<void> {
               </UiButton>
             </div>
           </div>
+
+          <!-- 自动更新（electron-updater + GitHub Releases）：完整链路 下载→重启安装。
+               supported=false（开发态 / 未配置发布通道）时整卡折叠，只保留上面的轻量检查。 -->
+          <div v-if="appUpdate?.supported" class="flex flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
+            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+              <div class="flex min-w-0 flex-col gap-[2px]">
+                <span class="text-[12px] font-500 text-1">{{ t('settings.about.autoUpdateTitle') }}</span>
+                <span class="text-[11px] text-3">{{ t('settings.about.autoUpdateHint') }}</span>
+              </div>
+              <UiButton size="sm" icon="sync" :loading="appUpdateBusy" @click="checkAppUpdate">
+                {{ t('settings.about.checkNow') }}
+              </UiButton>
+            </div>
+
+            <div v-if="appUpdateBadge" class="flex min-w-0 items-center justify-between gap-[12px]">
+              <UiBadge :tone="appUpdateBadge.tone" size="sm">{{ appUpdateBadge.text }}</UiBadge>
+              <UiButton
+                v-if="appUpdate?.status === 'available' && appUpdate.version"
+                variant="bare"
+                size="sm"
+                class="underline underline-offset-[3px]"
+                @click="openReleasePage"
+              >
+                {{ t('settings.about.openReleasePage') }}
+              </UiButton>
+            </div>
+
+            <!-- 下载进度：主进程 download-progress 事件节流推送 -->
+            <div v-if="appUpdate.status === 'downloading' && appUpdate.progress" class="flex flex-col gap-[6px]">
+              <UiMeter :value="appUpdate.progress.percent" :max="100" :height="4" tone="running" />
+              <div class="flex items-center justify-between text-[11px] text-3">
+                <span>
+                  {{ t('settings.about.updateProgressDetail', {
+                    transferred: appUpdate.progress.transferredMb,
+                    total: appUpdate.progress.totalMb
+                  }) }}
+                </span>
+                <span class="font-[var(--font-mono)]">{{ formatSpeed(appUpdate.progress.bytesPerSecond) }}</span>
+              </div>
+            </div>
+
+            <!-- 动作区：available → 下载并安装；downloaded → 重启安装 -->
+            <div v-if="appUpdate.status === 'available'" class="flex items-center gap-[8px]">
+              <UiButton size="sm" icon="download" @click="downloadAppUpdate">
+                {{ t('settings.about.updateDownloadNow') }}
+              </UiButton>
+              <span v-if="appUpdate.notes" class="min-w-0 flex-1 truncate text-[11px] text-3" :title="appUpdate.notes">
+                {{ appUpdate.notes }}
+              </span>
+            </div>
+            <div v-if="appUpdate.status === 'downloaded'" class="flex items-center gap-[8px]">
+              <UiButton size="sm" icon="power-off" @click="installAppUpdate">
+                {{ t('settings.about.updateRestartInstall') }}
+              </UiButton>
+              <span class="min-w-0 flex-1 text-[11px] text-3">{{ t('settings.about.updateRestartHint') }}</span>
+            </div>
+
+            <p v-if="appUpdate.error" class="m-0 text-[11px] leading-[1.6] text-[var(--state-danger)]">
+              {{ appUpdate.error }}
+            </p>
+          </div>
+          <p v-else-if="appUpdate && !appUpdate.supported" class="m-0 text-[11px] leading-[1.6] text-3">
+            {{ t('settings.about.autoUpdateUnavailable') }}
+          </p>
 
           <div class="flex flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
             <div class="flex min-w-0 items-center justify-between gap-[12px]">

@@ -16,6 +16,7 @@ import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type * as Monaco from 'monaco-editor/editor/editor.api'
 import { isDark } from '@/design/theme'
+import { registerMonacoInserter, releaseMonacoInserter } from '@/lib/expr-drop'
 import UiIcon from '@/ui/UiIcon.vue'
 
 const { t } = useI18n()
@@ -298,6 +299,31 @@ function insertAt(clientX: number, clientY: number, text: string): boolean {
 }
 
 defineExpose({ insertAt })
+
+/*
+ * 点击插入（面板字段点击时落点为「最近聚焦的输入目标」）：
+ * 本编辑器聚焦时把自己注册为 Monaco 插入目标——在当前光标处插文本；
+ * 失焦不改注册（页面上通常只有一个代码编辑器），卸载时注销。
+ */
+function insertAtCursor(text: string): boolean {
+  const ed = editor.value
+  if (!ed || !monacoRef || props.readonly) return false
+  const position = ed.getPosition()
+  if (!position) return false
+  const { lineNumber, column } = position
+  ed.executeEdits('click-insert', [
+    { range: new monacoRef.Range(lineNumber, column, lineNumber, column), text }
+  ])
+  ed.setPosition({ lineNumber, column: column + text.length })
+  return true
+}
+
+watch(ready, (ok) => {
+  if (ok) registerMonacoInserter(insertAtCursor)
+})
+onBeforeUnmount(() => {
+  releaseMonacoInserter(insertAtCursor)
+})
 </script>
 
 <template>

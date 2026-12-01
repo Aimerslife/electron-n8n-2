@@ -27,6 +27,8 @@ const emit = defineEmits<{
   resume: []
   stop: []
   logs: []
+  /** 失败运行请求 AI 修复：父组件带 runId 跳聊天页自动诊断 */
+  aiFix: []
   /** 人工介入响应（manual.confirm 挂起时的确认 / 拒绝），由父组件转发到运行 store */
   respond: [payload: { nodeKey: string; action: 'confirm' | 'reject'; note?: string }]
 }>()
@@ -232,6 +234,14 @@ function respond(req: ManualPendingRequest, action: 'confirm' | 'reject'): void 
           size="md"
           :title="t('runCard.viewLogs')"
           @click="emit('logs')"
+        />
+        <!-- 失败专属：带失败原因去 AI 聊天分析修复 -->
+        <UiIconButton
+          v-if="instance.status === 'failed'"
+          icon="sparkles"
+          size="md"
+          :title="t('runCard.aiFixHint')"
+          @click="emit('aiFix')"
         />
       </div>
     </footer>

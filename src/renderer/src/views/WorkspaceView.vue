@@ -26,8 +26,9 @@ import { useWorkflowStore } from '@/stores/workflow'
 import { useRunStore } from '@/stores/run'
 import { useUiStore } from '@/stores/ui'
 import { api } from '@/lib/api'
+import { createNodeFromSpec } from '@shared/node-spec'
 import { formatDuration, formatPercent, formatRelative, formatTime } from '@/lib/format'
-import type { Project, WorkflowSummary, WorkflowType } from '@shared/types'
+import type { Project, WorkflowGraph, WorkflowSummary, WorkflowType } from '@shared/types'
 
 const router = useRouter()
 const store = useWorkflowStore()
@@ -257,6 +258,21 @@ const activeFolder = ref('all')
 /** UiSegmented 的 v-model 契约是 string，不收窄为字面量联合（见 HttpEditor 同款注释） */
 const sortMode = ref('type')
 
+/**
+ * 工作流区标题旁的类型下拉：与顶栏类型 chips 同一状态源（store.filter）。
+ * 用本地 ref 做 v-model 载体，watch 双向同步，两边任一处切换都保持一致。
+ */
+const typeFilter = ref(store.filter)
+watch(typeFilter, (value) => {
+  if (value !== store.filter) setFilter(value as WorkflowType | 'all')
+})
+watch(
+  () => store.filter,
+  (value) => {
+    if (typeFilter.value !== value) typeFilter.value = value
+  }
+)
+
 const TYPE_ORDER: Record<WorkflowType, number> = { page: 0, http: 1, script: 2 }
 const nameCollator = new Intl.Collator('zh-CN')
 
@@ -373,6 +389,99 @@ async function submitCreate(): Promise<void> {
       description: form.value.description.trim() || null,
       tags: parseTags(form.value.tags)
     })
+    createOpen.value = false
+    ui.toast(t('workspace.toast.created', { name: created.name }), 'success')
+    void router.push(`/workflow/${created.id}`)
+  } catch (error) {
+    ui.toast(
+      t('workspace.toast.createFailed'),
+      'danger',
+      error instanceof Error ? error.message : String(error)
+    )
+  } finally {
+    creating.value = false
+  }
+}
+
+/* ---------------- 从模板新建（普通用户主要入口）：一键克隆预置节点图 ---------------- */
+
+interface WfTemplate {
+  id: string
+  type: WorkflowType
+  icon: IconName
+  /** i18n 键前缀：workspace.templates.<id>.(name|desc) */
+  key: string
+  /** 用节点规格组装的初始图（名称/描述仍可在创建对话框里改） */
+  graph: () => WorkflowGraph
+}
+
+function templateNode(type: string, position: { x: number; y: number }, configPatch: Record<string, unknown>) {
+  const node = createNodeFromSpec(type, position)
+  return { ...node, config: { ...node.config, ...configPatch } }
+}
+
+/** 内置模板：节点图带示例配置（url 留 https:// 占位），创建后落为草稿图 */
+const TEMPLATES: WfTemplate[] = [
+  {
+    // 单节点 HTTP：改个 URL 就能用（定时拉 API 的最常见起点）
+    id: 'httpFetch',
+    type: 'http',
+    icon: 'arrow-right-arrow-left',
+    key: 'httpFetch',
+    graph: () => ({
+      nodes: [templateNode('http.request', { x: 60, y: 60 }, { url: 'https://api.example.com/items' })],
+      edges: []
+    })
+  },
+  {
+    // 单节点页面流：打开页面 + 提取标题
+    id: 'pageExtract',
+    type: 'page',
+    icon: 'globe',
+    key: 'pageExtract',
+    graph: () => {
+      const goto = templateNode('browser.goto', { x: 60, y: 60 }, { url: 'https://example.com' })
+      const extract = templateNode('browser.extract', { x: 320, y: 60 }, { selector: 'h1', mode: 'text' })
+      return {
+        nodes: [goto, extract],
+        edges: [
+          { id: 'tpl_e1', source: goto.id, target: extract.id, sourceHandle: null, targetHandle: null }
+        ]
+      }
+    }
+  },
+  {
+    // 数据加工：读取/转换输入数据并返回表格行
+    id: 'scriptTable',
+    type: 'script',
+    icon: 'code',
+    key: 'scriptTable',
+    graph: () => ({
+      nodes: [
+        templateNode('script.js', { x: 60, y: 60 }, {
+          code: [
+            '// input 是上游传入的数据；这里演示把数组转成表格行',
+            'const rows = Array.isArray(input) ? input : [input]',
+            'return rows.map((row, i) => ({ 序号: i + 1, 内容: String(row) }))'
+          ].join('\n')
+        })
+      ],
+      edges: []
+    })
+  }
+]
+
+/** 用模板创建工作流：同表单创建 + 额外把模板图落为草稿 */
+async function createFromTemplate(tpl: WfTemplate): Promise<void> {
+  creating.value = true
+  try {
+    const created = await store.create({
+      name: t(`workspace.templates.${tpl.key}.name`),
+      type: tpl.type,
+      description: t(`workspace.templates.${tpl.key}.desc`),
+      tags: [t('workspace.templates.tag')]
+    })
+    await api.workflow.saveGraph(created.id, tpl.graph())
     createOpen.value = false
     ui.toast(t('workspace.toast.created', { name: created.name }), 'success')
     void router.push(`/workflow/${created.id}`)
@@ -763,7 +872,10 @@ function setFilter(value: WorkflowType | 'all'): void {
           <UiEmpty compact icon="th-large" :title="t('workspace.projects.emptyTitle')"
             :description="t('workspace.projects.emptyDesc')">
             <div class="flex items-center justify-center gap-[8px]">
-              <UiButton variant="primary" size="sm" icon="plus" @click="openProject()">
+              <UiButton variant="primary" size="sm" icon="sparkles" @click="router.push('/chat')">
+                {{ t('workspace.projects.aiBuild') }}
+              </UiButton>
+              <UiButton variant="secondary" size="sm" icon="plus" @click="openProject()">
                 {{ t('workspace.projects.newProject') }}
               </UiButton>
               <UiButton variant="secondary" size="sm" icon="upload" :loading="importingProject"
@@ -781,10 +893,8 @@ function setFilter(value: WorkflowType | 'all'): void {
           <h2 class="text-[18px] font-600 text-1">{{ t('workspace.workflows.title') }}</h2>
           <span class="font-[var(--font-mono)] text-[11px] text-3">{{ rows.length }}</span>
           <span class="flex-1" />
-          <!-- AI 生成入口：给不熟配置/代码的人一条「说需求 → 出链路」的路径 -->
-          <UiButton variant="secondary" size="sm" icon="sparkles" @click="router.push('/chat')">
-            {{ t('aiWorkflow.entry') }}
-          </UiButton>
+          <!-- 类型下拉筛选：与顶栏类型 chips 同一状态源，按工作流类型过滤列表 -->
+          <UiSelect v-model="typeFilter" :options="filters" size="sm" style="width: 130px" />
           <UiSegmented v-model="sortMode" size="sm" :items="sortItems" />
         </header>
 
@@ -918,7 +1028,10 @@ function setFilter(value: WorkflowType | 'all'): void {
         <UiEmpty v-else icon="file-plus" :title="t('workspace.workflows.emptyTitle')"
           :description="t('workspace.workflows.emptyDesc')">
           <div class="flex flex-wrap justify-center gap-[8px]">
-            <UiButton variant="primary" icon="globe" @click="openCreate('page')">
+            <UiButton variant="primary" icon="sparkles" @click="router.push('/chat')">
+              {{ t('workspace.workflows.aiBuild') }}
+            </UiButton>
+            <UiButton variant="secondary" icon="globe" @click="openCreate('page')">
               {{ t('workspace.types.page.label') }}
             </UiButton>
             <UiButton variant="secondary" icon="arrow-right-arrow-left" @click="openCreate('http')">
@@ -936,6 +1049,25 @@ function setFilter(value: WorkflowType | 'all'): void {
     <UiDialog :open="createOpen" :title="t('workspace.dialogs.createTitle')"
       :description="t('workspace.dialogs.createDesc')" @close="createOpen = false">
       <div class="flex flex-col gap-[16px]">
+        <!-- 从模板开始：一键克隆预置场景，普通用户的主要入口 -->
+        <UiField :label="t('workspace.templates.title')" :hint="t('workspace.templates.hint')">
+          <div class="grid grid-cols-3 gap-[8px]">
+            <UiButton v-for="tpl in TEMPLATES" :key="tpl.id" variant="bare" :loading="creating"
+              class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[10px] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--surface-inverse)]"
+              @click="createFromTemplate(tpl)">
+              <UiIcon :name="tpl.icon" class="text-[var(--icon-lg)]" />
+              <span class="text-[12px] font-700">{{ t(`workspace.templates.${tpl.key}.name`) }}</span>
+              <span class="text-[11px] leading-[1.4] opacity-[0.65]">{{ t(`workspace.templates.${tpl.key}.desc`) }}</span>
+            </UiButton>
+          </div>
+        </UiField>
+
+        <div class="flex items-center gap-[10px]">
+          <span class="h-[1px] flex-1 bg-[var(--border-subtle)]" />
+          <span class="text-[11px] text-3">{{ t('workspace.templates.orCustom') }}</span>
+          <span class="h-[1px] flex-1 bg-[var(--border-subtle)]" />
+        </div>
+
         <UiField :label="t('workspace.dialogs.name')" required>
           <UiInput v-model="form.name" block :placeholder="t('workspace.dialogs.namePlaceholder')"
             @enter="submitCreate" />

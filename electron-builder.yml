@@ -89,4 +89,11 @@ linux:
         - arm64
   artifactName: FlowPilot-${version}-${arch}.${ext}
 
-publish: null
+# 自动更新发布通道（electron-updater）：
+# 打包时该配置会写进 app-update.yml（内置 asar），运行期 updater.service 读它定位
+# GitHub Releases；同时让 electron-builder 输出 latest.yml + blockmap（差量更新清单）。
+# 发版流程：打 tag vX.Y.Z → GitHub Actions 构建 → 产物自动上传到该 Release。
+publish:
+  provider: github
+  owner: Aimerslife
+  repo: electron-n8n-2

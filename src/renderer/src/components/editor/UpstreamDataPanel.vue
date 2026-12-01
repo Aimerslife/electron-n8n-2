@@ -13,7 +13,8 @@ import { useI18n } from 'vue-i18n'
 import type { Project, ProjectCanvasNode, RunNodeEvent, Workflow, WorkflowEdge } from '@shared/types'
 import { api } from '@/lib/api'
 import { useRunStore } from '@/stores/run'
-import { EXPR_MIME, SCRIPT_EXPR_MIME, flattenFields, type UpstreamField } from '@/lib/expr-drop'
+import { EXPR_MIME, SCRIPT_EXPR_MIME, clickInsertExpr, flattenFields, type UpstreamField } from '@/lib/expr-drop'
+import { useUiStore } from '@/stores/ui'
 import JsonTree from '@/components/common/JsonTree.vue'
 import JsonTableDialog from '@/components/common/JsonTableDialog.vue'
 import { firstIterationItem } from '@/lib/items-expr'
@@ -29,6 +30,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const ui = useUiStore()
 
 /**
  * 本面板看的是**连线喂进来的数据**——它就是工作流入参（全局数据，画布上游
@@ -304,6 +306,19 @@ function onDragStart(event: DragEvent, path: string): void {
   dt.effectAllowed = 'copy'
 }
 
+/**
+ * 字段行点击插入：插进编辑器里最近聚焦的输入框（拖拽之外的第二条路）。
+ * 没有可插入目标时复制表达式并提示，保证点击总有结果。
+ */
+function onFieldClick(path: string): void {
+  // 拖拽操作以 dragstart 收尾，mouseup 前的 click 不触发，无需区分
+  const expr = `{{${path}}}`
+  if (!clickInsertExpr(expr)) {
+    void navigator.clipboard.writeText(expr)
+    ui.toast(t('editor.upstream.clickCopied', { path }), 'neutral')
+  }
+}
+
 function toggleRaw(nodeKey: string): void {
   showRaw.value[nodeKey] = !showRaw.value[nodeKey]
 }
@@ -409,9 +424,10 @@ watch(
           <div
             v-for="field in fieldsOf.get(node.nodeKey)"
             :key="field.path"
-            class="flex cursor-grab select-none items-center gap-[6px] rounded-[var(--r-chip)] px-[6px] py-[4px] text-[10.5px] hover:bg-subtle active:cursor-grabbing"
+            class="flex cursor-pointer select-none items-center gap-[6px] rounded-[var(--r-chip)] px-[6px] py-[4px] text-[10.5px] hover:bg-subtle"
             draggable="true"
             :title="t('editor.upstream.dragHint', { path: field.path })"
+            @click="onFieldClick(field.path)"
             @dragstart="onDragStart($event, field.path)"
           >
             <span

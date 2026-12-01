@@ -16,6 +16,8 @@ import UiIcon from '@/ui/UiIcon.vue'
 import UiStatusDot from '@/ui/UiStatusDot.vue'
 import UiDialog from '@/ui/UiDialog.vue'
 import UiLaunchButton from '@/ui/UiLaunchButton.vue'
+import UiToggle from '@/ui/UiToggle.vue'
+import UiMeter from '@/ui/UiMeter.vue'
 import { useI18n } from 'vue-i18n'
 import { useRunStore } from '@/stores/run'
 import { useLogStore } from '@/stores/log'
@@ -34,6 +36,12 @@ const { t } = useI18n()
 
 const stats = ref<WorkspaceStats | null>(null)
 const scope = ref<'running' | 'recent'>('running')
+
+/** 首启引导：完全空工作区（无工作流且无项目）时展示 3 步上手卡 */
+const brandNew = computed(() => {
+  const s = stats.value
+  return Boolean(s && s.workflowCount === 0 && s.projectCount === 0)
+})
 
 const recent = computed(() => log.items.slice(0, 8))
 
@@ -99,11 +107,10 @@ interface PublishedRow {
 }
 
 /**
- * 发布的实例：只列「上方没有卡片」的已发布项目。
+ * 发布的实例：只列「未启用排期」的已发布项目 —— 点击运行才跑的待命区。
  *
- * 判据用 activeInstances 而不是 runningNow：运行中的、以及成功后常驻的卡片
- * 都已经在墙上占位，同一项目就不该在下方再出现一行。
- * 暂停的发布项目不占墙（它被主动移回列表），所以仍会出现在这里，并带「继续」。
+ * 启用排期（armed）的项目一律上移到「运行中」区域（scheduledProjects），
+ * 停止排期后才落回本列表；同一项目已有卡片占墙（运行中/常驻）时也不再重复出现。
  */
 const publishedRows = computed<PublishedRow[]>(() => {
   const pausedByProject = new Map<string, RunInstance>()
@@ -112,15 +119,59 @@ const publishedRows = computed<PublishedRow[]>(() => {
   }
   const taken = new Set(activeInstances.value.map((instance) => instance.projectId).filter(Boolean))
   return projects.value
-    .filter((project) => project.status === 'published' && !taken.has(project.id))
+    .filter((project) => project.status === 'published' && !project.scheduleArmed && !taken.has(project.id))
     .map((project) => ({ project, instance: pausedByProject.get(project.id) ?? null }))
 })
+
+interface ScheduledRow {
+  project: Project
+  /** 该项目被暂停的实例（排期中的实例被暂停时，卡片上直接续跑） */
+  instance: RunInstance | null
+}
+
+/**
+ * 排期中的项目（scheduleArmed）：一律显示在「运行中」区域 —— 用户口径里
+ * 「有排期的实例」就是运行中的实例，待命区只留点击才跑的项目。
+ * 运行期间实时卡片在墙占位（taken），排期卡片让位；带暂停实例的排期卡片提供「继续」。
+ * 停止排期（armSchedule false / 停止运行实例自动熄灭）后落回「发布的实例」。
+ */
+const scheduledProjects = computed<ScheduledRow[]>(() => {
+  const pausedByProject = new Map<string, RunInstance>()
+  for (const instance of pausedInstances.value) {
+    if (instance.projectId) pausedByProject.set(instance.projectId, instance)
+  }
+  const taken = new Set(activeInstances.value.map((instance) => instance.projectId).filter(Boolean))
+  return projects.value
+    .filter((project) => project.scheduleArmed === true && !taken.has(project.id))
+    .map((project) => ({ project, instance: pausedByProject.get(project.id) ?? null }))
+})
+
+/** 停止排期：熄灭项目的自动运行，排期卡片随之消失，项目落回「发布的实例」待命区 */
+async function stopSchedule(project: Project): Promise<void> {
+  try {
+    await api.project.armSchedule(project.id, false)
+    await refreshProjects()
+    ui.toast(t('dashboard.scheduleStoppedToast'), 'success', project.name)
+  } catch (error) {
+    ui.toast(
+      t('dashboard.scheduleStopFailed'),
+      'danger',
+      error instanceof Error ? error.message : String(error)
+    )
+  }
+}
 
 /** 下次计划时间只显示到分钟：一行放不下完整时间戳 */
 function nextRunText(project: Project): string {
   return project.nextRunAt
     ? ` · ${t('dashboard.standbyNext', { time: formatTime(project.nextRunAt).slice(5, 16) })}`
     : ''
+}
+
+/** 第二列：发布区只列未启用排期的项目，配了 cron 也要明说不会自动跑 */
+function scheduleText(project: Project): string {
+  if (!project.cronExpr) return t('dashboard.standbyManual')
+  return `${project.cronExpr}${t('dashboard.scheduleOffHint')}`
 }
 
 /** 立即运行：已发布项目按快照正式运行 */
@@ -143,6 +194,12 @@ async function runProject(project: Project): Promise<void> {
   }
 }
 
+/** 正在启动的项目名：整页加载遮罩的标题用（null = 遮罩不显示） */
+const launchingName = computed(() => {
+  if (!startingId.value) return null
+  return projects.value.find((project) => project.id === startingId.value)?.name ?? ''
+})
+
 // 运行开始/结束会改变 lastRunAt / nextRunAt 与卡片归属，实例数组一变就刷新项目列表
 watch(
   () => run.instances.length,
@@ -153,61 +210,120 @@ watch(
 
 const controlOpen = ref(false)
 const applying = ref(false)
-/** 每个实例的期望状态：'run' = 继续运行，'pause' = 暂停 */
-const desired = reactive<Record<string, 'run' | 'pause'>>({})
+/** 逐个启动的进度：启动类动作严格串行，条上实时显示轮到谁了 */
+const progress = reactive({ done: 0, total: 0, current: '' })
+/** 两个启动动作之间的间隔：给系统留出消化时间，绝不同时点燃一堆实例抢内存 CPU */
+const START_STAGGER_MS = 800
+/** 实例行期望状态：true = 继续运行（或继续暂停的实例），false = 停止 */
+const desiredInstance = reactive<Record<string, boolean>>({})
+/** 待命项目行期望状态：true = 启动新一轮正式运行 */
+const desiredProject = reactive<Record<string, boolean>>({})
 
-/** 一行 = 一个仍可控制的正式实例（运行/排队/暂停），不再列只有项目定义的待命应用 */
-const controlRows = computed(() =>
+/** 实例行 = 仍可控制的正式实例（运行/排队/暂停） */
+const controlInstances = computed(() =>
   formalInstances.value.filter(
     (instance) =>
       instance.status === 'running' || instance.status === 'queued' || instance.status === 'paused'
   )
 )
 
-/** 实例的默认目标：暂停中的选「启动」，其余选「暂停」 */
-function defaultDesired(instance: RunInstance): 'run' | 'pause' {
-  return instance.status === 'paused' ? 'run' : 'pause'
-}
+/** 待命项目行 = 已发布且此刻没有实例占用的项目（启动 = 发起新一轮正式运行） */
+const controlProjects = computed(() =>
+  projects.value.filter((project) => project.status === 'published' && !run.isProjectBusy(project.id))
+)
 
 function openControl(): void {
-  for (const key of Object.keys(desired)) delete desired[key]
-  for (const instance of controlRows.value) desired[instance.runId] = defaultDesired(instance)
+  for (const key of Object.keys(desiredInstance)) delete desiredInstance[key]
+  for (const key of Object.keys(desiredProject)) delete desiredProject[key]
   controlOpen.value = true
 }
 
-function setAllDesired(value: 'run' | 'pause'): void {
-  for (const instance of controlRows.value) desired[instance.runId] = value
+/** 「全部开启」= 实例全部继续运行 + 待命项目全部排队启动；「全部停止」= 全部关闭 */
+function setAllDesired(value: boolean): void {
+  for (const instance of controlInstances.value) desiredInstance[instance.runId] = value
+  for (const project of controlProjects.value) desiredProject[project.id] = value
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms))
+}
+
+/** 应用期间不允许关掉弹窗（ESC/遮罩/取消都要挡住），执行完统一收口 */
+function closeControl(): void {
+  if (!applying.value) controlOpen.value = false
 }
 
 /**
- * 应用选择：只管理实例本身——运行/排队的暂停，暂停的启动。
- * 按 runId 定位，弹窗期间状态可能被其它入口改变，因此以应用时的当前状态为准；
- * 单行失败不阻断其它行，最后统一汇报。不再触碰项目排期或启动新实例。
+ * 应用选择：先停后启。
+ *  1. 被关闭的实例逐个停止（主进程返回已结束 = 静默跳过，不算失败）；
+ *  2. 启动类动作（继续暂停的实例 → 启动待命项目）严格串行、逐个点火，
+ *     每个之间留出间隔，弹窗里用进度条实时反馈进度。
+ * 执行前对实例/项目列表做快照：停止与启动会实时改变两个 computed，
+ * 迭代实时数组会漏项，快照保证「用户点应用那一刻看到什么就执行什么」。
+ * 单个失败不阻断其它项，最后统一汇报。
  */
 async function applyControl(): Promise<void> {
   applying.value = true
+  progress.done = 0
+  progress.total = 0
+  progress.current = ''
   let failed = 0
   try {
-    for (const instance of controlRows.value) {
-      const want = desired[instance.runId] ?? defaultDesired(instance)
+    const instanceSnapshot = [...controlInstances.value]
+    const projectSnapshot = [...controlProjects.value]
+
+    // 第一段：停止被关闭的实例（先停后启，给启动腾资源）
+    for (const instance of instanceSnapshot) {
+      if (desiredInstance[instance.runId] ?? true) continue
       try {
-        let ok = true
-        if (want === 'pause' && (instance.status === 'running' || instance.status === 'queued')) {
-          ok = await run.pause(instance.runId)
-        } else if (want === 'run' && instance.status === 'paused') {
-          ok = await run.resume(instance.runId)
-        }
-        if (!ok) failed += 1
+        await run.stop(instance.runId)
       } catch {
         failed += 1
       }
     }
+
+    // 第二段：逐个启动——先继续暂停的实例，再启动待命项目，绝不并发点火
+    const resumes = instanceSnapshot.filter(
+      (instance) => instance.status === 'paused' && (desiredInstance[instance.runId] ?? true)
+    )
+    const starts = projectSnapshot.filter((project) => desiredProject[project.id])
+    const launches: Array<{ name: string; execute: () => Promise<void> }> = [
+      ...resumes.map((instance) => ({
+        name: instance.projectName || instance.workflowName || instance.runId,
+        execute: async () => {
+          // 返回 ok:false = 实例已被其它入口结束/恢复，静默跳过不算失败
+          await run.resume(instance.runId)
+        }
+      })),
+      ...starts.map((project) => ({
+        name: project.name,
+        execute: async () => {
+          // 逐个轮到它时再查一次实时状态：弹窗开着期间项目可能已被定时器或其它入口拉起
+          if (run.isProjectBusy(project.id)) return
+          await run.start({ projectId: project.id, isTest: false, trigger: 'manual' })
+        }
+      }))
+    ]
+    progress.total = launches.length
+    for (const [index, launch] of launches.entries()) {
+      progress.current = launch.name
+      try {
+        await launch.execute()
+      } catch {
+        failed += 1
+      }
+      progress.done += 1
+      if (index < launches.length - 1) await sleep(START_STAGGER_MS)
+    }
+
+    await Promise.all([run.refresh(), loadStats(), refreshProjects()])
     controlOpen.value = false
-    await Promise.all([run.refresh(), loadStats()])
     if (failed) ui.toast(t('dashboard.controlFailed', { count: failed }), 'danger')
     else ui.toast(t('dashboard.controlApplied'), 'success')
   } finally {
     applying.value = false
+    progress.total = 0
+    progress.current = ''
   }
 }
 
@@ -313,7 +429,25 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
 </script>
 
 <template>
-  <div class="flex flex-1 min-h-0 flex-col">
+  <div class="relative flex flex-1 min-h-0 flex-col">
+    <!-- 应用锁：批量启动进行中模糊整页并挡掉所有指针事件（ESC/点按全部无效）；
+         进度反馈由保持在上层的实例管理弹窗承担 -->
+    <div v-if="applying" class="absolute inset-0 z-40 bg-[var(--surface-scrim)] backdrop-blur-[2px]"
+      role="status" aria-live="polite" @click.stop @mousedown.stop @mouseup.stop @keydown.stop
+      @contextmenu.stop @wheel.stop @touchstart.stop @touchmove.stop />
+    <!-- 单实例启动锁：立即运行受理期间整页模糊 + 挡指针，中央 spinner + 项目名；
+         启动应答返回（成功或失败）即消失，覆盖层不拦截实例管理按钮入口 -->
+    <div v-if="startingId" class="absolute inset-0 z-40 flex items-center justify-center bg-[var(--surface-scrim)] backdrop-blur-[3px]"
+      role="status" aria-live="polite" @click.stop @mousedown.stop @mouseup.stop @keydown.stop
+      @contextmenu.stop @wheel.stop @touchstart.stop @touchmove.stop>
+      <div class="flex items-center gap-[10px] rounded-[var(--r-card)] border border-hairline bg-surface px-[18px] py-[12px] shadow-[var(--shadow-float)]">
+        <UiIcon name="spinner" size="16" class="animate-spin text-1 flex-none" />
+        <span class="text-[13px] font-500 text-1">
+          {{ t('dashboard.launchOverlayTitle') }}<template v-if="launchingName"> · {{ launchingName }}</template>
+        </span>
+        <span class="text-[11px] text-3">{{ t('dashboard.launchOverlayHint') }}</span>
+      </div>
+    </div>
     <ContextBar :title="t('dashboard.title')">
       <!-- 状态灯：灰/绿/红三态，随运行实例与资源告警实时变化 -->
       <template #status>
@@ -324,7 +458,7 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
       </template>
       <div class="flex items-center">
         <UiSegmented v-model="scope" size="sm" :items="[
-          { value: 'running', label: t('dashboard.scopeRunning'), count: activeInstances.length },
+          { value: 'running', label: t('dashboard.scopeRunning'), count: activeInstances.length + scheduledProjects.length },
           { value: 'recent', label: t('dashboard.scopeRecent') }
         ]" />
       </div>
@@ -342,12 +476,45 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
     </ContextBar>
 
     <div class="flex-1 min-h-0 px-[var(--pad-page)] pb-[28px] pt-[var(--pad-page)] scroll-area">
-    
+
+      <!-- 首启引导：空工作区时给 3 步上手路径（建流程 → 试运行 → 开定时） -->
+      <section v-if="brandNew && scope === 'running'"
+        class="mb-[24px] border border-hairline rounded-[var(--r-card)] bg-surface px-[22px] py-[20px]">
+        <h2 class="mb-[4px] text-[16px] font-600 text-1">{{ t('dashboard.welcome.title') }}</h2>
+        <p class="mb-[16px] text-[12px] text-3">{{ t('dashboard.welcome.subtitle') }}</p>
+        <div class="grid gap-[12px] grid-cols-[repeat(auto-fit,minmax(220px,1fr))]">
+          <div class="flex flex-col gap-[8px] border border-hairline rounded-[var(--r-card)] bg-subtle p-[14px]">
+            <span class="inline-flex h-[22px] w-[22px] items-center justify-center rounded-full bg-[var(--surface-inverse)] text-[11px] font-700 text-[var(--text-inverse)]">1</span>
+            <span class="text-[13px] font-600 text-1">{{ t('dashboard.welcome.step1Title') }}</span>
+            <p class="mb-0 mt-0 text-[11px] leading-[1.6] text-3">{{ t('dashboard.welcome.step1Desc') }}</p>
+            <UiButton variant="primary" size="sm" icon="sparkles" class="mt-auto self-start"
+              @click="router.push('/chat')">
+              {{ t('dashboard.welcome.step1Action') }}
+            </UiButton>
+          </div>
+          <div class="flex flex-col gap-[8px] border border-hairline rounded-[var(--r-card)] bg-subtle p-[14px]">
+            <span class="inline-flex h-[22px] w-[22px] items-center justify-center rounded-full bg-subtle text-[11px] font-700 text-2">2</span>
+            <span class="text-[13px] font-600 text-1">{{ t('dashboard.welcome.step2Title') }}</span>
+            <p class="mb-0 mt-0 text-[11px] leading-[1.6] text-3">{{ t('dashboard.welcome.step2Desc') }}</p>
+            <span class="mt-auto text-[11px] text-3">{{ t('dashboard.welcome.step2Auto') }}</span>
+          </div>
+          <div class="flex flex-col gap-[8px] border border-hairline rounded-[var(--r-card)] bg-subtle p-[14px]">
+            <span class="inline-flex h-[22px] w-[22px] items-center justify-center rounded-full bg-subtle text-[11px] font-700 text-2">3</span>
+            <span class="text-[13px] font-600 text-1">{{ t('dashboard.welcome.step3Title') }}</span>
+            <p class="mb-0 mt-0 text-[11px] leading-[1.6] text-3">{{ t('dashboard.welcome.step3Desc') }}</p>
+            <UiButton variant="secondary" size="sm" icon="th-large" class="mt-auto self-start"
+              @click="router.push('/workspace')">
+              {{ t('dashboard.welcome.step3Action') }}
+            </UiButton>
+          </div>
+        </div>
+      </section>
+
       <!-- 运行实例：运行中 + 成功后常驻的卡片 -->
       <section v-if="scope === 'running'">
         <header class="mb-[10px] flex items-center gap-[8px]">
           <h2 class="text-[16px] font-600 text-1">{{ t('dashboard.runningInstances') }}</h2>
-          <span class="font-[var(--font-mono)] text-[11px] text-3">{{ activeInstances.length }}</span>
+          <span class="font-[var(--font-mono)] text-[11px] text-3">{{ activeInstances.length + scheduledProjects.length }}</span>
           <span v-if="formalFinished.length" class="text-[11px] text-3">
             {{ t('dashboard.finishedNote', { count: formalFinished.length }) }}
           </span>
@@ -357,14 +524,55 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
           <RunCard v-for="instance in activeInstances" :key="instance.runId" :instance="instance"
             @pause="pause(instance.runId)" @resume="resume(instance.runId)" @stop="stop(instance.runId)"
             @respond="respond(instance.runId, $event)"
+            @ai-fix="router.push({ path: '/chat', query: { aiFixRun: instance.runId } })"
             @logs="router.push({ path: '/logs', query: { runId: instance.runId } })" />
+        </div>
+
+        <!-- 排期中的项目（scheduleArmed）：运行期间由实时卡片占墙接手，此处显示空闲排期 -->
+        <div v-if="scheduledProjects.length"
+          class="grid gap-[12px] grid-cols-[repeat(auto-fill,minmax(280px,1fr))] mt-[12px]">
+          <div v-for="row in scheduledProjects" :key="row.project.id"
+            class="flex flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[14px]">
+            <div class="flex items-center gap-[8px]">
+              <UiStatusDot :status="row.instance ? 'paused' : 'success'" :size="6" />
+              <span class="overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-500 text-1">
+                {{ row.project.name }}
+              </span>
+              <UiBadge :tone="row.instance ? 'warning' : 'success'" size="sm">
+                {{ row.instance ? t('dashboard.status.paused') : t('dashboard.scheduleArmedBadge') }}
+              </UiBadge>
+              <span class="flex-1" />
+              <UiIconButton v-if="row.instance" icon="play" size="md" :title="t('dashboard.resume')"
+                @click="resume(row.instance.runId)" />
+              <UiIconButton icon="power-off" size="md" :title="t('dashboard.scheduleStopTitle')"
+                @click="stopSchedule(row.project)" />
+            </div>
+            <span class="overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-2">
+              {{ row.instance
+                ? t('dashboard.cardElapsed', { time: formatDuration(row.instance.elapsedMs) })
+                : `${row.project.cronExpr ?? ''}${nextRunText(row.project)}` }}
+            </span>
+            <div class="flex items-center justify-between gap-[8px]">
+              <span class="overflow-hidden text-ellipsis whitespace-nowrap text-[11px] text-3">
+                {{ row.project.lastRunAt ? formatRelative(row.project.lastRunAt) : t('dashboard.standbyNeverRun') }}
+              </span>
+              <UiIconButton icon="align-left" size="md" :title="t('dashboard.viewLogs')"
+                @click="router.push({ path: '/logs', query: {} })" />
+            </div>
+          </div>
         </div>
 
         <UiEmpty v-else-if="!publishedRows.length" icon="wave-pulse" :title="t('dashboard.emptyRunningTitle')"
           :description="t('dashboard.emptyRunningDesc')">
-          <UiButton variant="primary" icon="plus" @click="router.push('/workspace')">
-            {{ t('dashboard.newWorkflow') }}
-          </UiButton>
+          <div class="flex flex-col items-center gap-[10px]">
+            <UiButton variant="primary" icon="sparkles" @click="router.push('/chat')">
+              {{ t('dashboard.aiBuildAction') }}
+            </UiButton>
+            <UiButton variant="ghost" size="sm" icon="plus" @click="router.push('/workspace')">
+              {{ t('dashboard.newWorkflow') }}
+            </UiButton>
+            <p class="max-w-[320px] text-center text-[11px] text-3">{{ t('dashboard.aiBuildDesc') }}</p>
+          </div>
         </UiEmpty>
         <div v-else class="rounded-[var(--r-card)] border border-transparent bg-subtle">
           <UiEmpty compact icon="wave-pulse" :title="t('dashboard.emptyRunningTitle')"
@@ -385,19 +593,14 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
             <div class="flex min-w-0 items-center gap-[8px]">
               <UiStatusDot :status="row.instance ? 'paused' : 'idle'" :size="6" />
               <span class="overflow-hidden text-ellipsis whitespace-nowrap text-1">{{ row.project.name }}</span>
-              <UiBadge :tone="row.instance ? 'warning' : 'neutral'" size="sm">
-                {{ row.instance ? t('dashboard.status.paused') : t('dashboard.standbyBadge') }}
-              </UiBadge>
+              <UiBadge v-if="row.instance" tone="warning" size="sm">{{ t('dashboard.status.paused') }}</UiBadge>
+              <UiBadge v-else tone="neutral" size="sm">{{ t('dashboard.standbyBadge') }}</UiBadge>
             </div>
 
             <span class="overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-2">
-              {{
-                row.instance
-                  ? t('dashboard.cardElapsed', { time: formatDuration(row.instance.elapsedMs) })
-                  : row.project.cronExpr
-                    ? `${row.project.cronExpr}${nextRunText(row.project)}`
-                    : t('dashboard.standbyManual')
-              }}
+              {{ row.instance
+                ? t('dashboard.cardElapsed', { time: formatDuration(row.instance.elapsedMs) })
+                : scheduleText(row.project) }}
             </span>
 
             <span class="overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
@@ -415,6 +618,9 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
                   : t('dashboard.standbyRunNow')" @click="runProject(row.project)" />
               <UiIconButton icon="align-left" size="md" :title="t('dashboard.viewLogs')"
                 @click="router.push({ path: '/logs', query: row.instance ? { runId: row.instance.runId } : {} })" />
+              <UiIconButton v-if="row.instance && row.instance.status === 'failed'" icon="sparkles" size="md"
+                :title="t('dashboard.aiFix')"
+                @click="router.push({ path: '/chat', query: { aiFixRun: row.instance.runId } })" />
             </div>
           </div>
         </div>
@@ -458,7 +664,7 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
                   v-if="data.projectName && data.workflowName"
                   class="overflow-hidden text-ellipsis whitespace-nowrap text-[11px] text-3"
                 >· {{ data.workflowName }}</span>
-                <UiBadge v-if="data.isTest" tone="neutral" size="sm">{{ t('dashboard.testRun') }}</UiBadge>
+                <UiBadge v-if="data.isTest" tone="neutral" size="sm" :title="t('dashboard.testRunHint')">{{ t('dashboard.testRun') }}</UiBadge>
               </div>
             </template>
           </Column>
@@ -485,6 +691,15 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
             </template>
           </Column>
 
+          <!-- 失败行的 AI 修复快捷入口：跳聊天页带 runId 自动分析 -->
+          <Column style="width: 64px">
+            <template #body="{ data }">
+              <UiIconButton v-if="data.status === 'failed'" icon="sparkles" size="md"
+                :title="t('dashboard.aiFix')"
+                @click.stop="router.push({ path: '/chat', query: { aiFixRun: data.id } })" />
+            </template>
+          </Column>
+
           <template #empty>
             <UiEmpty compact icon="align-left" :title="t('dashboard.emptyRecentTitle')"
               :description="t('dashboard.emptyRecentDesc')" />
@@ -493,57 +708,114 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
       </section>
     </div>
 
-    <!-- 实例管理：一行一个仍可控制的实例，用分段开关决定「启动 / 暂停」，点应用统一执行 -->
+    <!-- 实例管理：实例行用开关决定「继续运行 / 停止」，待命项目行决定「启动 / 不动」；
+         应用时先停后启，启动类动作逐个点火，弹窗内进度条实时反馈 -->
     <UiDialog
       :open="controlOpen"
       :title="t('dashboard.controlTitle')"
       :description="t('dashboard.controlDesc')"
       :width="640"
-      @close="controlOpen = false"
+      :close-on-scrim="!applying"
+      @close="closeControl"
     >
-      <div v-if="controlRows.length" class="flex flex-col gap-[6px]">
-        <div class="flex items-center gap-[6px]">
-          <span class="text-[11px] text-3">{{ t('dashboard.controlHint') }}</span>
-          <span class="flex-1" />
-          <UiButton variant="ghost" size="x-sm" @click="setAllDesired('run')">
-            {{ t('dashboard.controlAllRun') }}
-          </UiButton>
-          <UiButton variant="ghost" size="x-sm" @click="setAllDesired('pause')">
-            {{ t('dashboard.controlAllStop') }}
-          </UiButton>
-        </div>
+      <template v-if="controlInstances.length || controlProjects.length">
+        <div class="flex flex-col gap-[6px]">
+          <div class="flex items-center gap-[6px]">
+            <span class="text-[11px] text-3">{{ t('dashboard.controlHint') }}</span>
+            <span class="flex-1" />
+            <UiButton variant="ghost" size="x-sm" :disabled="applying" @click="setAllDesired(true)">
+              {{ t('dashboard.controlAllRun') }}
+            </UiButton>
+            <UiButton variant="ghost" size="x-sm" :disabled="applying" @click="setAllDesired(false)">
+              {{ t('dashboard.controlAllStop') }}
+            </UiButton>
+          </div>
 
-        <div class="flex max-h-[420px] flex-col gap-[6px] overflow-y-auto scroll-area">
-          <div
-            v-for="row in controlRows"
-            :key="row.runId"
-            class="flex items-center justify-between gap-[12px] border border-hairline rounded-[var(--r-card)] px-[12px] py-[9px]"
-          >
-            <div class="flex min-w-0 items-center gap-[8px]">
-              <UiStatusDot :status="row.status" :size="6" />
-              <span class="overflow-hidden text-ellipsis whitespace-nowrap text-[12.5px] font-500 text-1">
-                {{ row.projectName || row.workflowName }}
-              </span>
-              <UiBadge :tone="STATUS_TONE[row.status] ?? 'neutral'" size="sm">
-                {{ STATUS_LABEL[row.status] ?? row.status }}
-              </UiBadge>
-              <span class="shrink-0 whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
-                {{ t('dashboard.cardElapsed', { time: formatDuration(row.elapsedMs) }) }}
-              </span>
+          <div class="flex max-h-[420px] flex-col gap-[6px] overflow-y-auto scroll-area">
+            <!-- 实例行：运行/排队/暂停的正式实例 -->
+            <div
+              v-for="row in controlInstances"
+              :key="row.runId"
+              class="flex items-center justify-between gap-[12px] border border-hairline rounded-[var(--r-card)] px-[12px] py-[9px]"
+            >
+              <div class="flex min-w-0 items-center gap-[8px]">
+                <UiStatusDot :status="row.status" :size="6" />
+                <span class="overflow-hidden text-ellipsis whitespace-nowrap text-[12.5px] font-500 text-1">
+                  {{ row.projectName || row.workflowName }}
+                </span>
+                <UiBadge :tone="STATUS_TONE[row.status] ?? 'neutral'" size="sm">
+                  {{ STATUS_LABEL[row.status] ?? row.status }}
+                </UiBadge>
+                <span class="shrink-0 whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
+                  {{ t('dashboard.cardElapsed', { time: formatDuration(row.elapsedMs) }) }}
+                </span>
+              </div>
+
+              <div class="flex flex-none items-center gap-[8px]">
+                <span class="whitespace-nowrap text-[11px] text-3">
+                  {{ desiredInstance[row.runId] ?? true ? t('dashboard.controlRun') : t('dashboard.controlStop') }}
+                </span>
+                <UiToggle
+                  :model-value="desiredInstance[row.runId] ?? true"
+                  :disabled="applying"
+                  :label="t('dashboard.controlInstanceToggle')"
+                  @update:model-value="desiredInstance[row.runId] = $event"
+                />
+              </div>
             </div>
 
-            <UiSegmented
-              size="sm"
-              :model-value="desired[row.runId] ?? defaultDesired(row)"
-              :items="[
-                { value: 'run', label: t('dashboard.controlRun') },
-                { value: 'pause', label: t('dashboard.controlStop') }
-              ]"
-              @update:model-value="desired[row.runId] = $event as 'run' | 'pause'"
-            />
+            <!-- 待命项目行：已发布且没有实例在跑的项目，开关打开 = 应用时启动 -->
+            <div
+              v-for="project in controlProjects"
+              :key="project.id"
+              class="flex items-center justify-between gap-[12px] border border-hairline rounded-[var(--r-card)] px-[12px] py-[9px]"
+            >
+              <div class="flex min-w-0 items-center gap-[8px]">
+                <UiStatusDot status="idle" :size="6" />
+                <span class="overflow-hidden text-ellipsis whitespace-nowrap text-[12.5px] font-500 text-1">
+                  {{ project.name }}
+                </span>
+                <UiBadge tone="neutral" size="sm">{{ t('dashboard.standbyBadge') }}</UiBadge>
+                <span class="shrink-0 whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
+                  {{ scheduleText(project) }}
+                </span>
+              </div>
+
+              <div class="flex flex-none items-center gap-[8px]">
+                <span class="whitespace-nowrap text-[11px] text-3">
+                  {{ desiredProject[project.id] ? t('dashboard.controlStartProject') : t('dashboard.controlSkip') }}
+                </span>
+                <UiToggle
+                  :model-value="desiredProject[project.id] ?? false"
+                  :disabled="applying"
+                  :label="t('dashboard.controlStartProject')"
+                  @update:model-value="desiredProject[project.id] = $event"
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- 逐个启动进度：只在应用阶段出现；spinner + 进度条 + 当前启动对象 -->
+          <div v-if="applying" class="flex flex-col gap-[2px] pt-[2px]">
+            <div class="flex items-center gap-[8px]">
+              <UiIcon name="spinner" class="animate-spin text-[16px] text-1" />
+              <span class="text-[12px] font-500 text-1">{{ t('dashboard.controlLockTitle') }}</span>
+            </div>
+            <p class="m-0 text-[11px] leading-[1.5] text-3">{{ t('dashboard.controlLockHint') }}</p>
+          </div>
+          <div v-if="applying && progress.total > 0" class="flex flex-col gap-[5px] pt-[2px]">
+            <UiMeter :value="progress.done" :max="progress.total" tone="running" />
+            <div class="flex items-center justify-between gap-[8px] font-[var(--font-mono)] text-[11px] text-3">
+              <span class="overflow-hidden text-ellipsis whitespace-nowrap">
+                {{ t('dashboard.controlProgress', { done: progress.done, total: progress.total, name: progress.current }) }}
+              </span>
+              <span class="shrink-0 whitespace-nowrap">
+                {{ t('dashboard.controlProgressCount', { done: progress.done, total: progress.total }) }}
+              </span>
+            </div>
           </div>
         </div>
-      </div>
+      </template>
 
       <UiEmpty v-else compact icon="grid-2" :title="t('dashboard.controlEmpty')"
         :description="t('dashboard.controlEmptyDesc')" />
@@ -552,7 +824,12 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
         <UiButton variant="secondary" :disabled="applying" @click="controlOpen = false">
           {{ t('common.cancel') }}
         </UiButton>
-        <UiButton variant="primary" :loading="applying" :disabled="!controlRows.length" @click="applyControl">
+        <UiButton
+          variant="primary"
+          :loading="applying"
+          :disabled="!controlInstances.length && !controlProjects.length"
+          @click="applyControl"
+        >
           {{ t('dashboard.controlApply') }}
         </UiButton>
       </template>

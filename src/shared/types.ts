@@ -679,6 +679,11 @@ export interface AppSettings {
    * 弹自绘通知条，点击聚焦主窗口。用户正看着界面时不弹。
    */
   runNotify: boolean
+  /**
+   * 专家模式（默认关 = 简单模式）：关闭时界面隐藏技术性参数与高级概念
+   * （节点并行度/运行节奏等资源参数），功能本身不受影响。面向非专业用户的默认形态。
+   */
+  expertMode: boolean
   memoryLimitMb: number
   memoryPolicy: 'warn' | 'stop'
   headless: boolean
@@ -715,6 +720,42 @@ export interface UpdateCheckResult {
   configured: boolean
   error: string | null
   checkedAt: string
+}
+
+/** 自动更新（electron-updater + GitHub Releases）的状态机节点 */
+export type AppUpdateStatus =
+  | 'idle' // 尚未检查
+  | 'checking' // 正在检查
+  | 'available' // 有新版本，等待用户下载
+  | 'none' // 已是最新
+  | 'downloading' // 下载中（progress 有值）
+  | 'downloaded' // 下载完成，等待重启安装
+  | 'error' // 检查或下载失败（error 有值）
+
+/** 下载进度（体积统一 MB，速度保留 B/s 供展示层格式化） */
+export interface AppUpdateProgress {
+  percent: number
+  transferredMb: number
+  totalMb: number
+  bytesPerSecond: number
+}
+
+/** 自动更新全量状态快照：EVENT_CH.appUpdate 推送与 app:updateStatus 的响应同构 */
+export interface AppUpdateState {
+  status: AppUpdateStatus
+  /** 新版本号；available / downloaded 时有值 */
+  version: string | null
+  currentVersion: string
+  /** 更新说明（releaseNotes 去标签截断后的纯文本） */
+  notes: string | null
+  /** 发布日期（ISO） */
+  date: string | null
+  progress: AppUpdateProgress | null
+  error: string | null
+  /** 打包环境才有内置的 app-update.yml；开发环境恒 false，入口显示不可用 */
+  supported: boolean
+  /** 最近一次检查时间（ISO）；null = 从未检查 */
+  checkedAt: string | null
 }
 
 /** 沙箱内置库条目：globalName 即脚本里可直接使用的全局对象名 */

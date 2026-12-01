@@ -15,9 +15,9 @@ import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-rou
  */
 const routes: RouteRecordRaw[] = [
   {
-    // 启动页：默认进入 Lab 全屏页；「进入控制台」后跳 /dashboard
+    // 启动页：默认进入控制台（普通用户先看到「能做什么」）；Lab 监控矩阵保留在侧栏入口
     path: '/',
-    redirect: '/lab'
+    redirect: '/dashboard'
   },
   {
     path: '/dashboard',

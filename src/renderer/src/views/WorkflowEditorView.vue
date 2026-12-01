@@ -7,12 +7,12 @@
  * 右侧追加「上游数据」面板：显示直接上游节点的输出，字段可拖拽进输入框
  * 插入 {{run.x}} 引用（n8n 式数据接驳）。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import type { Workflow } from '@shared/types'
 import { useWorkflowStore } from '@/stores/workflow'
-import { useExprDrop } from '@/lib/expr-drop'
+import { releaseExprFocusTracker, useExprDrop } from '@/lib/expr-drop'
 import UpstreamDataPanel from '@/components/editor/UpstreamDataPanel.vue'
 import NodeInputPanel from '@/components/editor/NodeInputPanel.vue'
 import SplitHandle from '@/components/shell/SplitHandle.vue'
@@ -102,6 +102,9 @@ async function load(): Promise<void> {
 
 onMounted(load)
 watch(() => props.id, load)
+
+/** 点击插入的焦点追踪随编辑器视图生命周期释放 */
+onBeforeUnmount(releaseExprFocusTracker)
 </script>
 
 <template>

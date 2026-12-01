@@ -583,6 +583,8 @@ export const zSettingPatch = z
     loopIntervalMs: z.number().int().min(0).max(60_000),
     /** 运行结束桌面提醒：主窗口收起时弹出（自绘 toast，见 main/services/run-notify.ts） */
     runNotify: z.boolean(),
+    /** 专家模式（默认关）：关闭时隐藏技术性参数，界面保持简单形态 */
+    expertMode: z.boolean(),
     memoryLimitMb: z.number().int().min(0),
     memoryPolicy: z.enum(['warn', 'stop']),
     headless: z.boolean(),

@@ -83,6 +83,101 @@ function insertAtCursor(field: HTMLInputElement | HTMLTextAreaElement, text: str
   field.focus()
 }
 
+/** 可插入的字段：排除只读/禁用，以及 Monaco 自己的隐藏输入框（它不承载真实内容） */
+function isRealField(el: HTMLInputElement | HTMLTextAreaElement): boolean {
+  if (el.disabled || el.readOnly) return false
+  return !el.closest('.monaco-editor')
+}
+
+/**
+ * 「最近聚焦的输入目标」追踪：点击插入的落点。
+ * 面板字段拖拽是唯一的引用方式时发现性差，点击插入是普通人更顺手的路径；
+ * 两类目标：原生输入框（input/textarea）与 Monaco 代码编辑器（聚焦时经
+ * registerMonacoInserter 注册自己的光标插入）。组件卸载时释放监听。
+ */
+type FocusTarget =
+  | { kind: 'none' }
+  | { kind: 'field'; el: HTMLInputElement | HTMLTextAreaElement }
+  | { kind: 'monaco' }
+
+class FocusTracker {
+  private target: FocusTarget = { kind: 'none' }
+
+  private handler = (event: FocusEvent): void => {
+    const el = event.target as HTMLElement | null
+    const field = el?.closest?.('input, textarea') as HTMLInputElement | HTMLTextAreaElement | null
+    if (field && isRealField(field)) {
+      this.target = { kind: 'field', el: field }
+    } else if (el?.closest('.monaco-editor')) {
+      // Monaco 的隐藏输入框不承载真实内容；焦点进了 Monaco 就把目标切过去
+      this.target = { kind: 'monaco' }
+    }
+    // 焦点落到面板/按钮等非输入区时保留原目标（用户只是点了一下别处）
+  }
+
+  constructor() {
+    document.addEventListener('focusin', this.handler, true)
+  }
+
+  get isMonaco(): boolean {
+    return this.target.kind === 'monaco'
+  }
+
+  latestField(): HTMLInputElement | HTMLTextAreaElement | null {
+    const target = this.target
+    if (target.kind !== 'field') return null
+    // 目标可能已被 v-if 卸载，用前确认还挂在文档里
+    return target.el.isConnected ? target.el : null
+  }
+
+  release(): void {
+    document.removeEventListener('focusin', this.handler, true)
+    this.target = { kind: 'none' }
+  }
+}
+
+/** 页面级共享实例：编辑器视图同时只有一个，面板销毁时释放 */
+let sharedFocusTracker: FocusTracker | null = null
+function sharedTracker(): FocusTracker {
+  if (!sharedFocusTracker) sharedFocusTracker = new FocusTracker()
+  return sharedFocusTracker
+}
+
+/** 最近聚焦的 Monaco 注册的插入函数（MonacoEditor 聚焦时注册，卸载时注销） */
+let monacoInserter: ((text: string) => boolean) | null = null
+
+export function registerMonacoInserter(fn: (text: string) => boolean): void {
+  monacoInserter = fn
+}
+
+export function releaseMonacoInserter(fn: (text: string) => boolean): void {
+  if (monacoInserter === fn) monacoInserter = null
+}
+
+/**
+ * 面板字段行的「点击插入」：把表达式插进最近聚焦的输入目标光标处
+ * （原生输入框，或最近聚焦过的 Monaco 代码编辑器）。
+ * 没有可用目标（用户还没点过任何输入框）返回 false，由调用方提示。
+ */
+export function clickInsertExpr(expr: string): boolean {
+  const tracker = sharedTracker()
+  const field = tracker.latestField()
+  if (field) {
+    insertAtCursor(field, expr)
+    return true
+  }
+  if (tracker.isMonaco && monacoInserter) {
+    return monacoInserter(expr)
+  }
+  return false
+}
+
+/** 释放共享追踪器（编辑器视图卸载时调用；面板不知道视图生命周期） */
+export function releaseExprFocusTracker(): void {
+  sharedFocusTracker?.release()
+  sharedFocusTracker = null
+}
+
 /**
  * 容器级表达式落点：拖到任意原生 input / textarea 上时，在光标处插入 `{{input.x}}`。
  * 用在编辑器外层容器即可覆盖该编辑器全部输入框（UiInput / KeyValueEditor 都是原生控件）。

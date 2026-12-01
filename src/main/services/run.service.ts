@@ -23,7 +23,6 @@ import { activeEnvVars } from '@shared/env'
 import { runDao } from '../store/dao/run.dao'
 import { workflowDao } from '../store/dao/workflow.dao'
 import { projectDao } from '../store/dao/project.dao'
-import { syncProject } from './scheduler.service'
 import { globalEnvVars } from './env-vars.service'
 import { PauseGate, runGraph } from '../engine/runner'
 import { truncateForLogSafe } from '../engine/log-truncate'
@@ -190,16 +189,10 @@ export const runService = {
 
     const plan = resolveRunPlan(payload, isTest)
 
-    // 「点击运行后才参与自动调度」：正式运行（非测试）点亮项目的调度开关，
-    // 之后 cron 到点才会自动运行；纯待命的已发布项目不会被调度器触发。
-    // syncProject 立即重算 nextRunAt，让点亮在本次运行结束后即刻生效。
-    if (!isTest && plan.projectId) {
-      const project = projectDao.get(plan.projectId)
-      if (project && !project.scheduleArmed) {
-        projectDao.setSchedule(plan.projectId, { scheduleArmed: true })
-        syncProject(plan.projectId)
-      }
-    }
+    // 排期语义（用户定案）：定义了 cron ≠ 自动运行。只有显式启用排期
+    // （检查器开关 / armSchedule）的项目才会被调度器按 cron 触发；
+    // 正式运行不再隐式点亮 —— 手动跑一次不改变项目的调度状态。
+    // 停止运行中的正式实例仍会熄灭排期（见 stop()）。
 
     // 「执行到此为止」：把图裁剪成目标节点 + 其全部上游的子图，下游不参与本次运行
     const graph = payload.stopAtNodeKey
@@ -310,7 +303,8 @@ export const runService = {
     }
     run.controller.abort()
     run.gate.resume()
-    // 停止正式实例同时解除 cron 挂载；否则实例已从运行区移除，调度器仍会继续按时触发。
+    // 停止正式实例 = 用户明确不想再自动跑：解除 cron 挂载（排期启用的关闭入口），
+    // 否则实例已从运行区移除，调度器仍会继续按时触发。
     if (!run.isTest && run.projectId) {
       projectDao.setSchedule(run.projectId, { scheduleArmed: false, nextRunAt: null })
     }
@@ -736,6 +730,7 @@ async function execute(
   }
 
   try {
+    const settings = getSettings()
     // 工作流级运行（projectId=null，含编辑器试运行）时画布上的 HTTP 上游不在本次运行里，
     // $Global 无从暴露 —— 回注引用该工作流的项目最近一次成功运行暴露的值，
     // 让单独调试下游脚本时 $Global.app_token 这类引用仍有数据（见 resolveFallbackGlobals）。
@@ -820,28 +815,33 @@ async function execute(
     run.elapsedMs = result.durationMs
     const status: RunStatus = result.status
     run.status = status
-    runDao.finish(run.runId, {
-      status,
-      durationMs: result.durationMs,
-      peakMemoryMb: run.peakMemoryMb,
-      // nodeOutputs 落库前叶子截断：结构保留（上游数据/本次产出面板靠字段路径），
-      // 长值（base64 图、大表格）截断——run_record.context_json 曾因此膨胀到 200MB+。
-      // 不打码：编辑器「测试运行」会把这份 nodeOutputs 当真实上游数据回注脚本
-      //（ScriptEditorView resolveTestInput → run.start input），打码值喂给脚本
-      // 会直接破坏解析（token 拿到 "***[已脱敏]"）。凭据明文本就落本地库，非新增暴露面。
-      context: {
-        nodeOutputs: truncateForLogSafe(result.nodeOutputs),
-        nodeStatuses: result.nodeStatuses,
-        // 本次运行实际暴露的 $Global 快照（仅非空时落库）：工作流级运行的下次
-        // 兜底回注就以「最近一次成功运行」的这份快照为数据源，持续可用。
-        // 用 truncate 不打码（同 nodeOutputs 理由）：token 值必须保持可引用
-        ...(Object.keys(globals).length ? { globals: truncateForLogSafe(globals) } : {})
-      },
-      error: result.error
-    })
-    // 测试运行决定项目能否发布；正式运行不改动项目状态
-    if (run.projectId && run.isTest) {
-      markProjectTested(run.projectId, run.runId, status === 'success')
+    try {
+      runDao.finish(run.runId, {
+        status,
+        durationMs: result.durationMs,
+        peakMemoryMb: run.peakMemoryMb,
+        // nodeOutputs 落库前叶子截断：结构保留（上游数据/本次产出面板靠字段路径），
+        // 长值（base64 图、大表格）截断——run_record.context_json 曾因此膨胀到 200MB+。
+        // 不打码：编辑器「测试运行」会把这份 nodeOutputs 当真实上游数据回注脚本
+        //（ScriptEditorView resolveTestInput → run.start input），打码值喂给脚本
+        // 会直接破坏解析（token 拿到 "***[已脱敏]"）。凭据明文本就落本地库，非新增暴露面。
+        context: {
+          nodeOutputs: truncateForLogSafe(result.nodeOutputs),
+          nodeStatuses: result.nodeStatuses,
+          // 本次运行实际暴露的 $Global 快照（仅非空时落库）：工作流级运行的下次
+          // 兜底回注就以「最近一次成功运行」的这份快照为数据源，持续可用。
+          // 用 truncate 不打码（同 nodeOutputs 理由）：token 值必须保持可引用
+          ...(Object.keys(globals).length ? { globals: truncateForLogSafe(globals) } : {})
+        },
+        error: result.error
+      })
+      // 测试运行决定项目能否发布；正式运行不改动项目状态
+      if (run.projectId && run.isTest) {
+        markProjectTested(run.projectId, run.runId, status === 'success')
+      }
+    } catch (error) {
+      // 落库失败不得吞掉终止事件：渲染层靠 run:end 摘掉「运行中」转圈
+      engineLog.error('运行记录落库失败', error)
     }
     emit({
       runId: run.runId,
@@ -865,14 +865,19 @@ async function execute(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     run.status = 'failed'
-    runDao.finish(run.runId, {
-      status: 'failed',
-      durationMs: Date.now() - run.startedAtMs,
-      peakMemoryMb: run.peakMemoryMb,
-      error: { message }
-    })
-    // 失败也记住这次运行：输出面板要能回看「它到底哪一步挂了」
-    if (run.projectId && run.isTest) markProjectTested(run.projectId, run.runId, false)
+    try {
+      runDao.finish(run.runId, {
+        status: 'failed',
+        durationMs: Date.now() - run.startedAtMs,
+        peakMemoryMb: run.peakMemoryMb,
+        error: { message }
+      })
+      // 失败也记住这次运行：输出面板要能回看「它到底哪一步挂了」
+      if (run.projectId && run.isTest) markProjectTested(run.projectId, run.runId, false)
+    } catch (dbError) {
+      // 落库失败不得吞掉终止事件：渲染层靠 run:end 摘掉「运行中」转圈
+      engineLog.error('失败运行落库失败', dbError)
+    }
     emit({
       runId: run.runId,
       projectId: run.projectId,

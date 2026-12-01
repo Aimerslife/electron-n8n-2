@@ -99,6 +99,8 @@ const liveEvents = ref<RunEvent[]>([])
 const runHeadless = ref(true)
 const detailedSteps = ref<StepRunState[] | null>(null)
 let offRunEvent: (() => void) | null = null
+/** 运行结果看门狗句柄：run:end 事件丢失（竞态/异常路径）时按库中终态兜底收尾 */
+let watchdogTimer: ReturnType<typeof setTimeout> | null = null
 
 const canvasNodes = computed(() =>
   store.canvas.nodes.map((node) => ({
@@ -247,6 +249,46 @@ function resetRunState(): void {
   runError.value = null
   liveEvents.value = []
   detailedSteps.value = null
+  if (watchdogTimer) {
+    clearTimeout(watchdogTimer)
+    watchdogTimer = null
+  }
+}
+
+/**
+ * 运行结果看门狗：run:end 事件是「转圈解除」的唯一信号，一旦丢失（启动应答与
+ * 事件到达的竞态、主进程收尾路径异常、窗口后台节流等），界面会永远停在运行中。
+ * 启动后按固定节拍轮询库中该运行的终态，事件先到则看门狗直接作废。
+ */
+function armRunWatchdog(runId: string): void {
+  if (watchdogTimer) clearTimeout(watchdogTimer)
+  const poll = async (): Promise<void> => {
+    // 运行已被替换/清空，或事件路径已正常收尾：看门狗随之失效
+    if (watchdogTimer === null || activeRunId.value !== runId || runStatus.value !== 'running') return
+    const detail = await api.log.detail(runId).catch(() => null)
+    const status = detail?.record.status
+    if (
+      status === 'success' ||
+      status === 'failed' ||
+      status === 'stopped'
+    ) {
+      watchdogTimer = null
+      finishRun({
+        runId,
+        projectId: detail?.record.projectId ?? null,
+        workflowId: detail?.record.workflowId ?? null,
+        workflowName: detail?.record.workflowName ?? '',
+        type: 'run:end',
+        status,
+        message: detail?.record.error?.message,
+        durationMs: detail?.record.durationMs ?? undefined,
+        ts: new Date().toISOString()
+      })
+      return
+    }
+    watchdogTimer = setTimeout(poll, 2000)
+  }
+  watchdogTimer = setTimeout(poll, 2000)
 }
 
 onMounted(async () => {
@@ -265,6 +307,10 @@ onBeforeUnmount(() => {
     clearTimeout(undoTimer)
     undoTimer = null
   }
+  if (watchdogTimer) {
+    clearTimeout(watchdogTimer)
+    watchdogTimer = null
+  }
 })
 
 watch(projectId, () => void load())
@@ -280,6 +326,8 @@ watch(
 )
 
 async function finishRun(event: RunEvent): Promise<void> {
+  // 事件路径与看门狗路径都可能触发：终态只收一次
+  if (runStatus.value !== 'running') return
   runStatus.value =
     event.status === 'success' || event.status === 'failed' || event.status === 'stopped'
       ? event.status
@@ -620,6 +668,8 @@ async function testRun(openOutput = true, stopAtNodeKey?: string): Promise<void>
     }
     // 运行画面投到内嵌舞台：无头模式就在内嵌浏览器上看运行过程
     browser.attachRun(result.runId)
+    // 兜底：run:end 事件丢失时由看门狗按库中终态收尾（快速失败的关键保护）
+    armRunWatchdog(result.runId)
   } catch (error) {
     runStatus.value = 'failed'
     runError.value = error instanceof Error ? error.message : String(error)
@@ -662,6 +712,8 @@ async function formalRun(): Promise<void> {
     // 运行画面投到内嵌舞台：无头模式就在内嵌浏览器上看运行过程
     browser.attachRun(runId)
     ui.toast(t('project.view.toasts.formalStarted'), 'running', t('project.view.toasts.formalStartedDetail'))
+    // 兜底：run:end 事件丢失时由看门狗按库中终态收尾
+    armRunWatchdog(runId)
   } catch (error) {
     runStatus.value = 'failed'
     runError.value = error instanceof Error ? error.message : String(error)
@@ -762,12 +814,23 @@ async function runExport(): Promise<void> {
   </UiEmpty>
 
   <div v-else class="flex flex-1 min-h-0 flex-col">
+    <!-- 改动未生效横幅：定时排期仍点亮但画布已退回草稿——旧编排继续按计划跑，改动要重新发布才生效 -->
+    <div v-if="store.status === 'draft' && store.project?.scheduleArmed"
+      class="flex flex-none items-center gap-[10px] border-b border-hairline bg-[var(--state-warning-tint)] px-[var(--pad-page)] py-[8px] text-[12px] text-[var(--state-warning-text)]">
+      <UiIcon name="exclamation-triangle" />
+      <span class="min-w-0 flex-1">{{ t('project.view.draftArmedBanner') }}</span>
+      <UiButton variant="secondary" size="sm" :disabled="!store.canPublish || running" :loading="store.publishing"
+        @click="publish">
+        {{ t('project.view.republish') }}
+      </UiButton>
+    </div>
     <ContextBar :title="store.project?.name ?? t('project.view.title')" compact :breadcrumb="[
       { label: t('editor.common.breadcrumbWorkspace'), to: '/workspace', icon: 'home', iconOnly: true },
       { label: t('project.view.title') }
     ]">
       <div class="flex items-center gap-[8px]">
-        <UiBadge size="md" :tone="store.status === 'published' ? 'inverse' : 'muted'">
+        <UiBadge size="md" :tone="store.status === 'published' ? 'inverse' : 'muted'"
+          :title="t(`project.view.statusHint.${store.status === 'published' ? 'published' : 'draft'}`)">
           {{ statusLabel }}
         </UiBadge>
         <UiButton

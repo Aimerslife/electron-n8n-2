@@ -5,6 +5,43 @@
  * （例如「设置」）可能同时出现在导航、标题与空状态里，共享词条才能保证译文一致。
  */
 export default {
+  errors: {
+    timeout: {
+      title: '等待超时：网页或接口没有在时间内响应',
+      hint: '可以重试一次；如果反复出现，检查目标网站是否变慢或无法访问。'
+    },
+    network: {
+      title: '网络连接失败',
+      hint: '请检查本机网络是否正常、网址是否拼写正确。'
+    },
+    auth: {
+      title: '登录态失效或没有权限',
+      hint: '打开对应工作流，在凭证区重新登录并点「保存登录态」后再试。',
+      openWorkflow: '打开工作流重新登录'
+    },
+    selector: {
+      title: '页面上要操作的元素没有找到',
+      hint: '目标网页可能改版了，到编辑器里重新拾取该元素。'
+    },
+    script: {
+      title: '数据加工脚本出错',
+      hint: '脚本读到了不存在的字段，可以点「AI 诊断」让 AI 帮你改。'
+    },
+    http: {
+      title: '服务端返回错误（HTTP {code}）',
+      hint: '对方网站/接口拒绝了这次请求，稍后重试或检查请求参数。'
+    },
+    permission: {
+      title: '没有足够的权限（文件或系统）',
+      hint: '检查文件是否被占用、应用是否有权限访问该目录。'
+    },
+    unknown: {
+      title: '运行遇到错误',
+      hint: '可点「AI 诊断」让 AI 分析原因并给出修复建议。'
+    },
+    summaryTitle: '发生了什么',
+    rawTitle: '技术详情'
+  },
   nav: {
     run: '运行',
     workspace: '空间',
@@ -298,7 +335,8 @@ export default {
       noInputButOutput: '该节点本次没有收到输入数据，下面是它的产出。',
       inputSection: '输入 · 最近一次运行 {time}',
       fieldCount: '{count} 个字段',
-      dragRefTitle: '拖到输入框引用 {path}',
+      dragRefTitle: '点击或拖到输入框引用 {path}',
+      clickCopied: '已复制 {path}，可粘贴到输入框',
       collapseRaw: '收起完整数据',
       expandRaw: '查看完整数据',
       tableView: '表格查看',
@@ -693,7 +731,8 @@ export default {
       noRunDesc: '在项目画布上测试运行一次，上游输出会显示在这里。',
       ranRecently: '最近测试运行',
       noRunData: '无运行数据',
-      dragHint: '拖到输入框引用 {path}',
+      dragHint: '点击或拖到输入框引用 {path}',
+      clickCopied: '已复制 {path}，可粘贴到输入框',
       mappedTitle: '来自上游的自定义输出映射',
       autoTitle: '自动输出字段',
       mapped: '映射',
@@ -815,7 +854,8 @@ export default {
       cronUnscheduled: '定时 · 未排期',
       manual: '手动触发',
       emptyTitle: '还没有项目',
-      emptyDesc: '项目把请求流、加工流与页面工作流连成 DAG，测试通过后可发布为可调度运行单元。'
+      emptyDesc: '项目把请求流、加工流与页面工作流连成 DAG，测试通过后可发布为可调度运行单元。',
+      aiBuild: 'AI 一句话生成'
     },
     detail: {
       title: '工作流详情',
@@ -867,10 +907,29 @@ export default {
       noProjectRefHint: '还没有项目画布引用这个工作流',
       projectRefHint: '被 {count} 个项目引用：{names}',
       emptyTitle: '还没有工作流',
-      emptyDesc: '工作流是最小可编排单元，分页面 / 请求 / 加工三类。选一种开始吧。'
+      emptyDesc: '工作流是最小可编排单元，分页面 / 请求 / 加工三类。选一种开始吧。',
+      aiBuild: 'AI 一句话生成'
     },
     sort: { type: '按类型', time: '按时间', name: '按名称' },
     projectStatus: { published: '已发布', draft: '未发布', running: '运行中' },
+    templates: {
+      title: '从模板开始',
+      hint: '点一个模板直接创建，打开后改改网址/选择器就能用',
+      orCustom: '或者从空白开始',
+      tag: '模板',
+      httpFetch: {
+        name: '拉取 API 数据',
+        desc: '定时请求一个接口拿数据，改个网址就能用'
+      },
+      pageExtract: {
+        name: '网页提取内容',
+        desc: '打开网页并提取元素内容（如标题、价格）'
+      },
+      scriptTable: {
+        name: '数据整理成表格',
+        desc: '把上游数据加工成一行行表格数据'
+      }
+    },
     dialogs: {
       createTitle: '新建工作流',
       createDesc: '选择类型后进入对应编辑器，草稿会自动保存。',
@@ -891,9 +950,9 @@ export default {
       projectDescriptionPlaceholder: '一句话说明这个项目做什么',
       createAndEnter: '创建并进入编排',
       deleteTitle: '删除工作流？',
-      deleteDesc: '「{name}」及其发布版本将被永久删除，该操作不可撤销。',
+      deleteDesc: '「{name}」及其发布版本、相关运行记录将被永久删除，无法恢复。',
       deleteProjectTitle: '删除项目？',
-      deleteProjectDesc: '「{name}」将被永久删除，该操作不可撤销。'
+      deleteProjectDesc: '「{name}」将被永久删除，无法恢复：项目编排、定时计划与运行记录一并清除（引用的工作流本身不受影响）。'
     },
     toast: {
       nameRequired: '请填写工作流名称',
@@ -1009,7 +1068,7 @@ export default {
       empty: '采样点不足（运行时间过短或历史记录未采集），暂时画不出曲线。'
     },
     clearTitle: '清空全部运行记录？',
-    clearDesc: '所有运行记录与节点事件将被删除，日志文件仍然保留。',
+    clearDesc: '所有运行记录与节点事件将被永久删除、无法恢复（不影响工作流和项目本身）；清空后数据库空间会在稍后自动回收。',
     clearConfirm: '清空',
     exportTitle: '导出运行记录',
     exportDesc: '按当前筛选条件导出（最多 5000 条），CSV 已带 BOM，可直接用 Excel 打开。',
@@ -1042,6 +1101,8 @@ export default {
     resume: '继续',
     stop: '停止',
     viewLogs: '查看日志',
+    aiFix: 'AI 修复',
+    aiFixHint: '带着失败原因去 AI 聊天，让 AI 分析并修复',
     browserTitle: '该运行打开的浏览器进程数（内存为这些进程的合计）',
     manualTitle: '待人工处理',
     waited: '已等待 {time}',
@@ -1074,6 +1135,22 @@ export default {
     sortHint: '按开始时间倒序',
     emptyRunningTitle: '当前没有运行中的实例',
     emptyRunningDesc: '到「空间面板」创建工作流并测试运行，或为已发布项目配置定时触发。',
+    aiBuildTitle: '用 AI 创建第一个自动化',
+    aiBuildDesc: '不会编排？用一句话描述你想自动化的任务，AI 帮你生成整个流程。',
+    aiBuildAction: 'AI 一句话生成',
+    welcome: {
+      title: '欢迎使用 FlowPilot',
+      subtitle: '三步上手：先让 AI 帮你把想法变成流程，试运行通过后开启定时，它就会自动帮你干活。',
+      step1Title: '描述你想要的任务',
+      step1Desc: '用一句话告诉 AI 你想自动化什么，它会生成完整流程，也可以从模板开始。',
+      step1Action: '开始创建',
+      step2Title: '试运行看效果',
+      step2Desc: '流程创建后点「测试运行」，每一步的输出与失败原因都会展示出来；有问题可以点「AI 修复」。',
+      step2Auto: '流程通过测试后即可发布',
+      step3Title: '开启定时自动运行',
+      step3Desc: '发布项目并配置定时（如每天早上 9 点），FlowPilot 会按计划自动运行并把结果记录在日志里。',
+      step3Action: '打开空间面板'
+    },
     emptyRecentTitle: '还没有运行记录',
     emptyRecentDesc: '执行一次工作流后，记录会出现在这里与日志中心。',
     stopRequested: '已请求停止运行',
@@ -1085,12 +1162,19 @@ export default {
     startFailed: '启动失败',
     control: '管理',
     controlTitle: '实例管理',
-    controlDesc: '逐项暂停或启动正在运行、排队与已暂停的实例；点「应用」后按选择执行。',
-    controlHint: '仅对与当前状态不同的实例执行动作',
-    controlRun: '启动',
-    controlStop: '暂停',
-    controlAllRun: '全部启动',
-    controlAllStop: '全部暂停',
+    controlDesc: '开关选择每个实例继续运行或停止、每个待命项目是否启动；点「应用」后先停后启，启动逐个进行。',
+    controlHint: '应用时先停止被关闭的实例，再逐个启动（间隔 0.8 秒）',
+    controlRun: '运行',
+    controlStop: '停止',
+    controlAllRun: '全部开启',
+    controlAllStop: '全部停止',
+    controlInstanceToggle: '切换为运行或停止',
+    controlStartProject: '启动',
+    controlSkip: '不启动',
+    controlProgress: '正在启动 {name}',
+    controlProgressCount: '{done}/{total}',
+    controlLockTitle: '实例应用中',
+    controlLockHint: '先停止所选实例，再逐个启动；应用完成前页面已锁定。',
     controlApply: '应用',
     controlApplied: '已按选择应用',
     controlFailed: '{count} 项执行失败',
@@ -1107,13 +1191,22 @@ export default {
     standbyBadge: '待命',
     standbyNext: '下次 {time}',
     standbyManual: '手动触发',
+    scheduleArmedBadge: '排期中',
+    scheduleOffHint: '（排期未启用，不会自动运行）',
+    scheduleStopTitle: '停止排期（项目回到待命区）',
+    scheduleStoppedToast: '已停止排期，项目回到待命区',
+    scheduleStopFailed: '停止排期失败',
     standbyNeverRun: '尚未运行',
     standbyRunNow: '立即运行',
     standbyBusy: '实例运行中，请等待结束',
+    launchOverlayTitle: '正在启动实例',
+    launchOverlayHint: '等待系统受理，请稍候…',
     testRun: '测试',
+    testRunHint: '测试运行：验证流程是否正确，不会进入正式的运行统计，也不触发定时任务。',
     cardElapsed: '已运行 {time}',
     resume: '继续',
     viewLogs: '查看日志',
+    aiFix: 'AI 修复',
     health: {
       idle: '未运行',
       ok: '运行中',
@@ -1140,9 +1233,10 @@ export default {
     window30m: '30分',
     now: '现在',
     refresh: '刷新',
-    headerSummary: '未来{win} · {count} 个运行中的定时实例 · 峰值并发 {peak} · 点横条微调排期',
+    headerSummary: '未来{win} · {count} 个排期中的实例 · 峰值并发 {peak} · 点横条微调排期',
     laneNext: '下次触发 {time}',
     laneRunning: '运行中（窗口内暂无下一次计划触发）',
+    laneIdle: '排期中 · 待命（{time} 起待自动触发）',
     barRunning: '{name} · 正在运行 · 点击微调排期',
     barPlan: '{name} · {kind} · {time} · 点击微调排期',
     nextTrigger: '下次触发',
@@ -1151,9 +1245,8 @@ export default {
     disarming: '停止中…',
     disarm: '停止自动运行',
     emptyLoading: '加载中…',
-    emptyRunningNoSchedule: '有 {count} 个实例正在运行，但均未启用定时排期（泳道只为已点亮排期的实例显示）',
-    emptyStandby: '当前没有实例在运行 · {name} 将在 {time} 自动触发',
-    emptyNone: '没有已启用的定时实例（已发布 + cron + 正式运行过一次才会启用定时；纯待命的发布项目不会被自动触发）'
+    emptyRunningNoSchedule: '有 {count} 个实例正在运行，但均未启用定时排期（泳道只为已启用排期的实例显示）',
+    emptyNone: '没有排期中的实例（点亮排期后项目会出现在这里；待命的发布项目在运行面板「发布的实例」一栏）'
   },
   /* 排期微调面板（RunTimeline 内联展开，见 ScheduleAdjust） */
   scheduleAdjust: {
@@ -1379,6 +1472,8 @@ export default {
       downloadSizeHint: 'HTTP 保存到文件时的单文件上限，超出即中止下载并删除半截文件；0 表示不限制',
       runNotify: '运行结束桌面提醒',
       runNotifyHint: '主窗口收起（最小化/隐藏）时，运行结束在桌面右下角弹出结果通知，点击可回到窗口',
+      expertMode: '专家模式',
+      expertModeHint: '显示并发数、运行节奏等技术参数；关闭后界面更简单，默认值已适合大多数场景',
       defaultSuffix: '（默认）'
     },
     playwright: {
@@ -1430,14 +1525,26 @@ export default {
       waterline: '水位上限：{limit}',
       unlimited: '未限制',
       checkUpdateTitle: '检查更新',
-      checkUpdateHint: '更新源返回 version / url / notes 的 JSON；留空表示未配置分发渠道',
+      checkUpdateHint: '支持 GitHub 仓库地址（自动走 Releases latest API）或返回 version / url / notes 的 JSON',
       feedUrl: '更新源地址',
       checkNow: '检查更新',
       badgeNotConfigured: '未配置更新源：填写更新源地址后再检查',
       badgeCheckFailed: '检查失败：{error}',
       badgeHasUpdate: '发现新版本 {latest}（当前 {current}）',
       badgeUpToDate: '已是最新版本（{current}）',
-      openDownloadPage: '打开下载页'
+      openDownloadPage: '打开下载页',
+      autoUpdateTitle: '自动更新',
+      autoUpdateHint: '连接 GitHub Releases：检查新版本 → 后台下载（差量）→ 重启即完成安装，数据全部保留',
+      openReleasePage: '查看发布页',
+      updateChecking: '正在检查…',
+      updateDownloading: '正在下载更新',
+      updateDownloaded: '新版本 {version} 已就绪',
+      updateProgressDetail: '已下载 {transferred} MB / {total} MB',
+      updateDownloadNow: '下载更新',
+      updateRestartInstall: '重启并安装',
+      updateRestartHint: '应用将退出并完成安装，随后自动重启',
+      updateInstallFailed: '当前状态不允许安装，请先完成下载',
+      autoUpdateUnavailable: '自动更新在开发环境不可用；打包安装后（配置了发布通道）将自动启用'
     },
     sandbox: {
       title: '脚本运行环境',
@@ -1757,6 +1864,9 @@ export default {
     placeholderModify: '描述想怎么改；未提到的节点与配置会原样保留…',
     diagnose: '诊断最近失败',
     diagnosing: '诊断中…',
+    aiDiagnosePrompt: '这次运行失败了，请帮我分析失败原因，并给出修复建议：{summary}（原始错误：{raw}）',
+    aiFixPrompt: '这次运行失败了，请直接修复这个问题：{summary}（原始错误：{raw}）',
+    aiDiagnoseSent: '已把失败信息带到 AI 聊天，正在分析…',
     applyCanvas: '应用到画布',
     applied: '已应用',
     applyNoHttpNode: 'AI 返回的图里没有数据请求节点，已取消应用',
@@ -1838,6 +1948,8 @@ export default {
       searchPlaceholder: '搜索工作流',
       itemTitle: '拖到画布或点击添加：{name}',
       itemProjectTitle: '拖到画布或点击加入为子项目：{name}',
+      favoriteTitle: '收藏（置顶显示）',
+      unfavoriteTitle: '取消收藏',
       steps: '{count} 步',
       create: '新增工作流',
       searchEmptyTitle: '没有匹配的工作流',
@@ -1966,6 +2078,8 @@ export default {
       workflowDeleteFailed: '删除工作流失败',
       hintManual: '手动触发的项目不会自动运行。',
       hintNotPublished: '项目发布后才会按计划运行（当前为草稿/测试态）。',
+      scheduleEnable: '按计划自动运行',
+      scheduleEnableHint: '开启后 cron 到点自动运行；停止运行中的实例会自动关闭。',
       editWorkflow: '编辑工作流',
       openProject: '打开子项目',
       removeTooltip: '从画布移除',
@@ -2107,6 +2221,11 @@ export default {
       issueJoin: '；',
       nextRunTitle: '下次计划运行：{time}',
       nextRunShort: '下次 {time}',
+      statusHint: {
+        draft: '草稿：你做的修改还没生效，点「发布」后才会用于运行。',
+        published: '已发布：当前版本已锁定并可运行。再改画布会回到草稿，需重新发布。'
+      },
+      draftArmedBanner: '定时计划仍在排队，但画布改动尚未生效——正在运行的还是上次发布的版本。点「重新发布」让改动生效。',
       publishTitle: '锁定发布快照并发布',
       republish: '重新发布',
       republishTitle: '画布有改动，重新锁定快照并发布',
@@ -2129,6 +2248,7 @@ export default {
         formalDoneDetail: '运行记录已写入日志中心',
         testRunFailed: '测试运行失败',
         formalRunFailed: '正式运行失败',
+        runLostWatchdog: '运行结果等待超时，已按失败处理',
         failDetail: '查看输出面板与失败节点详情',
         nameRequired: '请填写工作流名称',
         created: '已创建「{name}」',

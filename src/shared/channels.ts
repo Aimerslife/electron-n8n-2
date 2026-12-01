@@ -8,6 +8,11 @@ export const CH = {
     info: 'app:info',
     stats: 'app:stats',
     checkUpdate: 'app:checkUpdate',
+    /** 自动更新（electron-updater）：查询状态快照 / 检查 / 下载 / 重启安装 */
+    updateStatus: 'app:updateStatus',
+    updateCheck: 'app:updateCheck',
+    updateDownload: 'app:updateDownload',
+    updateInstall: 'app:updateInstall',
     openExternal: 'app:openExternal',
     pickDirectory: 'app:pickDirectory',
     /** 选择数据文件（M7 数据源表单） */
@@ -192,6 +197,8 @@ export const EVENT_CH = {
   scheduleNotice: 'schedule:notice',
   /** 浏览器内核下载进度（设置页 Playwright 区块） */
   browserDownload: 'browser:download:event',
+  /** 自动更新状态推送：检查结果 / 下载进度 / 下载完成 / 出错，全量状态快照 */
+  appUpdate: 'app:update:event',
   /** AI 聊天流式增量：思考过程（reasoning）与正文（content），按 requestId 归属 */
   aiChatDelta: 'ai:chat:delta',
   /** AI 模型故障转移：默认模型失败后自动切换备选模型时广播，渲染层全局 toast */

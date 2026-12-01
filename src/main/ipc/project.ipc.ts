@@ -52,7 +52,7 @@ export function registerProjectIpc(): void {
       const next = projectDao.update(id, patch)
       if (!next) throw new Error('项目不存在')
       // 撤掉定时配置（改回手动触发 / 清空 cron 表达式）= 停用调度 → 熄灭开关：
-      // 之后重新配上 cron 也不会自动恢复定时，需再次正式运行点亮
+      // 重新配上 cron 也不会自动恢复定时，需再次显式启用
       const scheduleStopped =
         (patch.triggerType !== undefined && patch.triggerType !== 'cron') ||
         (patch.cronExpr !== undefined && !patch.cronExpr?.trim())
@@ -90,18 +90,17 @@ export function registerProjectIpc(): void {
     CH.project.publish,
     ({ id }) => {
       const published = projectService.publish(id)
-      // 发布同步调度计划：画布改动退草稿期间点亮（armed）保留挂起，
-      // 这里重新发布即按原排期自动恢复；从未来过 cron 队列的项目仍需先点亮
-      // （正式运行一次，或经 armSchedule 显式启用）
+      // 发布同步调度计划：排期已启用（armed）且满足 cron+发布门槛时重算 nextRunAt；
+      // 未启用排期的项目 sync 后 nextRunAt 仍为 null，不会被调度器触发
       schedulerService.syncProject(id)
       return published
     },
     zIdPayload
   )
 
-  // 启用/停用自动调度：排期图上的「停止自动运行」按钮走这里。
-  // 熄灭后 cron 不再自动触发该项目（不影响正在进行的运行）；
-  // 再次点亮 = 手动启用，或任何一次正式运行（run.service 会自动点亮）。
+  // 启用/停用自动调度：排期显式开关（检查器「按计划自动运行」/ 排期图「停止自动运行」）。
+  // 排期语义：定义了 cron ≠ 自动运行，必须显式启用才会被调度器触发；
+  // 停止运行中的正式实例也会熄灭（run.service stop()），手动运行不改变调度状态。
   handle(
     CH.project.armSchedule,
     ({ id, armed }) => {

@@ -123,6 +123,8 @@ import Paperclip from '@primeicons/vue/paperclip'
 import Sparkles from '@primeicons/vue/sparkles'
 import Bookmark from '@primeicons/vue/bookmark'
 import BookmarkFill from '@primeicons/vue/bookmark-fill';
+import Star from '@primeicons/vue/star'
+import StarFill from '@primeicons/vue/star-fill'
 
 export const ICONS = {
   /* ---- 媒体 ---- */
@@ -236,6 +238,10 @@ export const ICONS = {
   /* ---- 钉住（节点钉住输出，方案 A）---- */
   bookmark: Bookmark,
   'bookmark-fill': BookmarkFill,
+
+  /* ---- 收藏（工作流库星标）---- */
+  star: Star,
+  'star-fill': StarFill,
 
   /* ---- 检索与缩放 ---- */
   search: Search,

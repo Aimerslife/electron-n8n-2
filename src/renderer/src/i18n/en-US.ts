@@ -1,5 +1,42 @@
 /** English messages. Keys must mirror zh-CN.ts; missing keys fall back to Chinese. */
 export default {
+  errors: {
+    timeout: {
+      title: 'Timed out: the page or API did not respond in time',
+      hint: 'Try again; if it keeps happening, check whether the target site is slow or unreachable.'
+    },
+    network: {
+      title: 'Network connection failed',
+      hint: 'Check your network connection and that the URL is spelled correctly.'
+    },
+    auth: {
+      title: 'Login expired or permission denied',
+      hint: 'Open the workflow, sign in again in the credential area, then hit "Save login state" and retry.',
+      openWorkflow: 'Open workflow to sign in again'
+    },
+    selector: {
+      title: 'A page element to operate on was not found',
+      hint: 'The target page may have changed — re-pick the element in the editor.'
+    },
+    script: {
+      title: 'Data script error',
+      hint: 'The script read a missing field. Use "AI diagnose" to let AI fix it.'
+    },
+    http: {
+      title: 'Server returned an error (HTTP {code})',
+      hint: 'The remote site/API rejected the request — retry later or check request parameters.'
+    },
+    permission: {
+      title: 'Not enough permission (file or system)',
+      hint: 'Check that the file is not locked and the app has access to that folder.'
+    },
+    unknown: {
+      title: 'The run hit an error',
+      hint: 'Use "AI diagnose" to let AI analyze the cause and suggest a fix.'
+    },
+    summaryTitle: 'What happened',
+    rawTitle: 'Technical details'
+  },
   nav: {
     run: 'Run',
     workspace: 'Workspace',
@@ -295,7 +332,8 @@ export default {
       noInputButOutput: 'This node received no input data this run; below is its output.',
       inputSection: 'Input · last run {time}',
       fieldCount: '{count} fields',
-      dragRefTitle: 'Drag into the input box to reference {path}',
+      dragRefTitle: 'Click or drag into the input box to reference {path}',
+      clickCopied: 'Copied {path} — paste it into the input box',
       collapseRaw: 'Collapse full data',
       expandRaw: 'View full data',
       tableView: 'Table view',
@@ -698,7 +736,8 @@ export default {
       noRunDesc: 'Run a test once on the project canvas; upstream output will appear here.',
       ranRecently: 'Latest test run',
       noRunData: 'No run data',
-      dragHint: 'Drag to the input box to reference {path}',
+      dragHint: 'Click or drag to the input box to reference {path}',
+      clickCopied: 'Copied {path} — paste it into the input box',
       mappedTitle: 'From custom upstream output mapping',
       autoTitle: 'Automatic output field',
       mapped: 'Mapped',
@@ -822,7 +861,8 @@ export default {
       manual: 'Manual trigger',
       emptyTitle: 'No projects yet',
       emptyDesc:
-        'Projects chain HTTP, script and page workflows into a DAG; publish after a test run passes.'
+        'Projects chain HTTP, script and page workflows into a DAG; publish after a test run passes.',
+      aiBuild: 'Generate with AI'
     },
     detail: {
       title: 'Workflow details',
@@ -874,10 +914,29 @@ export default {
       noProjectRefHint: 'No project canvas references this workflow yet',
       projectRefHint: 'Referenced by {count} projects: {names}',
       emptyTitle: 'No workflows yet',
-      emptyDesc: 'A workflow is the smallest unit: page, HTTP or script. Pick one to start.'
+      emptyDesc: 'A workflow is the smallest unit: page, HTTP or script. Pick one to start.',
+      aiBuild: 'Generate with AI'
     },
     sort: { type: 'By type', time: 'By time', name: 'By name' },
     projectStatus: { published: 'Published', draft: 'Unpublished', running: 'Running' },
+    templates: {
+      title: 'Start from a template',
+      hint: 'Click a template to create it — tweak the URL/selector and it works',
+      orCustom: 'Or start from scratch',
+      tag: 'template',
+      httpFetch: {
+        name: 'Fetch API data',
+        desc: 'Call an API endpoint on a schedule — just change the URL'
+      },
+      pageExtract: {
+        name: 'Extract web content',
+        desc: 'Open a page and extract element content (title, price…)'
+      },
+      scriptTable: {
+        name: 'Shape data into a table',
+        desc: 'Turn upstream data into clean table rows'
+      }
+    },
     dialogs: {
       createTitle: 'New workflow',
       createDesc: 'Pick a type; drafts save automatically.',
@@ -899,9 +958,9 @@ export default {
       projectDescriptionPlaceholder: 'One line about what this project does',
       createAndEnter: 'Create and open canvas',
       deleteTitle: 'Delete workflow?',
-      deleteDesc: '“{name}” and its published versions will be deleted permanently. This cannot be undone.',
+      deleteDesc: '“{name}”, its published versions and related run history will be deleted permanently and cannot be recovered.',
       deleteProjectTitle: 'Delete project?',
-      deleteProjectDesc: '“{name}” will be deleted permanently. This cannot be undone.'
+      deleteProjectDesc: '“{name}” will be deleted permanently: its canvas, schedule and run history are all removed (referenced workflows themselves are kept).'
     },
     toast: {
       nameRequired: 'Please enter a workflow name',
@@ -1017,7 +1076,7 @@ export default {
       empty: 'Not enough samples to draw a curve (run too short, or history was not collected).'
     },
     clearTitle: 'Clear all run records?',
-    clearDesc: 'All run records and node events will be deleted. Log files are kept.',
+    clearDesc: 'All run records and node events will be deleted permanently and cannot be recovered (workflows and projects are untouched); database space is reclaimed later.',
     clearConfirm: 'Clear',
     exportTitle: 'Export runs',
     exportDesc:
@@ -1051,6 +1110,8 @@ export default {
     resume: 'Resume',
     stop: 'Stop',
     viewLogs: 'View logs',
+    aiFix: 'AI fix',
+    aiFixHint: 'Take the failure to AI chat for analysis and a fix',
     browserTitle: 'Browser processes opened by this run (memory is their total)',
     manualTitle: 'Needs manual action',
     waited: 'Waited {time}',
@@ -1091,6 +1152,22 @@ export default {
     emptyRunningTitle: 'No running instances',
     emptyRunningDesc:
       'Create and test a workflow in Workspace, or schedule a published project.',
+    aiBuildTitle: 'Build your first automation with AI',
+    aiBuildDesc: 'No flow-building skills needed — describe the task in one sentence and AI creates the whole flow.',
+    aiBuildAction: 'Generate with AI',
+    welcome: {
+      title: 'Welcome to FlowPilot',
+      subtitle: 'Three steps to start: let AI turn your idea into a flow, test-run it, then set a schedule — it will run on its own.',
+      step1Title: 'Describe your task',
+      step1Desc: 'Tell AI in one sentence what you want to automate and it builds the flow, or start from a template.',
+      step1Action: 'Start building',
+      step2Title: 'Test run it',
+      step2Desc: 'Click "Test run" after the flow is created — each step shows its output and failure reasons; use "AI fix" if anything breaks.',
+      step2Auto: 'Publish once the test passes',
+      step3Title: 'Schedule automatic runs',
+      step3Desc: 'Publish the project with a schedule (e.g. 9:00 daily) and FlowPilot runs it automatically, logging every result.',
+      step3Action: 'Open workspace'
+    },
     emptyRecentTitle: 'No run history yet',
     emptyRecentDesc: 'Run a workflow and it will appear here and in Logs.',
     stopRequested: 'Stop requested',
@@ -1102,12 +1179,19 @@ export default {
     startFailed: 'Failed to start',
     control: 'Manage',
     controlTitle: 'Instance control',
-    controlDesc: 'Pause or start running, queued, and paused instances; click Apply to execute.',
-    controlHint: 'Only instances whose target differs from the current state are acted on',
-    controlRun: 'Start',
-    controlStop: 'Pause',
+    controlDesc: 'Toggle each instance to keep running or stop, and each standby project to start or not; Apply stops first, then starts one by one.',
+    controlHint: 'Stopped instances are stopped first, then starts run one by one (0.8s apart)',
+    controlRun: 'Run',
+    controlStop: 'Stop',
     controlAllRun: 'Start all',
-    controlAllStop: 'Pause all',
+    controlAllStop: 'Stop all',
+    controlInstanceToggle: 'Toggle run or stop',
+    controlStartProject: 'Start',
+    controlSkip: 'Skip',
+    controlProgress: 'Starting {name}',
+    controlProgressCount: '{done}/{total}',
+    controlLockTitle: 'Applying instance actions',
+    controlLockHint: 'Stopping selected instances first, then starting one by one; the page is locked until finished.',
     controlApply: 'Apply',
     controlApplied: 'Applied as selected',
     controlFailed: '{count} actions failed',
@@ -1124,13 +1208,22 @@ export default {
     standbyBadge: 'Standby',
     standbyNext: 'next {time}',
     standbyManual: 'manual trigger',
+    scheduleArmedBadge: 'Scheduled',
+    scheduleOffHint: ' (schedule off, will not auto-run)',
+    scheduleStopTitle: 'Stop schedule (project returns to standby)',
+    scheduleStoppedToast: 'Schedule stopped, project returned to standby',
+    scheduleStopFailed: 'Failed to stop schedule',
     standbyNeverRun: 'Never run',
     standbyRunNow: 'Run now',
     standbyBusy: 'Instance running — wait for it to finish',
+    launchOverlayTitle: 'Starting instance',
+    launchOverlayHint: 'Waiting for the system to accept the run…',
     testRun: 'Test',
+    testRunHint: 'Test run: verifies the flow without counting as a formal run and without triggering schedules.',
     cardElapsed: 'Ran for {time}',
     resume: 'Resume',
     viewLogs: 'View logs',
+    aiFix: 'AI fix',
     status: {
       running: 'Running',
       paused: 'Paused',
@@ -1150,9 +1243,10 @@ export default {
     window30m: '30m',
     now: 'Now',
     refresh: 'Refresh',
-    headerSummary: 'Next {win} · {count} running scheduled instances · peak concurrency {peak} · click a bar to adjust timing',
+    headerSummary: 'Next {win} · {count} scheduled instances · peak concurrency {peak} · click a bar to adjust timing',
     laneNext: 'Next {time}',
     laneRunning: 'Running (no next scheduled trigger in this window)',
+    laneIdle: 'Scheduled · standby (auto-triggers from {time})',
     barRunning: '{name} · running · click to adjust timing',
     barPlan: '{name} · {kind} · {time} · click to adjust timing',
     nextTrigger: 'next trigger',
@@ -1162,8 +1256,7 @@ export default {
     disarm: 'Stop auto runs',
     emptyLoading: 'Loading…',
     emptyRunningNoSchedule: '{count} instances are running, but none has scheduling enabled (lanes only show instances with armed schedules)',
-    emptyStandby: 'No instance running · {name} will trigger automatically at {time}',
-    emptyNone: 'No scheduled instances armed (published + cron + one formal run are required; idle published projects are never auto-triggered)'
+    emptyNone: 'No scheduled instances (arm a schedule and the project appears here; standby published projects live in the "Published instances" section)'
   },
   /* Schedule adjust panel (inline in RunTimeline, see ScheduleAdjust) */
   scheduleAdjust: {
@@ -1394,6 +1487,9 @@ export default {
       runNotify: 'Desktop notification on run finish',
       runNotifyHint:
         'When the main window is minimized or hidden, a desktop toast shows the run result in the lower-right corner; click it to focus the window',
+      expertMode: 'Expert mode',
+      expertModeHint:
+        'Show technical parameters like concurrency and run pacing. When off, the interface stays simple — defaults suit most scenarios',
       defaultSuffix: ' (default)'
     },
     playwright: {
@@ -1446,14 +1542,26 @@ export default {
       unlimited: 'Unlimited',
       checkUpdateTitle: 'Check for updates',
       checkUpdateHint:
-        'The feed returns JSON with version / url / notes; leave empty when there is no distribution channel',
+        'Accepts a GitHub repo URL (queries the Releases latest API) or JSON with version / url / notes',
       feedUrl: 'Update feed URL',
       checkNow: 'Check now',
       badgeNotConfigured: 'Feed not configured: fill in the feed URL, then check again',
       badgeCheckFailed: 'Check failed: {error}',
       badgeHasUpdate: 'New version {latest} available (current {current})',
       badgeUpToDate: 'Up to date ({current})',
-      openDownloadPage: 'Open download page'
+      openDownloadPage: 'Open download page',
+      autoUpdateTitle: 'Automatic updates',
+      autoUpdateHint: 'Connected to GitHub Releases: check → background download (delta) → restart to install. All data is preserved.',
+      openReleasePage: 'Open release page',
+      updateChecking: 'Checking…',
+      updateDownloading: 'Downloading update',
+      updateDownloaded: 'Version {version} is ready',
+      updateProgressDetail: 'Downloaded {transferred} MB / {total} MB',
+      updateDownloadNow: 'Download update',
+      updateRestartInstall: 'Restart to install',
+      updateRestartHint: 'The app will exit, install the update and relaunch',
+      updateInstallFailed: 'Cannot install right now — finish downloading first',
+      autoUpdateUnavailable: 'Automatic updates are unavailable in development; they activate automatically in packaged builds with a publish channel configured.'
     },
     sandbox: {
       title: 'Script runtime',
@@ -1780,6 +1888,9 @@ export default {
     placeholderModify: 'Describe the change; untouched nodes and configs stay as-is…',
     diagnose: 'Diagnose last failure',
     diagnosing: 'Diagnosing…',
+    aiDiagnosePrompt: 'This run failed. Please analyze the cause and suggest a fix: {summary} (raw error: {raw})',
+    aiFixPrompt: 'This run failed. Please fix it directly: {summary} (raw error: {raw})',
+    aiDiagnoseSent: 'Failure details sent to AI chat for analysis…',
     applyCanvas: 'Apply to canvas',
     applied: 'Applied',
     applyNoHttpNode: 'AI response has no HTTP request node; apply cancelled.',
@@ -1862,6 +1973,8 @@ export default {
       searchPlaceholder: 'Search workflows',
       itemTitle: 'Drag to canvas or click to add: {name}',
       itemProjectTitle: 'Drag to canvas or click to add as sub-project: {name}',
+      favoriteTitle: 'Favorite (pinned to top)',
+      unfavoriteTitle: 'Unfavorite',
       steps: '{count} steps',
       create: 'New workflow',
       searchEmptyTitle: 'No matching workflows',
@@ -1991,6 +2104,8 @@ export default {
       workflowDeleteFailed: 'Failed to delete the workflow',
       hintManual: 'Manually triggered projects do not run automatically.',
       hintNotPublished: 'The project runs on schedule only after it is published (currently draft/tested).',
+      scheduleEnable: 'Run automatically on schedule',
+      scheduleEnableHint: 'When enabled, cron triggers run automatically; stopping a running instance turns this off.',
       editWorkflow: 'Edit workflow',
       openProject: 'Open sub-project',
       removeTooltip: 'Remove from canvas',
@@ -2136,6 +2251,11 @@ export default {
       issueJoin: '; ',
       nextRunTitle: 'Next scheduled run: {time}',
       nextRunShort: 'Next {time}',
+      statusHint: {
+        draft: 'Draft: your changes are not live yet — click Publish to apply them.',
+        published: 'Published: this version is locked and runnable. Editing the canvas returns to draft; publish again to apply.'
+      },
+      draftArmedBanner: 'The schedule is still queued, but your canvas changes are not live — the last published version keeps running. Click "Republish" to apply them.',
       publishTitle: 'Lock release snapshot and publish',
       republish: 'Republish',
       republishTitle: 'Canvas changed; lock a new snapshot and publish',
@@ -2158,6 +2278,7 @@ export default {
         formalDoneDetail: 'The run record has been written to the log center',
         testRunFailed: 'Test run failed',
         formalRunFailed: 'Formal run failed',
+        runLostWatchdog: 'Timed out waiting for the run result; treated as failed',
         failDetail: 'Check the output panel and failed node details',
         nameRequired: 'Workflow name is required',
         created: 'Created “{name}”',

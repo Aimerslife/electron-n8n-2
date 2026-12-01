@@ -16,6 +16,7 @@ import { handle } from './handle'
 import { getAppInfo, getWorkspaceStats } from '../services/info.service'
 import { getSettings, resetSettings, updateSettings } from '../services/config.service'
 import { encryptApiKey } from '../services/ai.service'
+import { updaterService } from '../services/updater.service'
 import { clearGlobalEnvVars, listGlobalEnvVars, renameGlobalEnvVar, setGlobalEnvVar } from '../services/env-vars.service'
 import { mcpService } from '../services/mcp.service'
 import {
@@ -89,6 +90,12 @@ export function windowState(): WindowState {
 export function registerAppIpc(): void {
   handle(CH.app.info, () => getAppInfo())
   handle(CH.app.stats, () => getWorkspaceStats())
+  // 自动更新（electron-updater + GitHub Releases）：设置页「关于」区块的四个动作。
+  // 全部无 zod schema（无入参）；supported=false 时服务层短路返回快照，不抛错。
+  handle(CH.app.updateStatus, () => updaterService.state())
+  handle(CH.app.updateCheck, () => updaterService.check())
+  handle(CH.app.updateDownload, () => updaterService.download())
+  handle(CH.app.updateInstall, () => updaterService.install())
   handle(CH.app.openExternal, async ({ url }) => {
     // 只放行 http(s)：file: / smb: / javascript: 等交给系统处理器会变成任意文件打开原语
     if (!isSafeExternalUrl(url)) throw new Error('只允许打开 http:// 或 https:// 外链')
@@ -263,7 +270,10 @@ export function registerAppIpc(): void {
 
   /**
    * M9「检查更新」断链收口：类型、设置项、通道、渲染层 api 早已就绪，唯独缺这个 handler。
-   * 更新源是返回 { version, url?, notes? } 的 JSON（url = 下载页，notes = 更新说明）。
+   * 更新源两种形态（按 URL 自动识别）：
+   *  1. GitHub 仓库页 / Releases 页 / api.github.com 仓库 API —— 归一化后走 Releases
+   *     latest API（tag_name = 版本，html_url = 下载页，body = 更新说明）；
+   *  2. 其余一律按「返回 { version, url?, notes? } 的 JSON feed」处理。
    * 主进程只做「取号 + 语义化版本比较」，不下载不安装；网络失败 / 格式不对都折叠进
    * error 字段，渲染层永远拿到完整的 UpdateCheckResult，无需再 try/catch。
    */
@@ -277,19 +287,49 @@ export function registerAppIpc(): void {
         configured: false, error: null, checkedAt
       }
     }
+    // GitHub 仓库地址归一化：owner/repo 从 URL 提取，Releases API 只认这个组合
+    const github = feedUrl.match(/^https?:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/(?:releases|tags)(?:\/.*)?)?\/?$/i)
+    const apiUrl = github
+      ? `https://api.github.com/repos/${github[1]}/${github[2]}/releases/latest`
+      : null
     try {
-      const response = await net.fetch(feedUrl, { signal: AbortSignal.timeout(10_000) })
-      if (!response.ok) throw new Error(`更新源返回 HTTP ${response.status}`)
+      const response = await net.fetch(apiUrl ?? feedUrl, {
+        signal: AbortSignal.timeout(10_000),
+        headers: apiUrl
+          ? { Accept: 'application/vnd.github+json', 'User-Agent': 'FlowPilot-Updater' }
+          : undefined
+      })
+      if (!response.ok) {
+        // GitHub 无 Release 时 latest API 返回 404：给「怎么做」而不只是「失败了」
+        if (apiUrl && response.status === 404) {
+          throw new Error(
+            `GitHub 仓库 ${github?.[1]}/${github?.[2]} 还没有发布过 Release（版本清单不存在）；打 tag 并发布 Release 后即可检测到新版本`
+          )
+        }
+        throw new Error(`更新源返回 HTTP ${response.status}`)
+      }
+      // GitHub API 与 JSON feed 都按对象取字段：tag_name/version 双兼容
       const feed = (await response.json()) as Record<string, unknown>
-      const latest =
-        typeof feed.version === 'string' && feed.version.trim() ? feed.version.trim() : null
-      if (!latest) throw new Error('更新源数据缺少 version 字段')
+      const rawVersion =
+        (typeof feed.tag_name === 'string' && feed.tag_name.trim()) ||
+        (typeof feed.version === 'string' && feed.version.trim()) ||
+        null
+      if (!rawVersion) throw new Error('更新源数据缺少 version 字段')
+      const latest = rawVersion.trim()
+      const htmlUrl =
+        (typeof feed.html_url === 'string' && feed.html_url.trim()) ||
+        (typeof feed.url === 'string' && feed.url.trim()) ||
+        null
       return {
         current,
         latest,
         hasUpdate: compareVersions(latest, current) > 0,
-        url: typeof feed.url === 'string' && feed.url.trim() ? feed.url.trim() : null,
-        notes: typeof feed.notes === 'string' && feed.notes.trim() ? feed.notes.trim() : null,
+        url: htmlUrl,
+        // JSON feed 用 notes；GitHub Release 的说明在 body
+        notes:
+          (typeof feed.notes === 'string' && feed.notes.trim()) ||
+          (typeof feed.body === 'string' && feed.body.trim()) ||
+          null,
         configured: true,
         error: null,
         checkedAt

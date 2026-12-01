@@ -2,14 +2,13 @@
 /**
  * 实例排期时序图（泳道时间轴 · 未来视图）。
  *
- * 以「正在运行的定时实例」为源：已发布 + 配置 cron + 已点亮（正式运行过一次）
- * 才会被调度器推进 cron 队列；再叠加「当前确实有该项目的正式实例在跑
- * （排队/运行/暂停）」这一条 —— 排期泳道只在运行时出现，空闲时空态提示
- * 下一班触发时间，避免「泳道上有实例、运行面板却显示未运行」的观感矛盾。
- * 运行中的实例始终有泳道：左端（= 现在时刻）钉一枚绿色「运行中」标记条，
- * 即使窗口内没有下一班 cron 触发点——cron 稀疏的项目（如一天 3 次）手动
- * 运行时触发点几乎总在窗口外，只按「窗口内有触发点」过滤会把运行中的
- * 实例整个吞掉，表现为「正在运行的实例没有同步显示」。
+ * 两态口径（与运行面板同步）：「运行中」一栏 = 已启用排期的实例 ——
+ * 已发布 + 配置 cron + 已点亮排期的项目常驻泳道，无论此刻是否正在跑；
+ * 正在跑的项目左端（= 现在时刻）钉一枚绿色「运行中」标记条，即使窗口内
+ * 没有下一班 cron 触发点（cron 稀疏的项目触发点几乎总在窗口外）；
+ * 空闲的排期项目画窗口内的触发点，触发点在窗口外时泳道副文本给出下一班时刻。
+ * 停止排期（泳道「停止自动运行」按钮 / 停止运行实例自动熄灭）后，
+ * 项目落回「发布的实例」待命区，泳道随之消失。
  * 每个实例一条泳道，未来的每次触发画成一枚横条——不同泳道的横条水平
  * 重叠 = 到点后会同时抢跑。
  * 重叠时段以斜纹高亮，头部给出峰值并发数；下次触发用实心条突出。
@@ -100,7 +99,7 @@ function selectWindow(ms: number): void {
   windowMs.value = ms
 }
 
-/** 泳道 = 已启用的定时实例（与调度器 isSchedulable 同口径），横条 = 窗口内将触发的时间点 */
+/** 泳道 = 已启用的定时实例（两态口径：排期中 = 显示在运行中一栏），横条 = 窗口内将触发的时间点 */
 const lanes = computed<Lane[]>(() => {
   const start = now.value
   const end = start + windowMs.value
@@ -108,11 +107,9 @@ const lanes = computed<Lane[]>(() => {
 
   const out: Lane[] = []
   for (const project of projects.value) {
-    // 与调度器同口径：已发布 + cron + 已点亮才会被推进 cron 队列；
-    // 未点亮（没正式运行过 / 已手动停止）的项目不排期、也不会自动运行
+    // 与调度器同口径：已发布 + cron + 已点亮排期 = 常驻泳道（无论是否正在跑）
     if (project.triggerType !== 'cron' || project.status !== 'published') continue
     if (project.scheduleArmed !== true) continue
-    // 排期只在运行时显示：没有正在运行的实例就不画泳道（空闲态见 standbyNext）
     const running = runningProjectIds.value.has(project.id)
     const expr = project.cronExpr?.trim()
     if (!expr) continue
@@ -148,9 +145,8 @@ const lanes = computed<Lane[]>(() => {
         isNext: items.length === 0
       })
     }
-    // 运行中的实例必须始终有泳道：在左端（= 现在时刻）钉一枚「运行中」标记条。
-    // 只按「窗口内有未来触发点」过滤会在 cron 稀疏时（如一天 3 次）把运行中的
-    // 实例整个吞掉——表现为「正在运行的实例不同步 / 时序图说没有实例在运行」。
+    // 正在跑的实例在左端（= 现在时刻）钉一枚「运行中」标记条，保证「此刻在跑」可见；
+    // 空闲的排期项目即使窗口内无触发点也保留泳道（副文本显示下一班时刻）
     if (running) {
       items.unshift({
         ts: start,
@@ -161,7 +157,7 @@ const lanes = computed<Lane[]>(() => {
         isRun: true
       })
     }
-    if (!items.length) continue
+    if (!items.length && !running) continue
     out.push({
       projectId: project.id,
       name: project.name,
@@ -173,7 +169,7 @@ const lanes = computed<Lane[]>(() => {
   }
 
   // 下一次动作越早的实例排得越靠上（运行中标记钉在左端，天然排最前）
-  return out.sort((a, b) => a.items[0].ts - b.items[0].ts)
+  return out.sort((a, b) => (a.items[0]?.ts ?? 0) - (b.items[0]?.ts ?? 0))
 })
 
 /** 正在运行的正式实例数（不分是否已启用排期）：空态文案据此保证「没有在运行」的说法永远为真 */
@@ -185,18 +181,14 @@ const formalRunningCount = computed(
     ).length
 )
 
-/** 空闲时的下一班：有已启用的定时实例但都没在运行，提示最近一次自动触发的时间 */
-const standbyNext = computed(() => {
-  let best: { name: string; ts: number } | null = null
-  for (const project of projects.value) {
-    if (project.triggerType !== 'cron' || project.status !== 'published') continue
-    if (project.scheduleArmed !== true) continue
-    const ts = project.nextRunAt ? Date.parse(project.nextRunAt) : NaN
-    if (!Number.isFinite(ts) || ts < now.value) continue
-    if (!best || ts < best.ts) best = { name: project.name, ts }
-  }
-  return best
-})
+/** 空闲泳道的下一班：窗口内无触发点时用项目 nextRunAt 兜底（排期常驻泳道，触发点可能在窗口外） */
+function laneNextFallback(lane: Lane): { ts: number } | null {
+  const inWindow = laneNextTs(lane)
+  if (inWindow !== null) return { ts: inWindow }
+  const project = projects.value.find((item) => item.id === lane.projectId)
+  const ts = project?.nextRunAt ? Date.parse(project.nextRunAt) : NaN
+  return Number.isFinite(ts) && ts > now.value ? { ts } : null
+}
 
 /** 交叉高亮带：不同实例的触发点在时间上重叠（并发 ≥2）的区间，画在每行轨道上 */
 const overlaps = computed(() => {
@@ -275,12 +267,21 @@ function formatClock(ts: number, withSeconds = false): string {
   return withSeconds ? `${hm}:${pad(date.getSeconds())}` : hm
 }
 
-/** 泳道标签副文本：有未来触发点 →「下次触发 hh:mm:ss」；纯运行中（窗口内无后续触发）→「运行中」 */
+/** 泳道标签副文本：窗口内有触发点 →「下次触发 hh:mm:ss」；触发点在窗口外 → 下一班兜底；纯运行中 →「运行中」 */
 function laneSubtitle(lane: Lane): string {
+  const next = laneNextFallback(lane)
+  if (next) return t('runTimeline.laneNext', { time: formatClock(next.ts, true) })
+  return lane.running
+    ? t('runTimeline.laneRunning')
+    : t('runTimeline.laneIdle', { time: formatClock(now.value, false) })
+}
+
+/** 泳道下一班触发时刻（窗口外也取得到，用项目 nextRunAt 兜底）：空态与空闲泳道共用 */
+function laneNextTs(lane: Lane): number | null {
   for (const item of lane.items) {
-    if (!item.isRun) return t('runTimeline.laneNext', { time: formatClock(item.ts, true) })
+    if (!item.isRun) return item.ts
   }
-  return t('runTimeline.laneRunning')
+  return null
 }
 
 /** 横条悬浮说明：运行中标记与计划触发点分别描述 */
@@ -485,9 +486,7 @@ defineExpose({ reload: loadProjects })
         ? t('runTimeline.emptyLoading')
         : formalRunningCount > 0
           ? t('runTimeline.emptyRunningNoSchedule', { count: formalRunningCount })
-          : standbyNext
-            ? t('runTimeline.emptyStandby', { name: standbyNext.name, time: formatClock(standbyNext.ts, true) })
-            : t('runTimeline.emptyNone') }}
+          : t('runTimeline.emptyNone') }}
     </div>
   </section>
 </template>

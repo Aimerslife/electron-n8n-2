@@ -13,7 +13,8 @@ import { useI18n } from 'vue-i18n'
 import type { RunNodeEvent, RunRecord } from '@shared/types'
 import { api } from '@/lib/api'
 import { useRunStore } from '@/stores/run'
-import { EXPR_MIME, SCRIPT_EXPR_MIME, flattenFields } from '@/lib/expr-drop'
+import { EXPR_MIME, SCRIPT_EXPR_MIME, clickInsertExpr, flattenFields } from '@/lib/expr-drop'
+import { useUiStore } from '@/stores/ui'
 import JsonTree from '@/components/common/JsonTree.vue'
 import JsonTableDialog from '@/components/common/JsonTableDialog.vue'
 import { hasTableData } from '@/lib/table-view'
@@ -197,6 +198,20 @@ function onDragStart(event: DragEvent, path: string): void {
   dt.effectAllowed = 'copy'
 }
 
+const ui = useUiStore()
+
+/**
+ * 字段行点击插入：插进编辑器里最近聚焦的输入框（拖拽之外的第二条路）。
+ * 没有可插入目标时复制表达式并提示，保证点击总有结果。
+ */
+function onFieldClick(path: string): void {
+  const expr = `{{${path}}}`
+  if (!clickInsertExpr(expr)) {
+    void navigator.clipboard.writeText(expr)
+    ui.toast(t('editor.nodeInput.clickCopied', { path }), 'neutral')
+  }
+}
+
 /* 完整数据 / 表格查看 */
 const showRaw = ref(false)
 const tableOpen = ref(false)
@@ -320,9 +335,10 @@ watch(
           <div
             v-for="field in fields"
             :key="field.path"
-            class="flex cursor-grab select-none items-center gap-[6px] rounded-[var(--r-chip)] px-[6px] py-[4px] text-[10.5px] hover:bg-subtle active:cursor-grabbing"
+            class="flex cursor-pointer select-none items-center gap-[6px] rounded-[var(--r-chip)] px-[6px] py-[4px] text-[10.5px] hover:bg-subtle"
             draggable="true"
             :title="t('editor.nodeInput.dragRefTitle', { path: field.path })"
+            @click="onFieldClick(field.path)"
             @dragstart="onDragStart($event, field.path)"
           >
             <span class="max-w-[48%] flex-none overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-1">{{ field.path }}</span>

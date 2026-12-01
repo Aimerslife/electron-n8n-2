@@ -31,6 +31,8 @@ function defaultSettings(): AppSettings {
     loopIntervalMs: 0,
     // 运行结束桌面提醒默认开：主窗口收起时用户看不到界面，需要结果通知
     runNotify: true,
+    // 专家模式默认关：普通用户先看到简单形态；技术性参数随开关显示
+    expertMode: false,
     memoryLimitMb: 2048,
     memoryPolicy: 'warn',
     headless: true,

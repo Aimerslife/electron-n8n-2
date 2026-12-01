@@ -87,6 +87,11 @@ export const api = {
     info: () => invoke(CH.app.info),
     stats: () => invoke(CH.app.stats),
     checkUpdate: () => invoke(CH.app.checkUpdate),
+    /** 自动更新（electron-updater）：状态快照 / 检查 / 下载 / 退出安装 */
+    updateStatus: () => invoke(CH.app.updateStatus),
+    updateCheck: () => invoke(CH.app.updateCheck),
+    updateDownload: () => invoke(CH.app.updateDownload),
+    updateInstall: () => invoke(CH.app.updateInstall),
     openExternal: (url: string) => invoke(CH.app.openExternal, { url }),
     pickDirectory: (payload?: { title?: string; defaultPath?: string }) =>
       invoke(CH.app.pickDirectory, payload ?? {}),

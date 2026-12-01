@@ -31,6 +31,7 @@ import UiIcon from '@/ui/UiIcon.vue'
 import UiInlineError from '@/ui/UiInlineError.vue'
 import UiSegmented from '@/ui/UiSegmented.vue'
 import UiSelect from '@/ui/UiSelect.vue'
+import UiToggle from '@/ui/UiToggle.vue'
 import UiStatusDot from '@/ui/UiStatusDot.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import JsonTree from '@/components/common/JsonTree.vue'
@@ -318,10 +319,29 @@ const templateOptions = computed(() =>
 )
 const nextRun = computed(() => store.project?.nextRunAt ?? null)
 const lastRun = computed(() => store.project?.lastRunAt ?? null)
-/** 只有「已发布 + cron」才会真的被调度：这里把原因说清楚，避免用户以为配了就一定跑 */
+
+/**
+ * 排期显式启用开关（排期语义：定义了 cron ≠ 自动运行）。
+ * 只有开关打开（scheduleArmed）且项目已发布，调度器才会按 cron 自动触发；
+ * 停止运行中的实例会自动熄灭（run.service stop()），手动运行不改变此开关。
+ */
+const scheduleEnabled = computed(() => store.project?.scheduleArmed === true)
+
+async function setScheduleEnabled(armed: boolean): Promise<void> {
+  const id = store.project?.id
+  if (!id) return
+  try {
+    store.project = await api.project.armSchedule(id, armed)
+  } catch (error) {
+    ui.toast(t('project.inspector.scheduleSaveFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  }
+}
+
+/** 只有「已发布 + cron + 已启用」才会真的被调度：这里把原因说清楚，避免用户以为配了就一定跑 */
 const scheduleHint = computed(() => {
   if (trigger.value !== 'cron') return t('project.inspector.hintManual')
   if (store.status !== 'published') return t('project.inspector.hintNotPublished')
+  if (!scheduleEnabled.value) return t('project.inspector.scheduleEnableHint')
   if (!cronText.value) return ''
   return ''
 })
@@ -656,6 +676,18 @@ const OUTPUT_EMPTY_CLASS =
           <p v-if="scheduleHint" :class="[MUTED_CLASS, 'leading-[1.5]']">{{ scheduleHint }}</p>
 
           <template v-if="trigger === 'cron'">
+            <!-- 排期显式开关：定义了 cron 不等于自动运行，打开才进调度队列 -->
+            <div class="mb-[10px] flex items-center justify-between gap-[10px] rounded-[var(--r-field)] border border-hairline px-[12px] py-[8px]">
+              <div class="min-w-0">
+                <p class="m-0 text-[12px] font-500 text-1">{{ t('project.inspector.scheduleEnable') }}</p>
+                <p class="m-0 mt-[2px] text-[10.5px] leading-[1.45] text-3">{{ t('project.inspector.scheduleEnableHint') }}</p>
+              </div>
+              <UiToggle
+                :model-value="scheduleEnabled"
+                :label="t('project.inspector.scheduleEnable')"
+                @update:model-value="setScheduleEnabled"
+              />
+            </div>
             <!-- 可视化生成器：分/时/日/月/周 逐项配置，产出的仍是标准 5 段表达式 -->
             <UiField :label="t('project.inspector.cronBuilderLabel')" :hint="t('project.inspector.cronBuilderHint')">
               <UiCronBuilder :model-value="cronDraft" @update:model-value="onCronInput" />

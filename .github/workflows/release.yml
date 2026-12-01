@@ -1,0 +1,51 @@
+# 自动发版：打 tag vX.Y.Z 推送后构建三平台安装包并上传到 GitHub Release。
+#
+# 产物清单（electron-updater 检查更新必需的全部文件）：
+#   - latest.yml / latest-mac.yml / latest-linux.yml  版本清单（版本号 / 文件名 / sha512）
+#   - FlowPilot-x.y.z-setup.exe + .blockmap           Windows 安装包 + 差量清单
+#   - FlowPilot-x.y.z-arm64.dmg / -x64.dmg            macOS 安装包
+#   - FlowPilot-x.y.z-x86_64.AppImage / -arm64.AppImage / .deb  Linux
+#
+# 用户侧：设置 → 关于 → 检查更新 → 下载并安装（NSIS 差量更新只下载变化部分）。
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write # 创建 Release / 上传产物需要写权限
+
+jobs:
+  release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            script: build:win
+          - os: macos-latest
+            script: build:mac
+          - os: ubuntu-latest
+            script: build:linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # postinstall 里的 electron 下载与原生模块重建在三平台都需要完整执行
+      - run: npm ci
+
+      - run: npm run typecheck
+      - run: npm test
+
+      # --publish always（已写在 package.json 的 build:* 脚本里）+ GH_TOKEN：
+      # 构建 → 生成 latest*.yml / blockmap → 上传到同版本号的 GitHub Release
+      - run: npm run ${{ matrix.script }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

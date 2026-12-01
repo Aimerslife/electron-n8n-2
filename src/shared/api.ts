@@ -7,6 +7,7 @@ import type {
   AiSettings,
   AppInfo,
   AppSettings,
+  AppUpdateState,
   BrowserDownloadState,
   BrowserDownloadStatus,
   Credential,
@@ -444,6 +445,11 @@ export interface ApiMap {
   'app:info': { req: void; res: AppInfo }
   'app:stats': { req: void; res: WorkspaceStats }
   'app:checkUpdate': { req: void; res: UpdateCheckResult }
+  /** 自动更新：状态快照查询 / 触发检查 / 开始下载（幂等）/ 退出并安装 */
+  'app:updateStatus': { req: void; res: AppUpdateState }
+  'app:updateCheck': { req: void; res: AppUpdateState }
+  'app:updateDownload': { req: void; res: AppUpdateState }
+  'app:updateInstall': { req: void; res: boolean }
   'app:openExternal': { req: { url: string }; res: void }
   'app:pickDirectory': { req: { title?: string; defaultPath?: string } | void; res: string | null }
   'app:pickFile': {
@@ -761,6 +767,8 @@ export interface EventMap {
   'schedule:notice': ScheduleNotice
   /** 浏览器内核下载进度（设置页） */
   'browser:download:event': BrowserDownloadState
+  /** 自动更新状态推送（设置页「关于」区块实时刷新） */
+  'app:update:event': AppUpdateState
   /** AI 聊天流式增量：思考过程与正文的追加片段，渲染层按 requestId 累积 */
   'ai:chat:delta': AiChatDelta
   /** AI 模型故障转移：主进程自动切换备选模型时广播，渲染层全局 toast */

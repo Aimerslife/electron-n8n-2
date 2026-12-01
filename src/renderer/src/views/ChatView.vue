@@ -144,7 +144,7 @@
          类型定色（page 青 / http 蓝 / script 紫 / 控制流琥珀），卡片间箭头连线示意流向；
          工作流卡 hover 显示编辑/重命名/打开/删除、双击重命名，选中后聊天上下文即这张卡片；
          控制流卡（循环/条件）仅展示，点击跳项目画布编辑 -->
-    <div class="flex-none border-b border-hairline bg-surface px-6 py-2">
+    <div class="flex-none border-b border-hairline px-6 py-2">
       <div ref="railRef" class="card-rail mx-auto flex w-full items-center gap-2" @wheel="onRailWheel">
         <button class="card-new flex-none" :disabled="pending" :title="t('aiCard.new')" @click="openCreateCard">
           <UiIcon name="plus" size="14" />
@@ -975,6 +975,7 @@ import { diffGraphs, graphDiffHasChanges, diffCanvases, canvasDiffHasChanges, ty
 import { renderMarkdown } from '@/lib/simple-md'
 import { unwrapJsonForDisplay } from '@/lib/preview'
 import { createFreshnessGate } from '@/lib/freshness'
+import { classifyError, httpStatusOf } from '@/lib/error-friendly'
 import { useUiStore } from '@/stores/ui'
 import { useWorkflowStore } from '@/stores/workflow'
 import type { IconName } from '@/ui/icons'
@@ -1184,6 +1185,41 @@ const workflowStore = useWorkflowStore()
 
 /** 独立窗口模式：hash 带 ?detached=1（主进程开独立聊天窗口时直落此 hash） */
 const detached = computed(() => route.query.detached === '1')
+
+/**
+ * 外部「AI 修复」入口（Dashboard/日志页带 ?aiFixRun=<runId> 进入）：
+ * 拉该次运行详情，把人话摘要 + 原始错误拼成一条消息自动发送。
+ * 单工作流失败直接选中对应卡片（AI 可增量改图）；项目运行只做诊断问答。
+ * 处理完清掉 query，防止切页回来重复发送。
+ */
+let aiFixConsumed = false
+async function consumeAiFixQuery(): Promise<void> {
+  const runId = typeof route.query.aiFixRun === 'string' ? route.query.aiFixRun : ''
+  if (!runId || aiFixConsumed) return
+  aiFixConsumed = true
+  const detail = await api.log.detail(runId).catch(() => null)
+  router.replace({ query: { ...route.query, aiFixRun: undefined } })
+  const record = detail?.record
+  if (!record) {
+    ui.toast(t('aiWorkflow.aiDiagnoseSent'), 'neutral')
+    return
+  }
+  const raw = record.error?.message ?? t('dashboard.status.stopped')
+  const kind = classifyError(raw)
+  const code = httpStatusOf(raw)
+  const summary = t(`errors.${kind}.title`, { code: code ?? '' })
+  const target = record.workflowId
+  const fix = record.status === 'failed' && target
+  const text = t(fix ? 'aiWorkflow.aiFixPrompt' : 'aiWorkflow.aiDiagnosePrompt', {
+    summary,
+    raw: raw.length > 400 ? `${raw.slice(0, 400)}…` : raw
+  })
+  // 单工作流失败：先选中它的卡片，AI 回复自动带上当前草稿做增量修复
+  if (target) selectedCardId.value = target
+  input.value = text
+  await nextTick()
+  await send(input.value)
+}
 
 const sessions = ref<ChatSession[]>([])
 const activeId = ref('')
@@ -1985,6 +2021,8 @@ onMounted(async () => {
   } finally {
     hydrated.value = true
   }
+  // 外部 AI 修复入口：会话就绪后再发送（send 依赖 selectedCard/configured 就绪）
+  void consumeAiFixQuery()
 })
 
 // 新消息（含 thinking 出现）后滚到最底
