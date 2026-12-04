@@ -172,6 +172,21 @@ export function clickInsertExpr(expr: string): boolean {
   return false
 }
 
+/**
+ * 字段行点击的完整兜底链：插入成功即返回；没有可插入目标时复制到剪贴板
+ * 并回调提示（文案由调用方决定——两个面板的 i18n key 不同）。
+ * NodeInputPanel / UpstreamDataPanel 共用（此前两处逐字重复，2026-12-03 收敛）。
+ */
+export function clickInsertOrCopy(
+  path: string,
+  notifyCopied: (path: string) => void
+): void {
+  const expr = `{{${path}}}`
+  if (clickInsertExpr(expr)) return
+  void navigator.clipboard.writeText(expr)
+  notifyCopied(path)
+}
+
 /** 释放共享追踪器（编辑器视图卸载时调用；面板不知道视图生命周期） */
 export function releaseExprFocusTracker(): void {
   sharedFocusTracker?.release()

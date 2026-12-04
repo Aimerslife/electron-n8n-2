@@ -15,6 +15,12 @@ export const SCRIPT_PREAMBLE_LINES = 9
 /** 沙盒脚本在 V8 栈帧里的文件名（vm.runInContext 的 filename 选项） */
 const SCRIPT_FILENAME = 'workflow-script.js'
 
+/** 模式串固定（filename 是常量），模块级编译一次：错误路径不必每次 new RegExp */
+const FRAME_RE = new RegExp(`${SCRIPT_FILENAME.replace('.', '\\.')}:(\\d+):(\\d+)`, 'g')
+const SYNTAX_RE = new RegExp(
+  `^${SCRIPT_FILENAME.replace('.', '\\.')}:(\\d+)\\n.*\\n([^\\n]*\\^)`
+)
+
 export interface ScriptErrorLocation {
   line: number
   column: number
@@ -30,15 +36,13 @@ export interface ScriptErrorLocation {
  */
 export function locateScriptError(stack: string | undefined, codeLines: number): ScriptErrorLocation | null {
   if (!stack) return null
-  const pattern = new RegExp(`${SCRIPT_FILENAME.replace('.', '\\.')}:(\\d+):(\\d+)`, 'g')
+  FRAME_RE.lastIndex = 0
   let match: RegExpExecArray | null
-  while ((match = pattern.exec(stack)) !== null) {
+  while ((match = FRAME_RE.exec(stack)) !== null) {
     const line = Number(match[1]) - SCRIPT_PREAMBLE_LINES
     if (line >= 1 && line <= codeLines) return { line, column: Number(match[2]) }
   }
-  const syntaxMatch = new RegExp(
-    `^${SCRIPT_FILENAME.replace('.', '\\.')}:(\\d+)\\n.*\\n([^\\n]*\\^)`
-  ).exec(stack)
+  const syntaxMatch = SYNTAX_RE.exec(stack)
   if (syntaxMatch) {
     const line = Number(syntaxMatch[1]) - SCRIPT_PREAMBLE_LINES
     if (line >= 1 && line <= codeLines) return { line, column: syntaxMatch[2].indexOf('^') + 1 }

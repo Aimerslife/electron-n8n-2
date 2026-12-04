@@ -162,10 +162,10 @@ function insertVar(index: number, path: string): void {
 
 <template>
   <div class="flex min-w-0 flex-col gap-[8px]">
-    <div v-if="modelValue.length" class="flex flex-col gap-[6px]">
+    <div v-if="modelValue.length" class="flex flex-col gap-[var(--pad-chip)]">
       <template v-for="(row, index) in modelValue" :key="index">
         <div
-          class="items-center gap-[6px]"
+          class="items-center gap-[var(--pad-chip)]"
           :class="[
             expandable
               ? 'grid grid-cols-[20px_minmax(0,1fr)_minmax(0,1.4fr)_20px_24px]'
@@ -233,7 +233,7 @@ function insertVar(index: number, path: string): void {
         <!-- 展开编辑区：多行编辑 + 上游引用候选（点击在光标处插入） -->
         <div
           v-if="expandable && expandedRows[index]"
-          class="flex flex-col gap-[6px] rounded-[var(--r-input)] border border-hairline bg-subtle px-[8px] py-[8px]"
+          class="flex flex-col gap-[var(--pad-chip)] rounded-[var(--r-input)] border border-hairline bg-subtle px-[8px] py-[8px]"
           :class="row.enabled === false && 'opacity-50'"
         >
           <textarea
@@ -241,11 +241,11 @@ function insertVar(index: number, path: string): void {
             :value="row.value"
             rows="3"
             spellcheck="false"
-            class="min-h-[72px] w-full resize-y rounded-[var(--r-input)] border border-hairline bg-surface px-[10px] py-[7px] font-[var(--font-mono)] text-[var(--fs-control-sm)] leading-[1.55] text-1 outline-none transition-[border-color,box-shadow] duration-[var(--t-fast)] placeholder:text-3 hover:border-[var(--border-strong)] focus:border-[var(--ring-border)] focus:[box-shadow:0_0_0_3px_var(--ring-color)]"
+            class="min-h-[72px] w-full resize-y rounded-[var(--r-input)] border border-hairline bg-surface px-[var(--pad-panel-sm)] py-[7px] font-[var(--font-mono)] text-[var(--fs-control-sm)] leading-[1.55] text-1 outline-none transition-[border-color,box-shadow] duration-[var(--t-fast)] placeholder:text-3 hover:border-[var(--border-strong)] focus:border-[var(--ring-border)] focus:[box-shadow:0_0_0_3px_var(--ring-color)]"
             :placeholder="valueText"
             @input="patch(index, 'value', ($event.target as HTMLTextAreaElement).value)"
           />
-          <p class="m-0 text-[10px] leading-[1.5] text-3">
+          <p class="m-0 text-[11px] leading-[1.5] text-3">
             {{ varRefs?.length ? t('kv.varHint') : t('kv.varEmpty') }}
           </p>
           <div
@@ -256,7 +256,7 @@ function insertVar(index: number, path: string): void {
               v-for="field in varRefs"
               :key="field.path"
               type="button"
-              class="max-w-full truncate rounded-[6px] border border-hairline bg-surface px-[7px] py-[3px] font-[var(--font-mono)] text-[10.5px] leading-[1.4] text-2 transition-colors hover:border-[var(--ring-border)] hover:text-1"
+              class="max-w-full truncate rounded-[var(--r-chip)] border border-hairline bg-surface px-[7px] py-[3px] font-[var(--font-mono)] text-[11px] leading-[1.4] text-2 transition-colors hover:border-[var(--ring-border)] hover:text-1"
               :title="field.preview"
               @click="insertVar(index, field.path)"
             >
@@ -267,7 +267,7 @@ function insertVar(index: number, path: string): void {
       </template>
     </div>
 
-    <p v-else class="m-0 py-[6px] text-[11px] text-3">{{ emptyText }}</p>
+    <p v-else class="m-0 py-[var(--pad-chip)] text-[11px] text-3">{{ emptyText }}</p>
 
     <!-- 「添加一行」是次级动作：Aura 用「凹陷填充」表达可添加的目标，不用虚线描边 -->
     <UiButton variant="secondary" size="sm" icon="plus" class="!h-[var(--h-input-sm)]" @click="addRow">

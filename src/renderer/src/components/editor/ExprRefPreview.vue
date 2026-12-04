@@ -192,10 +192,10 @@ async function copy(item: Resolved): Promise<void> {
     <div v-if="label" class="source-label">{{ label }}</div>
     <template v-if="portState === 'ok'">
       <div v-for="item in resolvedList" :key="item.path" class="flex min-w-0 flex-col gap-[2px]">
-        <div class="flex min-w-0 items-center gap-[6px] text-[10.5px] leading-[1.5] text-3">
+        <div class="flex min-w-0 items-center gap-[var(--pad-chip)] text-[11px] leading-[1.5] text-3">
           <span v-if="bare" class="mono max-w-[45%] flex-none overflow-hidden text-ellipsis whitespace-nowrap text-2">{{ item.path }}</span>
           <span v-else class="mono max-w-[45%] flex-none overflow-hidden text-ellipsis whitespace-nowrap text-2">&#123;&#123;{{ item.path }}&#125;&#125;</span>
-          <span v-if="item.found" class="flex-none rounded-[3px] bg-subtle px-[4px] text-[9.5px] leading-[1.5] text-3">{{ item.typeLabel }}</span>
+          <span v-if="item.found" class="flex-none rounded-[var(--r-xs)] bg-subtle px-[4px] text-[11px] leading-[1.5] text-3">{{ item.typeLabel }}</span>
           <span class="flex-none text-3">→</span>
           <span
             class="min-w-0 flex-1 cursor-text overflow-hidden text-ellipsis whitespace-nowrap"
@@ -212,23 +212,23 @@ async function copy(item: Resolved): Promise<void> {
             @click="copy(item)"
           />
         </div>
-        <p v-if="item.warn" class="m-0 text-[10px] leading-[1.5] text-[var(--state-warning)]">{{ item.warn }}</p>
+        <p v-if="item.warn" class="m-0 text-[11px] leading-[1.5] text-[var(--state-warning)]">{{ item.warn }}</p>
       </div>
     </template>
 
-    <p v-else-if="portState === 'no-upstream'" class="m-0 text-[10.5px] leading-[1.5] text-3">
+    <p v-else-if="portState === 'no-upstream'" class="m-0 text-[11px] leading-[1.5] text-3">
       {{ t('editor.upstream.expr.noUpstream') }}
     </p>
 
-    <p v-else-if="portState === 'no-run'" class="m-0 text-[10.5px] leading-[1.5] text-3">
+    <p v-else-if="portState === 'no-run'" class="m-0 text-[11px] leading-[1.5] text-3">
       {{ t('editor.upstream.expr.noRun') }}
     </p>
 
-    <p v-else-if="portState === 'no-project'" class="m-0 text-[10.5px] leading-[1.5] text-3">
+    <p v-else-if="portState === 'no-project'" class="m-0 text-[11px] leading-[1.5] text-3">
       {{ t('editor.upstream.expr.noProject') }}
     </p>
 
-    <p v-else-if="portState === 'error'" class="m-0 text-[10.5px] leading-[1.5] text-3">
+    <p v-else-if="portState === 'error'" class="m-0 text-[11px] leading-[1.5] text-3">
       {{ t('editor.upstream.expr.loadFailed') }}
     </p>
   </div>

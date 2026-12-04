@@ -23,6 +23,8 @@ export interface FlowNodeData {
   active: boolean
   /** 可连线画布：只有条件分支这类多出口节点才需要用户手动接线 */
   editable?: boolean
+  /** 本次运行实际命中的出口；未执行时为 null，出口保持灰色 */
+  branch?: string | null
 }
 
 const props = defineProps<NodeProps<FlowNodeData>>()
@@ -44,6 +46,42 @@ const outputPorts = computed(() => {
 
 /** 多个端口沿节点右侧均匀分布，单端口自然落在垂直中点 */
 const portTop = (index: number, total: number): string => `${((index + 1) / (total + 1)) * 100}%`
+
+/**
+ * 判断类节点：只有本次运行真正走出出口后才着色。
+ * 命中存在/满足 → 绿；命中不存在/不满足 → 红；尚未执行 → 全灰。
+ */
+const BRANCH_PAIRS: Record<string, { success: string; failure: string }> = {
+  'browser.exists': { success: 'yes', failure: 'no' },
+  'browser.auth': { success: 'authed', failure: 'guest' },
+  'flow.branch': { success: 'true', failure: 'false' }
+}
+type BranchTone = 'success' | 'failure' | 'idle'
+function branchTone(key: string): BranchTone {
+  const branch = props.data.branch
+  if (!branch) return 'idle'
+  const pair = BRANCH_PAIRS[props.data.node.type]
+  if (!pair) return 'idle'
+  if (branch === pair.success && key === pair.success) return 'success'
+  if (branch === pair.failure && key === pair.failure) return 'failure'
+  return 'idle'
+}
+function outputHandleClass(key: string): string {
+  const tone = branchTone(key)
+  if (tone === 'success') {
+    return '!bg-[var(--state-success)] hover:![box-shadow:0_0_8px_2px_color-mix(in_srgb,var(--state-success)_50%,transparent)]'
+  }
+  if (tone === 'failure') {
+    return '!bg-[var(--state-danger)] hover:![box-shadow:0_0_8px_2px_color-mix(in_srgb,var(--state-danger)_50%,transparent)]'
+  }
+  return '!bg-[var(--text-tertiary)] hover:!bg-[var(--surface-inverse)]'
+}
+function outputLabelClass(key: string): string {
+  const tone = branchTone(key)
+  if (tone === 'success') return '!border-[var(--state-success)] text-[var(--state-success)]'
+  if (tone === 'failure') return '!border-[var(--state-danger)] text-[var(--state-danger)]'
+  return 'text-2'
+}
 
 const STATUS_LABEL = computed<Record<NodeStatus, string>>(() => ({
   pending: t('project.status.pending'),
@@ -70,6 +108,7 @@ const TYPE_CATEGORY: Record<string, NodeCategory> = {
   'browser.upload': 'input',
   'browser.check': 'extract',
   // 两个出口的控制流节点：按 flow 类别上色，和普通页面动作区分开
+  'browser.exists': 'flow',
   'browser.auth': 'flow',
   'browser.extract': 'extract',
   'browser.wait': 'wait',
@@ -170,7 +209,7 @@ const loopSteps = computed(() => {
 
 <template>
   <div
-    class="relative flex w-[210px] flex-col gap-[5px] border border-hairline rounded-[var(--r-card)] bg-[var(--surface-panel)] pb-[8px] pl-[13px] pr-[10px] pt-[8px] transition-colors duration-[var(--t-fast)]"
+    class="relative flex w-[210px] flex-col gap-[5px] border border-hairline rounded-[var(--r-card)] bg-[var(--surface-panel)] pb-[8px] pl-[13px] pr-[var(--pad-panel-sm)] pt-[8px] transition-colors duration-[var(--t-fast)]"
     :class="[BORDER_CLASS[data.status]]"
     :style="cardStyle"
   >
@@ -198,7 +237,8 @@ const loopSteps = computed(() => {
         type="source"
         :position="Position.Right"
         :style="{ top: portTop(index, outputPorts.length) }"
-        class="!h-[9px] !w-[9px] !border-[var(--surface-panel)] !rounded-full !bg-[var(--text-tertiary)] !right-[-5px] hover:!bg-[var(--surface-inverse)]"
+        class="!h-[9px] !w-[9px] !border-[var(--surface-panel)] !rounded-full !right-[-5px]"
+        :class="outputHandleClass(port.key)"
         :title="port.label"
       />
       <!--
@@ -208,14 +248,15 @@ const loopSteps = computed(() => {
       <span
         v-for="(port, index) in outputPorts.length > 1 ? outputPorts : []"
         :key="`out-label-${port.key}`"
-        class="pointer-events-none absolute right-[-14px] z-[2] translate-x-full -translate-y-1/2 whitespace-nowrap rounded-full border border-hairline bg-surface px-[5px] py-[2px] text-[10px] leading-none text-2"
+        class="pointer-events-none absolute right-[-14px] z-[2] translate-x-full -translate-y-1/2 whitespace-nowrap rounded-full border border-hairline bg-surface px-[5px] py-[2px] text-[11px] leading-none"
+        :class="outputLabelClass(port.key)"
         :style="{ top: portTop(index, outputPorts.length) }"
       >
         {{ port.label }}
       </span>
     </template>
 
-    <header class="flex items-center gap-[6px]">
+    <header class="flex items-center gap-[var(--pad-chip)]">
       <span class="font-[var(--font-mono)] text-[11px] text-3">{{ data.index + 1 }}</span>
       <span
         class="grid h-[18px] w-[18px] flex-none place-items-center rounded-[var(--r-chip)] text-[12px] [background:color-mix(in_srgb,var(--cat)_14%,transparent)] [color:color-mix(in_srgb,var(--cat)_90%,var(--text-primary))]"
@@ -243,7 +284,7 @@ const loopSteps = computed(() => {
       <span class="loop-entry-arrow">›</span>
     </button>
 
-    <footer class="flex items-center justify-between gap-[6px]">
+    <footer class="flex items-center justify-between gap-[var(--pad-chip)]">
       <span class="font-[var(--font-mono)] text-[11px] [color:color-mix(in_srgb,var(--cat)_62%,var(--text-secondary))]">{{ data.node.type }}</span>
       <span
         class="font-[var(--font-mono)] text-[11px]"

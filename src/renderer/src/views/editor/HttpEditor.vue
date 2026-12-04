@@ -835,7 +835,7 @@ const breadcrumb = computed<Crumb[]>(() => {
         <UiIconButton icon="sparkles" size="sm" :title="t('aiWorkflow.title')" @click="aiOpen = true" />
       </template>
 
-      <div class="flex items-center gap-[10px]">
+      <div class="flex items-center gap-[var(--pad-panel-sm)]">
         <span class="text-[11px]" :class="saving ? 'text-[var(--state-running-text)]' : 'text-2'">
           {{
             saving
@@ -861,8 +861,8 @@ const breadcrumb = computed<Crumb[]>(() => {
           <span v-if="dirty" class="h-[8px] w-[8px] rounded-full bg-[var(--state-warning)]" :title="t('editor.http.unsavedDot')" />
         </template>
 
-        <div class="flex h-full min-h-0 flex-col gap-[12px] px-[14px] py-[12px]">
-          <div class="flex flex-col gap-[6px]">
+        <div class="flex h-full min-h-0 flex-col gap-[var(--pad-panel-md)] px-[var(--pad-row)] py-[var(--pad-panel-md)]">
+          <div class="flex flex-col gap-[var(--pad-chip)]">
             <div class="grid grid-cols-[108px_minmax(0,1fr)_20px] items-center gap-[8px]">
               <UiSelect class="method" size="sm" :model-value="config.method" :options="methodOptions"
                 @update:model-value="config.method = $event" />
@@ -873,9 +873,9 @@ const breadcrumb = computed<Crumb[]>(() => {
             </div>
             <!-- URL 展开编辑区：多行编辑（引用写法见右侧上游数据面板，可直接手写） -->
             <div v-if="urlExpanded"
-              class="flex flex-col gap-[6px] rounded-[var(--r-input)] border border-hairline bg-subtle px-[8px] py-[8px]">
+              class="flex flex-col gap-[var(--pad-chip)] rounded-[var(--r-input)] border border-hairline bg-subtle px-[8px] py-[8px]">
               <textarea ref="urlArea" :value="config.url" rows="3" spellcheck="false"
-                class="min-h-[72px] w-full resize-y rounded-[var(--r-input)] border border-hairline bg-surface px-[10px] py-[7px] font-[var(--font-mono)] text-[var(--fs-control-sm)] leading-[1.55] text-1 outline-none transition-[border-color,box-shadow] duration-[var(--t-fast)] placeholder:text-3 hover:border-[var(--border-strong)] focus:border-[var(--ring-border)] focus:[box-shadow:0_0_0_3px_var(--ring-color)]"
+                class="min-h-[72px] w-full resize-y rounded-[var(--r-input)] border border-hairline bg-surface px-[var(--pad-panel-sm)] py-[7px] font-[var(--font-mono)] text-[var(--fs-control-sm)] leading-[1.55] text-1 outline-none transition-[border-color,box-shadow] duration-[var(--t-fast)] placeholder:text-3 hover:border-[var(--border-strong)] focus:border-[var(--ring-border)] focus:[box-shadow:0_0_0_3px_var(--ring-color)]"
                 placeholder="https://api.example.com/items"
                 @input="config.url = ($event.target as HTMLTextAreaElement).value" />
             </div>
@@ -891,7 +891,7 @@ const breadcrumb = computed<Crumb[]>(() => {
               :key-suggestions="COMMON_HEADER_KEYS" expandable />
 
             <template v-else-if="requestTab === 'body'">
-              <div class="flex h-full min-h-0 flex-col gap-[12px]">
+              <div class="flex h-full min-h-0 flex-col gap-[var(--pad-panel-md)]">
                 <UiField :label="t('editor.http.bodyTypeLabel')">
                   <UiSegmented v-model="config.bodyType" :items="bodyTypeItems" block />
                 </UiField>
@@ -908,7 +908,7 @@ const breadcrumb = computed<Crumb[]>(() => {
             </template>
 
             <template v-else-if="requestTab === 'env'">
-              <div class="flex flex-col gap-[14px]">
+              <div class="flex flex-col gap-[var(--pad-row)]">
                 <UiField :label="t('editor.http.currentEnv')" :hint="t('editor.http.currentEnvHint')">
                   <UiSelect block :model-value="environment.active" :options="envOptions"
                     @update:model-value="setActiveEnv" />
@@ -919,7 +919,7 @@ const breadcrumb = computed<Crumb[]>(() => {
                 </UiField>
                 <p class="m-0 text-[11px] leading-[1.6] text-3">
                   {{ t('editor.http.envTipBefore') }}<code
-                    class="rounded-[4px] bg-subtle px-[5px] py-[1px] font-[var(--font-mono)] text-[11px] text-2"
+                    class="rounded-[var(--r-xs)] bg-subtle px-[5px] py-[1px] font-[var(--font-mono)] text-[11px] text-2"
                     v-pre>{{env.API_BASE}}/items</code>{{ t('editor.http.envTipAfter') }}
                 </p>
               </div>
@@ -935,7 +935,7 @@ const breadcrumb = computed<Crumb[]>(() => {
                   @update:model-value="config.proxy = $event" />
               </UiField>
               <div
-                class="flex items-center justify-between gap-[16px] border-b py-[10px] [border-bottom-color:var(--border-subtle)]">
+                class="flex items-center justify-between gap-[16px] border-b py-[var(--pad-panel-sm)] [border-bottom-color:var(--border-subtle)]">
                 <div class="flex min-w-0 flex-col gap-[2px]">
                   <span class="text-[12px] font-500 text-body">{{ t('editor.http.followRedirect') }}</span>
                   <span class="text-[11px] text-3">{{ t('editor.http.followRedirectHint') }}</span>
@@ -943,7 +943,7 @@ const breadcrumb = computed<Crumb[]>(() => {
                 <UiToggle v-model="config.followRedirect" />
               </div>
               <div
-                class="flex items-center justify-between gap-[16px] border-b py-[10px] [border-bottom-color:var(--border-subtle)]">
+                class="flex items-center justify-between gap-[16px] border-b py-[var(--pad-panel-sm)] [border-bottom-color:var(--border-subtle)]">
                 <div class="flex min-w-0 flex-col gap-[2px]">
                   <span class="text-[12px] font-500 text-body">{{ t('editor.http.failOnError') }}</span>
                   <span class="text-[11px] text-3">{{ t('editor.http.failOnErrorHint') }}</span>
@@ -953,7 +953,7 @@ const breadcrumb = computed<Crumb[]>(() => {
 
               <!-- 保存到文件（M7「请求流直接落盘」）：响应体流式写下载目录，不整体读进内存 -->
               <div
-                class="flex items-center justify-between gap-[16px] py-[10px]"
+                class="flex items-center justify-between gap-[16px] py-[var(--pad-panel-sm)]"
                 :class="{ 'border-b [border-bottom-color:var(--border-subtle)]': !config.saveToFile }">
                 <div class="flex min-w-0 flex-col gap-[2px]">
                   <span class="text-[12px] font-500 text-body">{{ t('editor.http.saveToFile') }}</span>
@@ -974,7 +974,7 @@ const breadcrumb = computed<Crumb[]>(() => {
 
               <!-- 响应缓存：存储 key + 超时（0 = 永不过期，一直输出首次数据） -->
               <div
-                class="flex items-center justify-between gap-[16px] py-[10px]"
+                class="flex items-center justify-between gap-[16px] py-[var(--pad-panel-sm)]"
                 :class="{ 'border-b [border-bottom-color:var(--border-subtle)]': !config.cacheEnabled }">
                 <div class="flex min-w-0 flex-col gap-[2px]">
                   <span class="text-[12px] font-500 text-body">{{ t('editor.http.cacheEnabled') }}</span>
@@ -1011,7 +1011,7 @@ const breadcrumb = computed<Crumb[]>(() => {
           </div>
 
           <div v-if="variableExprText"
-            class="flex flex-col gap-[6px] rounded-[var(--r-inner)] bg-recessed px-[10px] py-[9px] [border:1px_solid_var(--border-subtle)]">
+            class="flex flex-col gap-[var(--pad-chip)] rounded-[var(--r-inner)] bg-recessed px-[var(--pad-panel-sm)] py-[9px] [border:1px_solid_var(--border-subtle)]">
             <div class="text-[11px] font-600 text-2">{{ t('editor.http.variablesTitle') }}</div>
             <ExprRefPreview :value="variableExprText" :label="t('editor.http.allFields')" :workflow-id="workflow.id"
               :project-id="backProjectId ?? undefined" :node-key="nodeCtxKey ?? undefined" />
@@ -1038,7 +1038,7 @@ const breadcrumb = computed<Crumb[]>(() => {
             </template>
           </template>
 
-          <div class="flex h-full min-h-0 flex-col gap-[12px] px-[14px] py-[12px]">
+          <div class="flex h-full min-h-0 flex-col gap-[var(--pad-panel-md)] px-[var(--pad-row)] py-[var(--pad-panel-md)]">
             <UiSegmented v-if="response && !response.error" v-model="responseTab" :items="responseTabs" block />
 
             <div class="flex-1 min-h-0 scroll-area">
@@ -1068,16 +1068,16 @@ const breadcrumb = computed<Crumb[]>(() => {
                   }}</pre>
                 <div v-else class="flex flex-col gap-[2px]">
                   <div v-for="entry in headerEntries" :key="entry.key"
-                    class="grid grid-cols-[minmax(120px,220px)_minmax(0,1fr)] gap-[12px] border-b py-[5px] text-[11px] [border-bottom-color:var(--border-subtle)]">
+                    class="grid grid-cols-[minmax(120px,220px)_minmax(0,1fr)] gap-[var(--pad-panel-md)] border-b py-[5px] text-[11px] [border-bottom-color:var(--border-subtle)]">
                     <span class="break-all text-2">{{ entry.key }}</span>
                     <span class="break-all font-[var(--font-mono)] text-body">{{ entry.value }}</span>
                   </div>
-                  <div v-if="response.cookies.length" class="mt-[14px]">
-                    <p class="mb-[6px] text-[12px] font-600 text-1">{{ t('editor.http.cookieCount', {
+                  <div v-if="response.cookies.length" class="mt-[var(--pad-row)]">
+                    <p class="mb-[var(--pad-chip)] text-[12px] font-600 text-1">{{ t('editor.http.cookieCount', {
                       count:
                         response.cookies.length }) }}</p>
                     <div v-for="(cookie, index) in response.cookies" :key="index"
-                      class="grid grid-cols-[minmax(120px,220px)_minmax(0,1fr)] gap-[12px] border-b py-[5px] text-[11px] [border-bottom-color:var(--border-subtle)]">
+                      class="grid grid-cols-[minmax(120px,220px)_minmax(0,1fr)] gap-[var(--pad-panel-md)] border-b py-[5px] text-[11px] [border-bottom-color:var(--border-subtle)]">
                       <span class="break-all text-2">{{ cookie.name }}</span>
                       <span class="break-all font-[var(--font-mono)] text-body">{{ cookie.value }}</span>
                     </div>
@@ -1097,7 +1097,7 @@ const breadcrumb = computed<Crumb[]>(() => {
             </UiButton>
           </template>
 
-          <div ref="mapBodyEl" class="flex h-full min-h-0 flex-col gap-[10px] px-[14px] py-[12px] scroll-area"
+          <div ref="mapBodyEl" class="flex h-full min-h-0 flex-col gap-[var(--pad-panel-sm)] px-[var(--pad-row)] py-[var(--pad-panel-md)] scroll-area"
             :class="mappingDropActive && 'rounded-[var(--r-field)] bg-recessed [box-shadow:inset_0_0_0_1px_var(--ring-border)]'"
             @dragover="onMapDragOver" @dragleave="onMapDragLeave" @drop="onMapDrop">
             <p class="m-0 text-[11px] leading-[1.6] text-2">
@@ -1118,11 +1118,11 @@ const breadcrumb = computed<Crumb[]>(() => {
               {{ t('editor.http.mapStale') }}
             </p>
 
-            <div v-if="config.outputMappings.length" class="flex flex-col gap-[6px]">
+            <div v-if="config.outputMappings.length" class="flex flex-col gap-[var(--pad-chip)]">
               <!-- map-row 是 onMapDrop 的落点锚点：缺了它「拖到已有行 = 替换该行」永远命中不了，
                    每次拖拽都会在末尾再 push 一条重复映射（拖一次变两条的根因） -->
               <div v-for="{ mapping, index, preview } in mappingPreviews" :key="index"
-                class="map-row grid grid-cols-[minmax(0,130px)_minmax(0,1fr)_minmax(0,160px)_24px_24px] items-center gap-[6px]"
+                class="map-row grid grid-cols-[minmax(0,130px)_minmax(0,1fr)_minmax(0,160px)_24px_24px] items-center gap-[var(--pad-chip)]"
                 :data-index="index">
                   <UiInput size="sm" block :placeholder="t('editor.http.mappingKeyPlaceholder')"
                     :model-value="mapping.key" @update:model-value="mapping.key = $event" />

@@ -36,6 +36,13 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/ChatView.vue')
   },
   {
+    // 独立浏览器窗口：把页面编辑器的内嵌浏览器摘出去单独成窗，
+    // 循环体编辑（内嵌画布被隐藏）时也能看画面 / 拾取元素；单例 detached 窗口直落此路由
+    path: '/browser',
+    name: 'browser-detached',
+    component: () => import('@/views/BrowserDetachedView.vue')
+  },
+  {
     path: '/workflow/:id',
     name: 'workflow-editor',
     component: () => import('@/views/WorkflowEditorView.vue'),
@@ -56,6 +63,20 @@ const routes: RouteRecordRaw[] = [
     path: '/datasources',
     name: 'datasources',
     component: () => import('@/views/DataSourcesView.vue')
+  },
+  {
+    // 数据看板：列表态（无 id）/ 展示与编辑态（带 id，?edit=1 进编辑）
+    path: '/board/:id?',
+    name: 'board',
+    component: () => import('@/views/BoardView.vue'),
+    props: true
+  },
+  {
+    // AI 数据分析报告：列表态（无 id）/ 详情态（带 id）/ 编辑态（?edit=1）
+    path: '/report/:id?',
+    name: 'report',
+    component: () => import('@/views/ReportView.vue'),
+    props: true
   },
   {
     path: '/settings',

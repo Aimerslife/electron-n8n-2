@@ -3,7 +3,7 @@
     <Transition name="ai-slide">
       <aside
         v-if="open"
-        class="fixed inset-y-0 right-0 z-[1180] flex w-[460px] flex-col border-l border-hairline bg-surface shadow-[-12px_0_32px_rgba(0,0,0,0.12)]"
+        class="fixed inset-y-0 right-0 z-[var(--z-aside)] flex w-[460px] flex-col border-l border-hairline bg-surface shadow-[var(--shadow-float)]"
       >
         <!-- 头部：标题 + 关闭 -->
         <header class="flex flex-none items-center gap-2 border-b border-hairline px-4 py-3">
@@ -47,7 +47,7 @@
                 </span>
                 <span class="min-w-0">
                   <span class="panel-menu__label">{{ m.label }}</span>
-                  <span v-if="m.sub" class="text-2 mt-0.5 block text-[10px] leading-snug">{{ m.sub }}</span>
+                  <span v-if="m.sub" class="text-2 mt-0.5 block text-[11px] leading-snug">{{ m.sub }}</span>
                 </span>
                 <UiIcon
                   v-if="panelModelId === m.id"
@@ -78,8 +78,21 @@
               }}
             </span>
             <span class="flex-1" />
-            <UiButton variant="secondary" size="sm" :disabled="pending" @click="diagnose">
+            <UiButton
+              variant="secondary"
+              size="sm"
+              :disabled="pending"
+              @click="diagnose"
+            >
               {{ pending && diagnosing ? t('aiWorkflow.diagnosing') : t('aiWorkflow.diagnose') }}
+            </UiButton>
+            <UiButton
+              variant="secondary"
+              size="sm"
+              :disabled="pending"
+              @click="repair"
+            >
+              {{ pending && repairing ? t('aiWorkflow.repairing') : t('aiWorkflow.repair') }}
             </UiButton>
           </div>
           <UiSegmented v-model="sendMode" size="sm" :items="modeItems" />
@@ -104,7 +117,7 @@
               {{ isEditor ? t('aiWorkflow.editorEmptyHint') : t('aiWorkflow.emptyHint') }}
             </p>
 
-            <template v-for="(turn, index) in turns" :key="index">
+            <template v-for="turn in turns" :key="turn.id">
               <!-- 用户指令：右对齐气泡 -->
               <div
                 v-if="turn.role === 'user'"
@@ -123,16 +136,25 @@
                   <div class="flex items-center gap-2">
                     <span class="text-1 text-sm font-500">{{ turn.result.name }}</span>
                     <span
-                      class="rounded-full border border-hairline px-1.5 py-px text-[10px] text-2 uppercase"
+                      class="rounded-full border border-hairline px-1.5 py-px text-[11px] text-2 uppercase"
                       >{{ turn.result.type }}</span
                     >
-                    <span class="text-2 text-[10px]">{{
+                    <span class="text-2 text-[11px]">{{
                       t('aiWorkflow.nodeCount', { count: turn.result.graph.nodes.length })
                     }}</span>
                   </div>
-                  <p class="text-2 m-0 mt-1.5 text-xs leading-relaxed whitespace-pre-wrap">
-                    {{ turn.result.summary }}
-                  </p>
+                  <div class="mt-1.5 flex items-start gap-2">
+                    <p class="text-2 m-0 min-w-0 flex-1 text-xs leading-relaxed whitespace-pre-wrap">
+                      {{ turn.result.summary }}
+                    </p>
+                    <UiIconButton
+                      icon="copy"
+                      size="sm"
+                      :aria-label="t('aiWorkflow.copyOutput')"
+                      :title="t('aiWorkflow.copyOutput')"
+                      @click="copyOutput(turn.result.summary)"
+                    />
+                  </div>
 
                   <!-- 编辑器模式：与当前画布的变更摘要 -->
                   <template v-if="isEditor && turn.diff">
@@ -169,7 +191,7 @@
 
                   <!-- 新建模式：一键创建 -->
                   <template v-else>
-                    <p class="text-2 m-0 mt-1.5 text-[10px] leading-relaxed">
+                    <p class="text-2 m-0 mt-1.5 text-[11px] leading-relaxed">
                       {{ turn.result.graph.nodes.map((n) => n.name).join(' → ') }}
                     </p>
                     <UiButton
@@ -185,12 +207,32 @@
                 </div>
 
                 <!-- 文本回复（问答/诊断/错误） -->
-                <p
-                  v-else
-                  class="rounded-xl rounded-bl-sm px-3 py-1.5 text-xs leading-relaxed whitespace-pre-wrap"
-                  :class="turn.failed ? 'text-[var(--state-danger)]' : 'text-1'"
-                  >{{ turn.content }}</p
-                >
+                <div v-else class="flex items-start gap-1">
+                  <p
+                    class="min-w-0 flex-1 rounded-xl rounded-bl-sm px-3 py-1.5 text-xs leading-relaxed whitespace-pre-wrap"
+                    :class="turn.failed ? 'text-[var(--state-danger)]' : 'text-1'"
+                    >{{ turn.content }}</p
+                  >
+                  <div class="flex flex-none flex-col gap-1 pt-1">
+                    <UiIconButton
+                      icon="copy"
+                      size="sm"
+                      :aria-label="t('aiWorkflow.copyOutput')"
+                      :title="t('aiWorkflow.copyOutput')"
+                      @click="copyOutput(turn.content)"
+                    />
+                    <UiButton
+                      v-if="canApplyCode && !turn.failed && outputCode(turn.content)"
+                      variant="secondary"
+                      size="x-sm"
+                      :disabled="turn.codeApplied"
+                      :title="t('aiWorkflow.applyCodeHint')"
+                      @click="applyCodeToSource(turn)"
+                    >
+                      {{ turn.codeApplied ? t('aiWorkflow.applied') : t('aiWorkflow.applyCode') }}
+                    </UiButton>
+                  </div>
+                </div>
               </div>
             </template>
 
@@ -199,7 +241,7 @@
               <div class="flex items-center gap-2">
                 <span class="animate-pulse rounded-full bg-[var(--state-running,#3b82f6)] w-2 h-2" />
                 <span class="text-2 text-xs">{{ t('aiWorkflow.generatingStream') }}</span>
-                <span v-if="streaming.content" class="text-2 text-[10px]">
+                <span v-if="streaming.content" class="text-2 text-[11px]">
                   {{ t('aiWorkflow.streamChars', { n: streaming.content.length }) }}
                 </span>
                 <span class="flex-1" />
@@ -212,7 +254,7 @@
               </div>
               <pre
                 v-if="streaming.reasoning"
-                class="text-2 bg-subtle m-0 mt-1.5 max-h-[110px] overflow-y-auto rounded-xl border border-hairline px-3 py-2 text-[10px] leading-relaxed whitespace-pre-wrap break-words"
+                class="text-2 bg-subtle m-0 mt-1.5 max-h-[110px] overflow-y-auto rounded-xl border border-hairline px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap break-words"
                 >{{ streaming.reasoning }}</pre
               >
               <pre
@@ -283,8 +325,8 @@ import type {
 import { EVENT_CH } from '@shared/channels'
 import type { WorkflowGraph, WorkflowNode, WorkflowType } from '@shared/types'
 import { api, onEvent } from '@/lib/api'
-import { buildHistory, toIpcMessage } from '@/lib/ai-chat'
-import { diffGraphs } from '@/lib/ai-diff'
+import { buildHistory, extractCodeBlock, toIpcMessage } from '@/lib/ai-chat'
+import { diffGraphs, graphDiffHasChanges } from '@/lib/ai-diff'
 import { useUiStore } from '@/stores/ui'
 import { useAiPanelStore, type AiPanelTurn } from '@/stores/ai-panel'
 import UiButton from '@/ui/UiButton.vue'
@@ -298,10 +340,12 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
  *
  * 两种模式：
  * - create（空间面板）：自然语言 → 新工作流，确认后一键创建并跳转编辑器；
- * - editor（编辑器内）：挂在工作流编辑器右侧，三种能力 ——
+ * - editor（编辑器内）：挂在工作流编辑器右侧，四种能力 ——
  *   ①「对话」：围绕当前画布/选中节点问答（不改动数据）；
  *   ②「修改画布」：带现有配置的完整图上下文 → 生成新图 → diff 摘要 → 覆盖确认后由宿主落库；
  *   ③「诊断最近失败」：主进程取最近一次失败运行 + 当前图，输出根因与修复建议。
+ *   ④「AI 修复」：同 ③ 的失败上下文，主进程直接产出修复后的完整图（校验通过），
+ *     走与 ② 相同的 diff 摘要 + 应用确认链路。
  *
  * 信任边界与对话框时期一致：生成、规范化、校验、重试全部在主进程，
  * 本面板只做对话编排与「确认创建 / 确认应用」——应用走 emit('apply')，
@@ -323,6 +367,11 @@ const props = defineProps<{
    * 注意不做成 canModify?: boolean —— Vue 的 boolean prop 未传时默认 false，语义会反转。
    */
   disableModify?: boolean
+  /**
+   * 宿主是否支持「应用代码块到脚本源码」（当前只有脚本编辑器提供可编辑的 script.js 节点）。
+   * 未开启时只显示复制按钮，避免出现点了没反应的应用按钮。
+   */
+  canApplyCode?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -331,6 +380,8 @@ const emit = defineEmits<{
   apply: [graph: WorkflowGraph]
   /** create 模式：新工作流已创建（组件内部自行跳转编辑器） */
   created: [id: string]
+  /** editor 模式：把 AI 文本回答里的代码块应用到当前脚本源码；宿主负责写入与保存 */
+  applyCode: [code: string]
 }>()
 
 const { t } = useI18n()
@@ -349,6 +400,7 @@ const input = ref('')
 const pending = ref(false)
 const applying = ref(false)
 const diagnosing = ref(false)
+const repairing = ref(false)
 const sendMode = ref<'ask' | 'modify'>('ask')
 const confirmTurn = ref<AiPanelTurn | null>(null)
 /** null = 还没查过设置（打开时才查，避免面板常驻时做无谓 IPC） */
@@ -439,6 +491,8 @@ watch(
     confirmTurn.value = null
     streaming.value = null
     pending.value = false
+    diagnosing.value = false
+    repairing.value = false
   }
 )
 
@@ -584,6 +638,50 @@ async function diagnose(): Promise<void> {
   }
 }
 
+/** 失败自愈：主进程产出修复后的完整图 → diff 摘要 → 复用「应用到画布」确认链路（不直接落库） */
+async function repair(): Promise<void> {
+  if (pending.value || !props.workflowId || configured.value === false) return
+  const snapshot = props.getGraph?.() ?? null
+  if (!snapshot) {
+    ui.toast(t('aiWorkflow.canvasNotReady'), 'warning')
+    return
+  }
+  pending.value = true
+  repairing.value = true
+  try {
+    const result = await api.ai.repairWorkflow({
+      workflowId: props.workflowId,
+      ...(panelModelId.value ? { model: panelModelId.value } : {})
+    })
+    const diff = diffGraphs(snapshot, result.graph)
+    if (!graphDiffHasChanges(diff)) {
+      panel.recordTurn(sessionKey.value, {
+        role: 'assistant',
+        kind: 'text',
+        content: t('aiWorkflow.repairNoChange')
+      })
+      return
+    }
+    panel.recordTurn(sessionKey.value, {
+      role: 'assistant',
+      kind: 'result',
+      content: result.summary,
+      result,
+      diff
+    })
+  } catch (error) {
+    panel.recordTurn(sessionKey.value, {
+      role: 'assistant',
+      kind: 'text',
+      content: toIpcMessage(error),
+      failed: true
+    })
+  } finally {
+    pending.value = false
+    repairing.value = false
+  }
+}
+
 /** 用户确认覆盖画布：宿主负责替换 draft、撤销栈与保存；面板只标已应用 */
 function confirmApply(): void {
   const turn = confirmTurn.value
@@ -616,6 +714,31 @@ async function createWorkflow(turn: AiPanelTurn): Promise<void> {
 function goSettings(): void {
   emit('close')
   void router.push('/settings')
+}
+
+/** 复制 AI 输出：结果卡复制摘要，文本回复复制原文；剪贴板走主进程通道 */
+function copyOutput(text: string): void {
+  void api.clipboard.writeText(text).then(
+    () => ui.toast(t('aiWorkflow.outputCopied'), 'success'),
+    () => ui.toast(t('aiWorkflow.copyFailed'), 'danger')
+  )
+}
+
+/** 文本回答里是否有可应用的脚本代码块（模板只给有代码块的回答显示应用按钮） */
+function outputCode(content: string): string | null {
+  return extractCodeBlock(content)
+}
+
+/** 提取代码块交给宿主写入当前脚本源码；没有代码块时不弹按钮，函数里仍兜底防误触 */
+function applyCodeToSource(turn: AiPanelTurn): void {
+  if (turn.codeApplied || turn.failed) return
+  const code = extractCodeBlock(turn.content)
+  if (!code) {
+    ui.toast(t('aiWorkflow.noCodeBlock'), 'warning')
+    return
+  }
+  emit('applyCode', code)
+  turn.codeApplied = true
 }
 
 /** 停止正在进行的生成（与 ChatView 同一主进程通道；停止失败静默，等待自然结束/报错） */
@@ -654,8 +777,8 @@ const streamTail = computed(() => (streaming.value?.content ?? '').slice(-4000))
 .ai-slide-enter-active,
 .ai-slide-leave-active {
   transition:
-    transform var(--t-normal, 0.24s) ease,
-    opacity var(--t-normal, 0.24s) ease;
+    transform var(--t-slow) ease,
+    opacity var(--t-slow) ease;
 }
 .ai-slide-enter-from,
 .ai-slide-leave-to {
@@ -671,15 +794,15 @@ const streamTail = computed(() => (streaming.value?.content ?? '').slice(-4000))
   max-width: 150px;
   height: 26px;
   padding-inline: 8px;
-  border: 1px solid #e8e2d4;
+  border: 1px solid var(--border-default);
   border-radius: 999px;
   background: transparent;
-  color: #8a8578;
+  color: var(--text-tertiary);
   font-size: 11px;
   cursor: pointer;
 }
 .panel-model-btn--on {
-  color: #374151;
+  color: var(--text-body);
 }
 .panel-model-btn__text {
   overflow: hidden;
@@ -704,15 +827,15 @@ const streamTail = computed(() => (streaming.value?.content ?? '').slice(-4000))
   z-index: 31;
   width: 260px;
   padding: 6px;
-  border: 1px solid #e8e2d4;
+  border: 1px solid var(--border-default);
   border-radius: 14px;
-  background: #fff;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-float);
 }
 .panel-menu__title {
   padding: 4px 8px 6px;
-  color: #a8a29a;
-  font-size: 10px;
+  color: var(--text-tertiary);
+  font-size: 11px;
   font-weight: 600;
 }
 .panel-menu__item {
@@ -724,16 +847,17 @@ const streamTail = computed(() => (streaming.value?.content ?? '').slice(-4000))
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: #374151;
+  color: var(--text-body);
   text-align: left;
   cursor: pointer;
   outline: none;
 }
 .panel-menu__item:hover {
-  background: var(--surface-hover, #f5f5f5);
+  background: var(--surface-hover);
 }
 .panel-menu__item:focus-visible {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ring-border) 45%, transparent);
+  outline: 1px solid var(--ring-border);
+  box-shadow: 0 0 0 3px var(--ring-color);
 }
 .panel-menu__item--on {
   background: var(--surface-selected);

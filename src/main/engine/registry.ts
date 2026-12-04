@@ -2,7 +2,7 @@
  * 节点执行器注册表 —— 引擎的插件化入口。
  * 新增节点类型只需注册执行器，引擎与状态机无需改动。
  */
-import type { NodeRetryPolicy, PopupPolicy, WorkflowNode } from '@shared/types'
+import type { LoopItemSelection, NodeRetryPolicy, PopupPolicy, WorkflowNode } from '@shared/types'
 
 /**
  * 人工介入的用户响应：确认 / 拒绝（note 为面板上填写的备注）。
@@ -100,6 +100,11 @@ export interface RunContext {
   nodeIntervalMs?: number
   /** 循环轮次间隔（ms）：循环体相邻两轮之间的缓冲时间（0 = 不间隔） */
   loopIntervalMs?: number
+  /**
+   * 循环体「单次运行」：整次运行只对指定循环节点的某一项执行子图。
+   * 编排执行器逐层转发，只有 nodeKey 命中的循环节点会收窄迭代范围。
+   */
+  loopItem?: LoopItemSelection
   /**
    * 当前节点是否在**项目画布顶层图**上执行（画布运行=true；工作流内部、
    * 循环体子图、嵌套子项目=false）。

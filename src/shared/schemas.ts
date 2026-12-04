@@ -229,6 +229,13 @@ export const zStartRun = z.object({
     )
     .optional(),
   stopAtNodeKey: z.string().min(1).optional(),
+  /** 循环体单次运行：zod 默认剥未声明的键，漏声明会让该参数静默失效 */
+  loopItem: z
+    .object({
+      nodeKey: z.string().min(1),
+      index: z.number().int().nonnegative()
+    })
+    .optional(),
   headless: z.boolean().optional()
 })
 
@@ -294,6 +301,17 @@ export const zAiSummarizeHistory = z.object({
 /** 中止聊天生成：requestId 必须与 generateWorkflow 调用时一致 */
 export const zAiStopChat = z.object({
   requestId: z.string().min(1).max(80)
+})
+
+/**
+ * 数据分析 Agent：对话历史沿用工作流助手同款轮次结构；
+ * dataSourceIds 是用户本轮显式引用的数据源（主进程再与设置授权求交）。
+ */
+export const zAiDataAgent = z.object({
+  requestId: z.string().min(8).max(80).optional(),
+  model: z.string().min(1).max(120).optional(),
+  history: z.array(zAiWorkflowTurn).min(1).max(30),
+  dataSourceIds: z.array(z.string().min(1).max(64)).max(20)
 })
 
 /** 聊天「增强提示词」：当前输入文本 + 可选模型（跟随聊天页模型选择） */
@@ -608,6 +626,13 @@ export const zSettingPatch = z
         port: z.number().int().min(1024).max(65535).optional(),
         token: z.string().max(128).optional()
       })
+      .optional(),
+    /** 数据分析 Agent 的数据源权限：allowAll=false 时只认 dataSourceIds 白名单 */
+    dataAgent: z
+      .object({
+        allowAll: z.boolean(),
+        dataSourceIds: z.array(z.string().min(1).max(64)).max(500)
+      })
       .optional()
   })
   .partial()
@@ -670,7 +695,201 @@ export const zDataSourceTest = z.object({
   password: z.string().nullish()
 })
 
+/** 回写连接测试结果（卡片健康徽标用） */
+export const zDataSourceReportTest = z.object({
+  id: z.string().min(1),
+  ok: z.boolean(),
+  message: z.string().max(500),
+  latencyMs: z.number().int().min(0)
+})
+
 export const zDataSourcePreview = z.object({
   id: z.string().min(1),
   limit: z.number().int().min(1).max(500).optional()
+})
+
+/* ------------------------------------------------------------------ */
+/* M8 数据看板                                                         */
+/* ------------------------------------------------------------------ */
+
+export const zBoardQuery = z.object({
+  kind: z.enum(['datasource', 'inline']),
+  dataSourceId: z.string().max(80).optional(),
+  maxRows: z.number().int().min(0).max(100_000).optional(),
+  dataPath: z.string().max(200).optional(),
+  rows: z.array(z.record(z.string(), z.unknown())).max(100_000).optional()
+})
+
+export const zBoardBind = z.object({
+  category: z.string().max(120).optional(),
+  value: z.array(z.string().max(120)).max(10).optional(),
+  seriesBy: z.string().max(120).optional(),
+  agg: z.enum(['sum', 'avg', 'max', 'min', 'count', 'none']).optional(),
+  topN: z.number().int().min(0).max(1000).optional(),
+  filters: z
+    .array(z.object({ key: z.string().max(120), value: z.string().max(200) }))
+    .max(10)
+    .optional()
+})
+
+export const zBoardStyle = z.object({
+  unit: z.string().max(20).optional(),
+  decimals: z.number().int().min(0).max(6).optional(),
+  thousands: z.boolean().optional(),
+  percent: z.boolean().optional(),
+  dateFormat: z.string().max(40).optional(),
+  smooth: z.boolean().optional(),
+  stack: z.boolean().optional(),
+  donut: z.number().min(0).max(90).optional(),
+  threshold: z
+    .object({ warn: z.number(), danger: z.number() })
+    .partial()
+    .optional(),
+  palette: z.enum(['theme', 'tableau10', 'tableau20', 'monochrome', 'warm', 'cool']).optional(),
+  seriesColors: z.array(z.string().max(32)).max(20).optional()
+})
+
+/** 卡片外观（背景/边框/间距/标题区），全部可选；颜色允许 hex/rgb/var() 形式 */
+const zColor = z.string().max(120)
+export const zBoardAppearance = z.object({
+  bgMode: z.enum(['theme', 'solid', 'gradient', 'transparent']).optional(),
+  bgColor: zColor.optional(),
+  bgGradient: z.tuple([zColor, zColor]).optional(),
+  borderWidth: z.number().min(0).max(20).optional(),
+  borderColor: zColor.optional(),
+  borderStyle: z.enum(['solid', 'dashed', 'dotted']).optional(),
+  radius: z.number().min(0).max(60).optional(),
+  padding: z.number().min(0).max(80).optional(),
+  shadow: z.enum(['none', 'sm', 'md', 'lg']).optional(),
+  titleShow: z.boolean().optional(),
+  titleAlign: z.enum(['left', 'center', 'right']).optional(),
+  titleSize: z.number().min(8).max(40).optional(),
+  titleColor: zColor.optional(),
+  titleWeight: z.enum(['normal', 'medium', 'semibold', 'bold']).optional(),
+  subtitle: z.string().max(200).optional(),
+  titleDivider: z.boolean().optional()
+})
+
+export const zBoardWidget = z.object({
+  id: z.string().min(1).max(80),
+  type: z.enum(['kpi', 'chart', 'table', 'text', 'image', 'progress', 'kpiGrid', 'iframe']),
+  chartKind: z
+    .enum(['line', 'bar', 'pie', 'area', 'scatter', 'funnel', 'gauge', 'radar', 'heatmap', 'waterfall', 'treemap', 'combo'])
+    .optional(),
+  // 允许空标题：makeWidget 造卡默认无标题，展示层对空串有兼容；min(1) 会让「加卡未命名即保存」静默失败
+  title: z.string().max(120),
+  grid: z.object({
+    x: z.number().int().min(0).max(11),
+    y: z.number().int().min(0),
+    w: z.number().int().min(1).max(12),
+    h: z.number().int().min(1).max(24)
+  }),
+  query: zBoardQuery,
+  bind: zBoardBind,
+  style: zBoardStyle,
+  appearance: zBoardAppearance.nullable().optional(),
+  optionOverride: z.record(z.string(), z.unknown()).nullable().optional(),
+  /* 叙事卡内容字段 */
+  text: z.string().max(20_000).optional(),
+  src: z.string().max(200_000).optional(),
+  imageFit: z.enum(['contain', 'cover', 'fill']).optional(),
+  target: z.number().optional(),
+  items: z
+    .array(z.object({ label: z.string().max(120), field: z.string().max(120).optional(), unit: z.string().max(20).optional() }))
+    .max(12)
+    .optional(),
+  url: z.string().max(2000).optional()
+})
+
+export const zDashboardLayout = z.object({
+  widgets: z.array(zBoardWidget).max(100),
+  defaults: z
+    .object({
+      appearance: zBoardAppearance.optional(),
+      palette: z.enum(['theme', 'tableau10', 'tableau20', 'monochrome', 'warm', 'cool']).optional(),
+      background: zColor.optional()
+    })
+    .optional()
+})
+
+export const zDashboardCreate = z.object({
+  name: z.string().min(1).max(120),
+  layout: zDashboardLayout,
+  refreshSec: z.number().int().min(0).max(3600).optional()
+})
+
+export const zDashboardUpdate = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1).max(120).optional(),
+  layout: zDashboardLayout.optional(),
+  refreshSec: z.number().int().min(0).max(3600).optional()
+})
+
+/** 卡片取数请求：主进程统一执行，行数硬上限防渲染层误拉全量 */
+export const zBoardQueryRequest = z.object({
+  widgetId: z.string().min(1).max(80),
+  query: zBoardQuery,
+  bind: zBoardBind
+})
+
+/** 整板截图导出：name 用作默认文件名 */
+export const zDashboardExportPng = z.object({
+  name: z.string().min(1).max(160)
+})
+
+/* ------------------------------------------------------------------ */
+/* M9 AI 数据分析报告                                                   */
+/* ------------------------------------------------------------------ */
+
+export const zReportSection = z.object({
+  title: z.string().min(1).max(120),
+  query: zBoardQuery,
+  bind: zBoardBind
+})
+
+export const zReportCreate = z.object({
+  name: z.string().min(1).max(120),
+  sections: z.array(zReportSection).min(1).max(10),
+  narration: z.enum(['insight', 'template']).default('insight'),
+  promptHint: z.string().max(2000).optional(),
+  channels: z
+    .object({
+      webhookUrl: z.string().max(600).optional(),
+      email: z.string().max(400).optional()
+    })
+    .default({}),
+  cronExpr: z.string().max(100).optional(),
+  scheduleArmed: z.boolean().optional()
+})
+
+export const zReportUpdate = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1).max(120).optional(),
+  sections: z.array(zReportSection).min(1).max(10).optional(),
+  narration: z.enum(['insight', 'template']).optional(),
+  promptHint: z.string().max(2000).optional(),
+  channels: z
+    .object({
+      webhookUrl: z.string().max(600).optional(),
+      email: z.string().max(400).optional()
+    })
+    .optional(),
+  cronExpr: z.string().max(100).optional(),
+  scheduleArmed: z.boolean().optional()
+})
+
+export const zReportGenerate = z.object({
+  id: z.string().min(1),
+  trigger: z.enum(['manual', 'cron']).default('manual')
+})
+
+export const zReportRuns = z.object({
+  reportId: z.string().min(1),
+  limit: z.number().int().min(1).max(50).optional()
+})
+
+export const zReportPush = z.object({ runId: z.string().min(1) })
+
+export const zReportTestWebhook = z.object({
+  url: z.string().min(1).max(600)
 })

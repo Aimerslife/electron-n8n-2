@@ -72,6 +72,12 @@ const glowWorkflowIds = computed(() => {
     if (instance.workflowId) ids.add(instance.workflowId)
     for (const ref of instance.orchestrated ?? []) ids.add(ref.workflowId)
   }
+  // 排期中的项目（armed）与主页「运行中的实例」一栏同口径：画布引用的工作流同样亮绿光
+  for (const project of store.projects) {
+    if (project.scheduleArmed !== true) continue
+    const refs = instanceWorkflowMap.value.get(project.id)
+    if (refs) for (const id of refs) ids.add(id)
+  }
   for (const id of Object.keys(run.recentGlow)) {
     if (run.inGlowAfterglow(id, now)) ids.add(id)
   }
@@ -85,10 +91,16 @@ function glowReason(id: string): 'running' | 'afterglow' | null {
 }
 
 function isRunningNow(id: string): boolean {
-  return run.instances.some(
+  const inLiveInstance = run.instances.some(
     (instance) =>
       (instance.status === 'running' || instance.status === 'queued' || instance.status === 'paused') &&
       (instance.workflowId === id || instance.orchestrated?.some((ref) => ref.workflowId === id))
+  )
+  if (inLiveInstance) return true
+  // 排期中的项目（armed）画布引用的工作流与主页运行中一栏同口径：也算「在实例内」
+  return store.projects.some(
+    (project) =>
+      project.scheduleArmed === true && instanceWorkflowMap.value.get(project.id)?.has(id)
   )
 }
 
@@ -230,6 +242,14 @@ const filters = computed(() => [
 /** 项目状态是枚举值，界面必须显示本地化文案而不是 `published` 原文 */
 /** 项目当前是否有正式运行在跑（测试运行不算「运行中」） */
 function projectHasActiveRun(projectId: string): boolean {
+  if (projectHasLiveRun(projectId)) return true
+  // 排期中的项目（armed）与主页「运行中的实例」一栏同口径：也算运行中（绿点呼吸）
+  const project = store.projects.find((item) => item.id === projectId)
+  return project?.scheduleArmed === true
+}
+
+/** 项目是否有活跃的正式实例（running/queued/paused）：真实在跑的判定 */
+function projectHasLiveRun(projectId: string): boolean {
   return run.instances.some(
     (instance) =>
       instance.projectId === projectId &&
@@ -238,7 +258,7 @@ function projectHasActiveRun(projectId: string): boolean {
   )
 }
 
-/** 项目三态：运行中（正式运行活跃优先于持久态）/ 已发布 / 未发布 */
+/** 项目状态标签：运行中（活跃实例或已启用排期，与主页运行中一栏同口径）优先于持久态 */
 function projectStatusLabel(project: { id: string; status: string }): string {
   if (projectHasActiveRun(project.id)) return t('workspace.projectStatus.running')
   const key = `workspace.projectStatus.${project.status}`
@@ -751,7 +771,7 @@ function setFilter(value: WorkflowType | 'all'): void {
 <template>
   <div class="flex flex-1 min-h-0 flex-col">
     <ContextBar :title="t('workspace.title')">
-      <div class="flex items-center gap-[6px]">
+      <div class="flex items-center gap-[var(--pad-chip)]">
         <UiChip v-for="item in filters" :key="item.value" clickable :active="store.filter === item.value"
           @click="setFilter(item.value)">
           {{ item.label }}
@@ -774,10 +794,10 @@ function setFilter(value: WorkflowType | 'all'): void {
       </template>
     </ContextBar>
 
-    <div class="flex-1 min-h-0 px-[20px] pb-[28px] pt-[18px] scroll-area">
+    <div class="flex-1 min-h-0 px-[var(--pad-page)] pb-[28px] pt-[var(--pad-page)] scroll-area">
       <!-- 项目 -->
       <section>
-        <header class="mb-[10px] flex items-baseline gap-[8px]">
+        <header class="mb-[var(--pad-panel-sm)] flex items-baseline gap-[8px]">
           <h2 class="text-[14px] font-600 text-1">{{ t('workspace.projects.title') }}</h2>
           <span class="font-[var(--font-mono)] text-[11px] text-3">{{ store.projects.length }}</span>
           <span class="text-[11px] text-3">{{ t('workspace.projects.hint') }}</span>
@@ -790,13 +810,15 @@ function setFilter(value: WorkflowType | 'all'): void {
           </UiButton>
         </header>
 
-        <div v-if="store.projects.length" class="grid gap-[12px] grid-cols-[repeat(auto-fill,minmax(260px,1fr))]">
+        <div v-if="store.projects.length" class="grid gap-[var(--pad-panel-md)] grid-cols-[repeat(auto-fill,minmax(260px,1fr))]">
           <div v-for="project in projectCards" :key="project.id"
-            class="group relative flex cursor-pointer flex-col gap-[10px] rounded-[var(--r-card)] bg-subtle p-[var(--pad-panel)] text-left transition-colors duration-[var(--t-fast)] hover:bg-[var(--surface-hover)]"
-            @click="router.push(`/project/${project.id}`)">
+            class="group relative flex cursor-pointer flex-col gap-[var(--pad-panel-sm)] rounded-[var(--r-card)] bg-subtle p-[var(--pad-panel)] text-left transition-colors duration-[var(--t-fast)] hover:bg-[var(--surface-hover)] focus-ring"
+            role="button" tabindex="0"
+            @click="router.push(`/project/${project.id}`)"
+            @keydown.enter="router.push(`/project/${project.id}`)">
             <!-- 顶部行：状态徽标在名字左侧（视觉起点），悬浮操作独占右侧不再与徽标争位 -->
             <div class="flex items-center justify-between gap-[8px]">
-              <div class="flex min-w-0 items-center gap-[6px]">
+              <div class="flex min-w-0 items-center gap-[var(--pad-chip)]">
                 <UiBadge class="flex-none"
                   :tone="projectHasActiveRun(project.id) ? 'success' : project.status === 'published' ? 'inverse' : 'muted'"
                   size="sm">
@@ -821,9 +843,9 @@ function setFilter(value: WorkflowType | 'all'): void {
             <!-- 卡片中心块：内容预览——画布引用的工作流 chips（最多 3 个，溢出 +N）；空实例退化为计数 + 打开画布引导。
                  白底浮块，静态无影保持干净，hover 时右下投影浮现（box-shadow 过渡平滑渐入） -->
             <div
-              class="flex h-[72px] flex-col items-center justify-center gap-[4px] overflow-hidden rounded-[var(--r-inner)] bg-surface transition-[background-color,box-shadow] duration-[var(--t-fast)] group-hover:shadow-[2px_3px_6px_rgba(2,6,23,0.06)]">
+              class="flex h-[72px] flex-col items-center justify-center gap-[4px] overflow-hidden rounded-[var(--r-inner)] bg-surface transition-[background-color,box-shadow] duration-[var(--t-fast)] group-hover:shadow-[var(--shadow-1)]">
               <template v-if="project.wfItems.length">
-                <div class="flex w-full flex-wrap items-center justify-center gap-[4px] px-[10px]">
+                <div class="flex w-full flex-wrap items-center justify-center gap-[4px] px-[var(--pad-panel-sm)]">
                   <span v-for="entry in project.wfItems.slice(0, 3)" :key="entry.id"
                     class="max-w-[110px] truncate rounded-[var(--r-chip)] bg-subtle px-[8px] py-[1px] text-[11px] font-500 text-2"
                     :title="entry.name">
@@ -889,7 +911,7 @@ function setFilter(value: WorkflowType | 'all'): void {
 
       <!-- 工作流 -->
       <section class="mt-[26px]">
-        <header class="mb-[10px] flex items-center gap-[8px]">
+        <header class="mb-[var(--pad-panel-sm)] flex items-center gap-[8px]">
           <h2 class="text-[18px] font-600 text-1">{{ t('workspace.workflows.title') }}</h2>
           <span class="font-[var(--font-mono)] text-[11px] text-3">{{ rows.length }}</span>
           <span class="flex-1" />
@@ -900,8 +922,8 @@ function setFilter(value: WorkflowType | 'all'): void {
 
         <!-- 批量管理工具条：管理模式下出现，全选 / 已选计数 / 归档 / 删除 / 退出 -->
         <div v-if="manageMode"
-          class="mb-[10px] flex items-center gap-[10px] rounded-[var(--r-card)] border border-hairline bg-subtle px-[12px] py-[8px]">
-          <label class="flex cursor-pointer items-center gap-[6px] text-[12px] text-1" @click.prevent="toggleSelectAll">
+          class="mb-[var(--pad-panel-sm)] flex items-center gap-[var(--pad-panel-sm)] rounded-[var(--r-card)] border border-hairline bg-subtle px-[var(--pad-panel-md)] py-[8px]">
+          <label class="flex cursor-pointer items-center gap-[var(--pad-chip)] text-[12px] text-1" @click.prevent="toggleSelectAll">
             <input type="checkbox" class="h-[14px] w-[14px] cursor-pointer accent-[var(--surface-inverse)]"
               :checked="allSelected" />
             {{ t('workspace.manage.selectAll') }}
@@ -925,7 +947,7 @@ function setFilter(value: WorkflowType | 'all'): void {
 
         <div v-if="rows.length" class="overflow-hidden  rounded-[var(--r-card)] bg-surface">
           <div v-for="item in rows" :key="item.id"
-            class="grid items-center gap-[12px] min-h-[52px] border-b px-[12px] py-[8px] transition-colors duration-[var(--t-fast)] [border-bottom-color:var(--border-subtle)] hover:bg-subtle last:border-b-0"
+            class="grid items-center gap-[var(--pad-panel-md)] min-h-[52px] border-b px-[var(--pad-panel-md)] py-[8px] transition-colors duration-[var(--t-fast)] [border-bottom-color:var(--border-subtle)] hover:bg-subtle last:border-b-0"
             :class="[
               item.archived && 'opacity-[0.55]',
               manageMode
@@ -937,7 +959,7 @@ function setFilter(value: WorkflowType | 'all'): void {
                 :checked="selectedIds.includes(item.id)" @change="toggleSelect(item.id)" />
             </span>
             <span
-              class="inline-flex h-[24px] w-fit items-center whitespace-nowrap rounded-[var(--r-chip)] bg-subtle px-[10px] text-[11px] font-500 text-2"
+              class="inline-flex h-[24px] w-fit items-center whitespace-nowrap rounded-[var(--r-chip)] bg-subtle px-[var(--pad-panel-sm)] text-[11px] font-500 text-2"
               :title="glowReason(item.id)
                 ? `${TYPE_META[item.type].hint} · ${t(glowReason(item.id) === 'afterglow' ? 'workspace.workflows.recentlyRan' : 'workspace.workflows.runningNow')}`
                 : TYPE_META[item.type].hint">
@@ -966,7 +988,7 @@ function setFilter(value: WorkflowType | 'all'): void {
                 <template v-else>
                   {{ t('workspace.workflows.noTarget', { count: item.nodeCount }) }}
                 </template>
-                <span v-if="item.tags.length" class="ml-[6px] text-3">
+                <span v-if="item.tags.length" class="ml-[var(--pad-chip)] text-3">
                   · {{item.tags.slice(0, 3).map((tag) => `#${tag}`).join(' ')}}<template v-if="item.tags.length > 3">
                     +{{ item.tags.length - 3 }}</template>
                 </span>
@@ -1000,7 +1022,7 @@ function setFilter(value: WorkflowType | 'all'): void {
               </span>
             </div>
 
-            <div class="flex min-w-0 flex-row items-center gap-[6px]">
+            <div class="flex min-w-0 flex-row items-center gap-[var(--pad-chip)]">
               <template v-if="item.lastRun">
                 <UiBadge size="sm"
                   :tone="item.lastRun.status === 'success' ? 'success' : item.lastRun.status === 'failed' ? 'danger' : 'neutral'">
@@ -1053,7 +1075,7 @@ function setFilter(value: WorkflowType | 'all'): void {
         <UiField :label="t('workspace.templates.title')" :hint="t('workspace.templates.hint')">
           <div class="grid grid-cols-3 gap-[8px]">
             <UiButton v-for="tpl in TEMPLATES" :key="tpl.id" variant="bare" :loading="creating"
-              class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[10px] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--surface-inverse)]"
+              class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel-sm)] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--surface-inverse)]"
               @click="createFromTemplate(tpl)">
               <UiIcon :name="tpl.icon" class="text-[var(--icon-lg)]" />
               <span class="text-[12px] font-700">{{ t(`workspace.templates.${tpl.key}.name`) }}</span>
@@ -1062,7 +1084,7 @@ function setFilter(value: WorkflowType | 'all'): void {
           </div>
         </UiField>
 
-        <div class="flex items-center gap-[10px]">
+        <div class="flex items-center gap-[var(--pad-panel-sm)]">
           <span class="h-[1px] flex-1 bg-[var(--border-subtle)]" />
           <span class="text-[11px] text-3">{{ t('workspace.templates.orCustom') }}</span>
           <span class="h-[1px] flex-1 bg-[var(--border-subtle)]" />
@@ -1076,7 +1098,7 @@ function setFilter(value: WorkflowType | 'all'): void {
         <UiField :label="t('workspace.dialogs.type')">
           <div class="grid grid-cols-3 gap-[8px]">
             <UiButton v-for="(meta, key) in TYPE_META" :key="key" variant="bare"
-              class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[10px] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)]"
+              class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel-sm)] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)]"
               :class="form.type === key && '!border-[var(--surface-inverse)] text-1 [box-shadow:0_0_0_1px_var(--surface-inverse)]'"
               @click="form.type = key as WorkflowType">
               <UiIcon :name="meta.icon" class="text-[var(--icon-lg)]" />

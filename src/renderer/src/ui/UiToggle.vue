@@ -24,7 +24,7 @@ function toggle(): void {
 </script>
 
 <template>
-  <div class="ui-toggle-wrap no-drag inline-flex flex-none items-center gap-[6px]">
+  <div class="ui-toggle-wrap no-drag inline-flex flex-none items-center gap-[var(--pad-chip)]">
     <ToggleSwitch
       class="ui-toggle flex-none"
       :model-value="!!modelValue"

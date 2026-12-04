@@ -90,7 +90,7 @@ function toggleRow(event: { data: Record<string, unknown> }): void {
     @close="emit('close')"
   >
     <div v-if="rows.length" class="flex flex-col gap-[8px]">
-      <div class="flex flex-wrap items-center gap-[6px]">
+      <div class="flex flex-wrap items-center gap-[var(--pad-chip)]">
         <UiSelect
           v-if="sources.length > 1"
           class="w-[240px]"
@@ -124,7 +124,7 @@ function toggleRow(event: { data: Record<string, unknown> }): void {
           size="small"
           scrollable
           scroll-height="56vh"
-          class="!border-0 [&_.p-datatable-header-cell]:!border-b [&_.p-datatable-header-cell]:!border-hairline [&_.p-datatable-header-cell]:!bg-subtle [&_.p-datatable-header-cell]:!px-[10px] [&_.p-datatable-header-cell]:!py-[7px] [&_.p-datatable-header-cell]:!text-left [&_.p-datatable-header-cell]:!text-[11px] [&_.p-datatable-header-cell]:!font-600 [&_.p-datatable-header-cell]:!text-[var(--text-secondary)] [&_.p-datatable-tbody>tr]:cursor-pointer [&_.p-datatable-tbody>tr:hover]:!bg-subtle [&_.p-datatable-tbody>tr>td]:!border-b [&_.p-datatable-tbody>tr>td]:!border-hairline [&_.p-datatable-tbody>tr>td]:!px-[10px] [&_.p-datatable-tbody>tr>td]:!py-[7px] [&_.p-datatable-tbody>tr>td]:!text-[11px] [&_.p-datatable-tbody>tr>td]:!text-[var(--text-secondary)] [&_.p-datatable-row-expansion>td]:!p-0"
+          class="!border-0 [&_.p-datatable-header-cell]:!border-b [&_.p-datatable-header-cell]:!border-hairline [&_.p-datatable-header-cell]:!bg-subtle [&_.p-datatable-header-cell]:!px-[var(--pad-panel-sm)] [&_.p-datatable-header-cell]:!py-[7px] [&_.p-datatable-header-cell]:!text-left [&_.p-datatable-header-cell]:!text-[11px] [&_.p-datatable-header-cell]:!font-600 [&_.p-datatable-header-cell]:!text-[var(--text-secondary)] [&_.p-datatable-tbody>tr]:cursor-pointer [&_.p-datatable-tbody>tr:hover]:!bg-subtle [&_.p-datatable-tbody>tr>td]:!border-b [&_.p-datatable-tbody>tr>td]:!border-hairline [&_.p-datatable-tbody>tr>td]:!px-[var(--pad-panel-sm)] [&_.p-datatable-tbody>tr>td]:!py-[7px] [&_.p-datatable-tbody>tr>td]:!text-[11px] [&_.p-datatable-tbody>tr>td]:!text-[var(--text-secondary)] [&_.p-datatable-row-expansion>td]:!p-0"
           @row-click="toggleRow"
         >
           <Column
@@ -150,7 +150,7 @@ function toggleRow(event: { data: Record<string, unknown> }): void {
             </template>
           </Column>
           <template #expansion="{ data }">
-            <div class="max-h-[260px] overflow-auto bg-[var(--surface-sunken)] px-[10px] py-[8px]">
+            <div class="max-h-[260px] overflow-auto bg-[var(--surface-sunken)] px-[var(--pad-panel-sm)] py-[8px]">
               <JsonTree :data="data" :expand-depth="2" />
             </div>
           </template>

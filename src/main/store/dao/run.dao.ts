@@ -8,6 +8,7 @@ import type {
   TriggerType
 } from '@shared/types'
 import { getDb } from '../db'
+import type BetterSqlite3 from 'better-sqlite3'
 import { newId, nowIso } from '../../utils/id'
 import { LOG_PAYLOAD_LIMIT } from '../../engine/log-truncate'
 
@@ -55,6 +56,23 @@ function safeParse<T>(raw: string | null, fallback: T): T {
   } catch {
     return fallback
   }
+}
+
+/**
+ * prepared statement 缓存：db 是进程级单例（db.ts），同一条 SQL 反复 prepare 纯浪费。
+ * 事件批（200ms 一次）与资源采样（3s 一次）是最高频调用点。
+ */
+const stmtCache = new Map<string, BetterSqlite3.Statement>()
+
+function cachedPrepare<Bind extends unknown[], Row = unknown>(
+  sql: string
+): BetterSqlite3.Statement<Bind, Row> {
+  let stmt = stmtCache.get(sql) as BetterSqlite3.Statement<Bind, Row> | undefined
+  if (!stmt) {
+    stmt = getDb().prepare<Bind, Row>(sql)
+    stmtCache.set(sql, stmt as BetterSqlite3.Statement)
+  }
+  return stmt
 }
 
 function mapRun(row: RunRow): RunRecord {
@@ -222,7 +240,9 @@ export const runDao = {
   ): void {
     if (!events.length) return
     const db = getDb()
-    const stmt = db.prepare(
+    const stmt = cachedPrepare<
+      [string, string, string | null, string, string, string | null, string | null, string, number | null]
+    >(
       `INSERT INTO run_node_event
          (run_id, node_key, node_name, event, status, message, payload_json, ts, duration_ms)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -252,12 +272,13 @@ export const runDao = {
     memoryMb: number
     browserCount: number
   }): void {
-    getDb()
-      .prepare(
-        `INSERT OR REPLACE INTO run_sample (run_id, ts, cpu, memory_mb, browser_count)
-         VALUES (?, ?, ?, ?, ?)`
-      )
-      .run(sample.runId, sample.ts, sample.cpu, sample.memoryMb, sample.browserCount)
+    cachedPrepare<
+      [string, string, number, number, number],
+      unknown
+    >(
+      `INSERT OR REPLACE INTO run_sample (run_id, ts, cpu, memory_mb, browser_count)
+       VALUES (?, ?, ?, ?, ?)`
+    ).run(sample.runId, sample.ts, sample.cpu, sample.memoryMb, sample.browserCount)
   },
 
   /** 采样的读取上限：一张图 400 个点足够画曲线，历史超长运行不必全量取回 */

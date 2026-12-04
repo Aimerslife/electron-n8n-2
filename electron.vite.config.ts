@@ -20,7 +20,9 @@ export default defineConfig({
           index: resolve('src/main/index.ts'),
           // 启动期 VACUUM worker：独立 bundle，避免 Vite 的浏览器 worker 插件
           // 把 node:module / better-sqlite3 当成浏览器模块外置掉
-          'db-maintenance.worker': resolve('src/main/store/db-maintenance.worker.ts')
+          'db-maintenance.worker': resolve('src/main/store/db-maintenance.worker.ts'),
+          // 表格数据解析 worker（xlsx dense 解析 + mtime 缓存，看板/引擎取数不阻塞主进程）
+          'tabular.worker': resolve('src/main/services/tabular.worker.ts')
         }
       }
     }
@@ -50,7 +52,9 @@ export default defineConfig({
       // 少了这个插件运行时会直接 ReferenceError。
       AutoImport({
         imports: ['vue', 'vue-router', 'pinia', '@vueuse/core'],
-        dts: 'src/renderer/src/auto-imports.d.ts',
+        // 绝对路径：dts 相对路径会按 renderer root（src/renderer）解析，
+        // 曾经把生成物写到 src/renderer/src/renderer/src/ 嵌套目录（2026-12-03 清理）
+        dts: resolve('src/renderer/src/auto-imports.d.ts'),
         vueTemplate: true
       })
     ],

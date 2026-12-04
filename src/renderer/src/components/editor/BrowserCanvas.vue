@@ -26,7 +26,7 @@ const props = defineProps<{
   runId?: string | null
 }>()
 const emit = defineEmits<{
-  action: [payload: { kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'; element: PickedElement }]
+  action: [payload: { kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait' | 'exists'; element: PickedElement }]
   /** 普通点击（非拾取模式）后上报视口坐标：父层用它反查命中的流程节点 */
   locate: [point: { x: number; y: number }]
 }>()
@@ -135,13 +135,17 @@ onBeforeUnmount(() => {
 })
 
 /* ---------------- 拾取 ---------------- */
-/** 顶部只保留「拾取元素」：浏览器由页面编辑器启动，未启动时点击给出报错提示 */
-function togglePick(): void {
-  if (!store.connected) {
+/**
+ * 顶部只保留「拾取元素」。
+ * 测试运行失败/停止时 run:end 可能还没到、编辑器会话尚未建立：
+ * 先把最近一次运行会话转成可交互预览，再进入拾取，而不是让用户先手动启动浏览器。
+ */
+async function togglePick(): Promise<void> {
+  if (!store.connected && !(await store.adoptLastRunSession())) {
     ui.toast(t('editor.browser.notStartedTitle'), 'danger', t('editor.browser.startFirst'))
     return
   }
-  store.setPicking(!store.picking)
+  await store.setPicking(!store.picking)
 }
 
 async function close(): Promise<void> {
@@ -365,7 +369,7 @@ const ui = useUiStore()
 <template>
   <section class="flex flex-1 min-w-0 min-h-0 flex-col">
     <!-- 工具条 -->
-    <header class="flex h-[40px] flex-none items-center gap-[6px] border-b border-hairline bg-surface px-[10px]">
+    <header class="flex h-[40px] flex-none items-center gap-[var(--pad-chip)] border-b border-hairline bg-surface px-[var(--pad-panel-sm)]">
       <UiIconButton
         icon="arrow-left"
         size="sm"
@@ -383,7 +387,7 @@ const ui = useUiStore()
 
       <InputText
         v-model="urlDraft"
-        class="!h-[var(--h-input-sm)] w-full max-w-[420px] !flex-1 !rounded-[var(--r-input)] !border !border-hairline !bg-[var(--surface-sunken)] !px-[10px] !font-[var(--font-mono)] !text-[var(--fs-control-sm)] !text-1"
+        class="!h-[var(--h-input-sm)] w-full max-w-[420px] !flex-1 !rounded-[var(--r-input)] !border !border-hairline !bg-[var(--surface-sunken)] !px-[var(--pad-panel-sm)] !font-[var(--font-mono)] !text-[var(--fs-control-sm)] !text-1"
         spellcheck="false"
         placeholder="https://"
         :disabled="!store.connected"
@@ -399,7 +403,7 @@ const ui = useUiStore()
         @click="shotsOpen = !shotsOpen"
       >
         {{ shotsOpen ? t('editor.browser.liveView') : t('editor.browser.shots') }}
-        <span v-if="!shotsOpen && runShots.length" class="ml-[4px] font-[var(--font-mono)] text-[10.5px] text-3">{{ runShots.length }}</span>
+        <span v-if="!shotsOpen && runShots.length" class="ml-[4px] font-[var(--font-mono)] text-[11px] text-3">{{ runShots.length }}</span>
       </UiButton>
 
       <span class="flex-1" />
@@ -466,7 +470,7 @@ const ui = useUiStore()
       @mousedown.capture="focusProxy"
     >
       <!-- 视图②：运行过程。点一张卡片 = 回到浏览器视图并展示该节点的画面 -->
-      <div v-if="shotsOpen" class="grid w-full content-start gap-[12px] overflow-auto p-[16px] grid-cols-[repeat(auto-fill,minmax(190px,1fr))]">
+      <div v-if="shotsOpen" class="grid w-full content-start gap-[var(--pad-panel-md)] overflow-auto p-[16px] grid-cols-[repeat(auto-fill,minmax(190px,1fr))]">
         <p v-if="!runShots.length" class="col-span-full m-0 px-0 py-[24px] text-center text-[11px] text-3">{{ t('editor.browser.shotsEmpty') }}</p>
         <UiButton
           v-for="shot in runShots"
@@ -480,7 +484,7 @@ const ui = useUiStore()
           <img :src="shot.dataUrl" alt="" class="block h-[108px] w-full rounded-[var(--r-field)] bg-[var(--surface-sunken)] object-cover [object-position:top_left]" draggable="false" />
           <span class="mt-[3px] flex items-center justify-between gap-[4px]">
             <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] text-2">{{ shot.nodeName }}</span>
-            <span class="flex-none font-[var(--font-mono)] text-[10px] text-3">{{ shot.durationMs }}ms</span>
+            <span class="flex-none font-[var(--font-mono)] text-[11px] text-3">{{ shot.durationMs }}ms</span>
           </span>
           <span
             class="absolute right-[6px] top-[6px] h-[6px] w-[6px] rounded-full [box-shadow:0_0_0_1px_var(--surface-panel)]"
@@ -494,7 +498,7 @@ const ui = useUiStore()
         <img
           v-if="shownFrame"
           ref="frameEl"
-          class="block max-h-full max-w-full select-none border border-hairline rounded-[var(--r-card)] bg-surface object-contain"
+          class="board-frame-border block max-h-full max-w-full select-none border border-hairline rounded-[var(--r-card)] bg-surface object-contain"
           :class="store.mirroring && !activeShot && 'pointer-events-none cursor-default'"
           :src="shownFrame"
           draggable="false"
@@ -530,7 +534,7 @@ const ui = useUiStore()
       <!-- 回看角标：独立于上面的分支链，明确「现在看的不是实时画面」 -->
       <div
         v-if="activeShot && !shotsOpen"
-        class="absolute left-[10px] top-[10px] inline-flex max-w-[calc(100%-20px)] items-center gap-[6px] rounded-[var(--r-chip)] border border-hairline bg-surface px-[6px] py-[3px] pl-[8px] text-[11px] text-2 shadow-[var(--shadow-2)]"
+        class="absolute left-[10px] top-[10px] inline-flex max-w-[calc(100%-20px)] items-center gap-[var(--pad-chip)] rounded-[var(--r-chip)] border border-hairline bg-surface px-[var(--pad-chip)] py-[3px] pl-[8px] text-[11px] text-2 shadow-[var(--shadow-2)]"
       >
         <UiIcon name="camera" />
         <span class="max-w-[160px] overflow-hidden text-ellipsis whitespace-nowrap font-500 text-1">{{ activeShot.nodeName }}</span>
@@ -580,7 +584,7 @@ const ui = useUiStore()
       <Transition name="slide-up">
         <div
           v-if="store.picked && store.picking"
-          class="absolute z-[var(--z-popover)] flex items-center gap-[4px] rounded-[var(--r-inner)] bg-[var(--surface-inverse)] px-[6px] py-[4px] text-[var(--text-inverse)] shadow-[var(--shadow-float)]"
+          class="absolute z-[var(--z-popover)] flex items-center gap-[4px] rounded-[var(--r-inner)] bg-[var(--surface-inverse)] px-[var(--pad-chip)] py-[4px] text-[var(--text-inverse)] shadow-[var(--shadow-float)]"
           :style="actionBarStyle"
         >
           <span class="max-w-[140px] overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] opacity-80">{{
@@ -598,7 +602,7 @@ const ui = useUiStore()
           </span>
           <span
             v-if="store.picked.framePath.length"
-            class="rounded-full bg-white/16 px-[6px] py-[1px] font-[var(--font-mono)] text-[10px] tracking-[0.02em]"
+            class="rounded-full bg-white/16 px-[var(--pad-chip)] py-[1px] font-[var(--font-mono)] text-[11px] tracking-[0.02em]"
             :title="`iframe: ${store.picked.framePath.join(' >> ')}`"
           >
             iframe
@@ -619,13 +623,16 @@ const ui = useUiStore()
           <UiButton variant="bare" class="h-[24px] cursor-pointer rounded-[var(--r-btn)] px-[9px] text-[11px] font-500 text-inherit transition-colors duration-[var(--t-fast)] hover:[background:color-mix(in_srgb,currentColor_22%,transparent)]" @click="emit('action', { kind: 'wait', element: store.picked! })">
             {{ t('editor.browser.actions.wait') }}
           </UiButton>
+          <UiButton variant="bare" class="h-[24px] cursor-pointer rounded-[var(--r-btn)] px-[9px] text-[11px] font-500 text-inherit transition-colors duration-[var(--t-fast)] hover:[background:color-mix(in_srgb,currentColor_22%,transparent)]" @click="emit('action', { kind: 'exists', element: store.picked! })">
+            {{ t('editor.browser.actions.exists') }}
+          </UiButton>
         </div>
       </Transition>
 
       <!-- 拾取提示条 -->
       <div
         v-if="store.picking"
-        class="absolute bottom-[12px] left-1/2 flex -translate-x-1/2 items-center gap-[6px] whitespace-nowrap rounded-[var(--r-card)] bg-[var(--surface-inverse)] px-[12px] py-[6px] text-[11px] text-[var(--text-inverse)] shadow-[var(--shadow-float)]"
+        class="absolute bottom-[12px] left-1/2 flex -translate-x-1/2 items-center gap-[var(--pad-chip)] whitespace-nowrap rounded-[var(--r-card)] bg-[var(--surface-inverse)] px-[var(--pad-panel-md)] py-[var(--pad-chip)] text-[11px] text-[var(--text-inverse)] shadow-[var(--shadow-float)]"
       >
         <UiIcon name="bullseye" />
         <span>{{ t('editor.browser.pickHint') }}</span>
@@ -646,7 +653,7 @@ const ui = useUiStore()
     </div>
 
     <!-- 状态行 -->
-    <footer v-if="store.statuses.length" class="flex h-[26px] flex-none items-center gap-[10px] border-t border-hairline bg-surface px-[10px] text-[11px]">
+    <footer v-if="store.statuses.length" class="flex h-[26px] flex-none items-center gap-[var(--pad-panel-sm)] border-t border-hairline bg-surface px-[var(--pad-panel-sm)] text-[11px]">
       <span
         v-for="(line, index) in store.statuses.slice(-1)"
         :key="index"

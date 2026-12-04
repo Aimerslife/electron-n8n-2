@@ -31,8 +31,7 @@
      lucide 是 24px 网格 + 2px 描边：缩到 13px 时描边只剩 ~1.08px，再小就会出现「灰糊」。
      Aura 规范：图标 16–20px。12px 作为本应用的可读下限保留。
      控件整体缩一档后，图标同步下调 1px，避免「图标比文字大一号」。 */
-  --icon-xs: 12px;
-  --icon-sm: 12px;
+  --icon-xs: 12px; /* 12px 是本应用可读下限，原 --icon-sm 与 xs 同值已并入 */
   --icon-md: 14px;
   --icon-lg: 16px;
   --icon-xl: 18px;
@@ -70,12 +69,17 @@
   --pad-panel: 16px;
   --pad-panel-lg: 20px;
   --gutter-panel: 16px;
+  /* 高频小档内距（模板里 ≥39 处的任意值收敛到令牌） */
+  --pad-chip: 6px; /* 芯片 / 徽标内距 */
+  --pad-panel-sm: 10px; /* 紧凑面板 / 行内距 */
+  --pad-panel-md: 12px;
+  --pad-row: 14px; /* 行内距档 */
 
-  /* ---- 圆角阶梯（Aura 固定六档） ---- */
+  /* ---- 圆角阶梯（Aura 固定六档；--r-input 5px 是用户指定的阶梯外例外） ---- */
   --r-xs: 4px; /* 气泡尾巴、柱状图顶端 */
   --r-chip: 6px; /* 芯片 / 标签 / 轨道内的激活段 */
   --r-field: 8px; /* 下拉 / 导航行 / 图标块 / 内嵌徽标 */
-  --r-input: 5px; /* 输入框圆角（用户指定 5px） */
+  --r-input: 5px; /* 输入框圆角（用户指定 5px，阶梯外例外） */
   --r-btn: 12px; /* 所有按钮（用户指定 12px） */
   --r-inner: 10px; /* 拖放区 / 缩略图 / 内嵌容器 */
   --r-card: 12px; /* 卡片 / 面板 / 产品标识块 */
@@ -96,6 +100,11 @@
   --z-popover: 40;
   --z-dialog: 50;
   --z-toast: 60;
+  /* 全屏之上的覆盖层阶梯（数值沿用历史魔法数，收敛进令牌统一管理） */
+  --z-fullscreen: 80; /* 全屏时浮动的窗口控制按钮 */
+  --z-modal: 90; /* 全屏遮罩类（命令面板） */
+  --z-aside: 1180; /* 右侧滑出助手面板 */
+  --z-tooltip: 1300; /* 全局 tooltip，恒在最顶 */
 
   /* ---- 数据可视化（Aura 限定五色，不用于 chrome） ---- */
   --viz-slate-dark: #94a3b8; /* 堆叠柱下层 / 主序列 */
@@ -103,6 +112,12 @@
   --viz-amber: #f59e0b;
   --viz-green: #22c55e;
   --viz-teal: #14b8a6;
+
+  /* ---- Lab 实验室页特效光（装饰光效专用，不参与主题换肤，各主题取值一致） ---- */
+  --lab-glow-warm: #ffb46b; /* 暖光主色：lit 面板染色 */
+  --lab-glow-core: #fffdf5; /* 灯芯中心白 */
+  --lab-glow-core-2: #ffe9c2; /* 灯芯外圈 */
+  --lab-glow-mote: #ffd9a8; /* 浮尘粒子 */
 
   /* ---- DOM 结构树：元素类型识别色（只用于节点左侧色条与标签 tint） ---- */
   --dom-el-root: #6366f1; /* html / head / body 等骨架与文档头 */
@@ -127,6 +142,21 @@
   --node-cat-asset: #ec4899; /* 截图 / 下载 */
   --node-cat-flow: #8b5cf6; /* 分支 / 循环 / 工作流引用 */
   --node-cat-data: #6366f1; /* 数据源 / 脚本 / 请求 */
+
+  /* ---- 聊天功能流卡：类型识别色（卡片描边 border + 图标徽章底 tint + 类型字色） ----
+     soft 卡底 = tint 与面板色的 color-mix，不单独立 token */
+  --cat-page: #0f766e;
+  --cat-page-tint: #dff2ee;
+  --cat-page-border: #7cc4bc;
+  --cat-http: #1d4ed8;
+  --cat-http-tint: #e2eafc;
+  --cat-http-border: #93aedb;
+  --cat-script: #6d28d9;
+  --cat-script-tint: #ece5f9;
+  --cat-script-border: #b8a7dd;
+  --cat-control: #b45309; /* 控制流（循环 / 条件）琥珀 */
+  --cat-control-tint: #f3e8cf;
+  --cat-control-border: #dcc38f;
 }
 
 /* ================================================================== */
@@ -209,11 +239,19 @@
   --state-idle-tint: #f1f5f9;
   --state-idle-text: #475569;
 
-  /* 兼容旧语义名 */
-  --state-running-soft: var(--state-running-tint);
-  --state-success-soft: var(--state-success-tint);
-  --state-warning-soft: var(--state-warning-tint);
-  --state-danger-soft: var(--state-danger-tint);
+  /* 聊天功能流卡类型色（亮色 = 原聊天页手写色收编；暗色主题在文件末尾覆写） */
+  --cat-page: #0f766e;
+  --cat-page-tint: #dff2ee;
+  --cat-page-border: #7cc4bc;
+  --cat-http: #1d4ed8;
+  --cat-http-tint: #e2eafc;
+  --cat-http-border: #93aedb;
+  --cat-script: #6d28d9;
+  --cat-script-tint: #ece5f9;
+  --cat-script-border: #b8a7dd;
+  --cat-control: #b45309;
+  --cat-control-tint: #f3e8cf;
+  --cat-control-border: #dcc38f;
 }
 
 /* ================================================================== */
@@ -488,8 +526,17 @@
   --state-idle-tint: rgba(148, 163, 184, 0.14);
   --state-idle-text: #cbd5e1;
 
-  --state-running-soft: var(--state-running-tint);
-  --state-success-soft: var(--state-success-tint);
-  --state-warning-soft: var(--state-warning-tint);
-  --state-danger-soft: var(--state-danger-tint);
+  /* 聊天功能流卡类型色：暗底上 tint 換半透明同色、border/字色统一提亮两档 */
+  --cat-page: #2dd4bf;
+  --cat-page-tint: rgba(45, 212, 191, 0.14);
+  --cat-page-border: rgba(45, 212, 191, 0.42);
+  --cat-http: #93c5fd;
+  --cat-http-tint: rgba(96, 165, 250, 0.14);
+  --cat-http-border: rgba(96, 165, 250, 0.42);
+  --cat-script: #c4b5fd;
+  --cat-script-tint: rgba(167, 139, 250, 0.14);
+  --cat-script-border: rgba(167, 139, 250, 0.42);
+  --cat-control: #fcd34d;
+  --cat-control-tint: rgba(251, 191, 36, 0.14);
+  --cat-control-border: rgba(251, 191, 36, 0.42);
 }

@@ -207,14 +207,14 @@ async function apply(): Promise<void> {
         <div class="truncate text-[11.5px] font-500 text-[var(--text-primary)]">
           {{ t('scheduleAdjust.title', { name }) }}
         </div>
-        <div class="mt-[2px] truncate font-[var(--font-mono)] text-[10px] text-[var(--text-tertiary)]"
+        <div class="mt-[2px] truncate font-[var(--font-mono)] text-[11px] text-[var(--text-tertiary)]"
           :title="cronExpr">
           {{ cnCron(cronExpr) }}
         </div>
       </div>
       <div class="flex flex-none items-center gap-[4px]">
         <button type="button"
-          class="inline-flex h-[22px] items-center gap-[4px] rounded-[var(--r-field)] border border-[var(--border-default)] px-[8px] text-[10px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          class="inline-flex h-[22px] items-center gap-[4px] rounded-[var(--r-field)] border border-[var(--border-default)] px-[8px] text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           :title="t('scheduleAdjust.openProjectTitle')"
           @click="emit('open', { projectId })">
           <UiIcon name="pencil" size="10" />
@@ -254,39 +254,39 @@ async function apply(): Promise<void> {
           :style="{ left: `${pctOf(shiftedPoints[0] ?? nowMs)}%` }" aria-hidden="true" />
       </div>
 
-      <div class="mt-[6px] flex min-h-[16px] flex-wrap items-center gap-x-[10px] gap-y-[2px]">
-        <span class="font-[var(--font-mono)] text-[10.5px]"
+      <div class="mt-[var(--pad-chip)] flex min-h-[16px] flex-wrap items-center gap-x-[var(--pad-panel-sm)] gap-y-[2px]">
+        <span class="font-[var(--font-mono)] text-[11px]"
           :class="delta === 0 ? 'text-[var(--text-tertiary)]' : 'text-[var(--state-warning)]'">
           {{ delta === 0 ? t('scheduleAdjust.dragHint') : t('scheduleAdjust.shiftLabel', { value: `${delta > 0 ? '+' : ''}${delta}` }) }}
         </span>
-        <span v-if="delta !== 0" class="truncate text-[10px] text-[var(--text-secondary)]" :title="previewExpr">
+        <span v-if="delta !== 0" class="truncate text-[11px] text-[var(--text-secondary)]" :title="previewExpr">
           {{ t('scheduleAdjust.newSchedule', { expr: cnCron(previewExpr) }) }}
         </span>
-        <span v-if="conflicts.length" class="text-[10px] text-[var(--state-danger)]">
+        <span v-if="conflicts.length" class="text-[11px] text-[var(--state-danger)]">
           {{ t('scheduleAdjust.conflictWarn', { names: conflicts.map((item) => item.name).join('、') }) }}
         </span>
-        <span v-else-if="delta !== 0" class="text-[10px] text-[var(--state-success)]">
+        <span v-else-if="delta !== 0" class="text-[11px] text-[var(--state-success)]">
           {{ t('scheduleAdjust.separated') }}
         </span>
       </div>
 
-      <p v-if="error" class="m-0 mt-[4px] text-[10px] text-[var(--state-danger)]">{{ error }}</p>
+      <p v-if="error" class="m-0 mt-[4px] text-[11px] text-[var(--state-danger)]">{{ error }}</p>
 
-      <div class="mt-[8px] flex items-center justify-end gap-[6px]">
+      <div class="mt-[8px] flex items-center justify-end gap-[var(--pad-chip)]">
         <button type="button"
-          class="inline-flex h-[24px] items-center rounded-[var(--r-field)] border border-[var(--border-default)] px-[10px] text-[10.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+          class="inline-flex h-[24px] items-center rounded-[var(--r-field)] border border-[var(--border-default)] px-[var(--pad-panel-sm)] text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
           :disabled="delta === 0 || applying" @click="delta = 0">
           {{ t('scheduleAdjust.reset') }}
         </button>
         <button type="button"
-          class="inline-flex h-[24px] items-center gap-[4px] rounded-[var(--r-field)] border border-transparent bg-[var(--surface-inverse)] px-[10px] text-[10.5px] text-[var(--text-inverse)] transition-[filter] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+          class="inline-flex h-[24px] items-center gap-[4px] rounded-[var(--r-field)] border border-transparent bg-[var(--surface-inverse)] px-[var(--pad-panel-sm)] text-[11px] text-[var(--text-inverse)] transition-[filter] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
           :disabled="delta === 0 || applying" @click="apply">
           {{ applying ? t('scheduleAdjust.applying') : t('scheduleAdjust.apply') }}
         </button>
       </div>
     </template>
 
-    <p v-else class="m-0 mt-[6px] text-[10.5px] text-[var(--text-tertiary)]">
+    <p v-else class="m-0 mt-[var(--pad-chip)] text-[11px] text-[var(--text-tertiary)]">
       {{ t('scheduleAdjust.notShiftable') }}
     </p>
   </div>

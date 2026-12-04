@@ -152,14 +152,76 @@ function cssPathFromSegments(segments: PickedElementInfo['segments']): string {
   return parts.join(' > ')
 }
 
-function xpathFromSegments(segments: PickedElementInfo['segments']): string {
-  const parts = segments.map((segment) => {
-    if (segment.id && isStableId(segment.id)) {
-      return `*[@id="${segment.id}"]`
-    }
-    return `${segment.tag}[${segment.nth}]`
+/** XPath 字符串字面量：单引号优先，两边都有时用 concat 拼 */
+function xpathLiteral(value: string): string {
+  if (!value.includes("'")) return `'${value}'`
+  if (!value.includes('"')) return `"${value}"`
+  const parts: string[] = []
+  value.split("'").forEach((piece, index) => {
+    if (index > 0) parts.push('"' + "'" + '"')
+    parts.push(`'${piece}'`)
   })
+  return `concat(${parts.join(', ')})`
+}
+
+/** 与 picker-script 的 stableClasses 同口径：过滤 CSS-in-JS 随机类名 */
+function isStableClass(name: string): boolean {
+  return /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(name) && name.length <= 40 && !/[0-9a-f]{6,}/i.test(name)
+}
+
+function classPredicate(name: string): string {
+  return `contains(concat(' ', normalize-space(@class), ' '), ' ${name} ')`
+}
+
+/**
+ * 一段 XPath：id → class/属性锚点 → 同标签兄弟序号（最后的兜底）。
+ * 有锚点时不再附加 [nth]：锚点本身已界定元素，带上序号只会让插入兄弟节点时整体失效。
+ */
+function xpathStep(
+  segment: PickedElementInfo['segments'][number],
+  leaf: boolean,
+  attributes: Record<string, string>
+): string {
+  if (segment.id && isStableId(segment.id)) return `*[@id=${xpathLiteral(segment.id)}]`
+  const tests: string[] = []
+  for (const cls of (segment.classes ?? []).filter(isStableClass).slice(0, 2)) {
+    tests.push(classPredicate(cls))
+  }
+  if (leaf) {
+    for (const key of ['data-testid', 'data-test', 'name', 'placeholder', 'aria-label', 'role', 'type']) {
+      const value = attributes[key]
+      if (value) tests.push(`@${key}=${xpathLiteral(value)}`)
+    }
+  }
+  const tag = /^[a-zA-Z][\w-]*$/.test(segment.tag) ? segment.tag : '*'
+  return tests.length ? `${tag}[${tests.join(' and ')}]` : `${tag}[${segment.nth}]`
+}
+
+/** 相对 XPath：祖先用稳定类名锚定，叶子额外用 name/placeholder 等属性锚定 */
+function xpathFromSegments(info: PickedElementInfo): string {
+  if (!info.segments.length) return ''
+  const last = info.segments.length - 1
+  const parts = info.segments.map((segment, index) =>
+    xpathStep(segment, index === last, info.attributes)
+  )
   return `//${parts.join('/')}`
+}
+
+/**
+ * 绝对 XPath：直接用拾取脚本回传的 treePath（/html[1]/body[1]/...）。
+ * segments 最多 12 段，深层元素会被截成「//div[1]」这种任意起点；
+ * treePath 没有这个上限，能避免半截路径匹配到页面别处的同构节点。
+ */
+function xpathFromTreePath(info: PickedElementInfo): string {
+  const tree = (info.treePath ?? '').trim()
+  if (!/^\/html\[1\]/i.test(tree)) return ''
+  const segments = tree.split('/').filter(Boolean)
+  if (!segments.length) return ''
+  const leaf = info.segments[info.segments.length - 1]
+  if (leaf && /^[a-zA-Z][\w-]*\[\d+\]$/.test(segments[segments.length - 1])) {
+    segments[segments.length - 1] = xpathStep(leaf, true, info.attributes)
+  }
+  return `/${segments.join('/')}`
 }
 
 async function backtest(
@@ -179,6 +241,14 @@ export interface GeneratedSelector {
   recommended: SelectorCandidate
   confidence: number
   describe: string
+}
+
+/** 候选是否带语义/属性锚点：排序时优先于纯 nth 结构路径 */
+function hasSemanticAnchor(selector: string): boolean {
+  if (selector.startsWith('xpath=')) {
+    return /\[@(?:id|name|placeholder|aria-label|role|data-[^=\]]+)=|contains\(@class/i.test(selector)
+  }
+  return /^\[data-|^role=|^#|^text=|\[[a-z-]+=|\.[a-zA-Z_-]/i.test(selector)
 }
 
 export async function generateSelectors(
@@ -215,11 +285,25 @@ export async function generateSelectors(
     drafts.push({ strategy: 'text', selector: `text="${escapeAttribute(shortText)}"` })
   }
 
+  // 叶子上的稳定属性：比 12 层 nth 路径稳得多，优先作为 CSS 候选参与回测
+  const anchorAttrs = ['data-testid', 'data-test', 'name', 'placeholder', 'aria-label', 'role']
+  for (const key of anchorAttrs) {
+    const value = info.attributes[key]
+    if (value) {
+      drafts.push({
+        strategy: 'css',
+        selector: `${info.tag}[${key}="${escapeAttribute(value)}"]`
+      })
+    }
+  }
+
   const cssPath = cssPathFromSegments(info.segments)
   if (cssPath) drafts.push({ strategy: 'css', selector: cssPath })
 
-  const xpath = xpathFromSegments(info.segments)
-  if (xpath) drafts.push({ strategy: 'xpath', selector: `xpath=${xpath}` })
+  // 两条 XPath：带锚点的相对路径 + 根节点的绝对路径（避免被 12 段截断成 //div[1]）
+  for (const xpath of [xpathFromSegments(info), xpathFromTreePath(info)]) {
+    if (xpath) drafts.push({ strategy: 'xpath', selector: `xpath=${xpath}` })
+  }
 
   const candidates: SelectorCandidate[] = []
   const seen = new Set<string>()
@@ -231,14 +315,25 @@ export async function generateSelectors(
     const { unique, valid } = await backtest(root, draft.selector)
     if (!valid) continue
 
-    let score = BASE_SCORE[draft.strategy]
+    const anchored = hasSemanticAnchor(draft.selector)
+    // 带 class / 属性锚点的结构路径按 CSS 基准对待；纯兄弟序仍是最低档
+    let score =
+      anchored && (draft.strategy === 'xpath' || draft.strategy === 'css')
+        ? Math.max(BASE_SCORE[draft.strategy], BASE_SCORE.css)
+        : BASE_SCORE[draft.strategy]
     if (unique) score = Math.min(0.99, score + 0.04)
     // 不唯一的高优先级策略要降权，让位给虽然「低级」但真正唯一的选择器
     else score *= 0.45
-    // 路径越深越脆
+
     if (draft.strategy === 'css' || draft.strategy === 'xpath') {
-      const depth = info.segments.length
-      score = Math.max(0.12, score - Math.max(0, depth - 2) * 0.05)
+      // 深度按选择器自身算：属性锚定候选不应被 12 段祖先链拖累
+      const depth =
+        draft.strategy === 'xpath'
+          ? draft.selector.replace(/^xpath=/, '').split('/').filter(Boolean).length
+          : draft.selector.split('>').length
+      score = Math.max(0.12, score - Math.max(0, depth - 2) * (anchored ? 0.01 : 0.05))
+      // 类名 / 属性锚点比纯兄弟序稳：回补一点分数，但仍低于语义策略
+      if (anchored) score = Math.min(0.99, score + 0.05)
     }
     // 靠兄弟序定位（:nth-of-type）的 CSS：前面插一个兄弟节点就整体偏移，比类名路径更脆
     if (draft.strategy === 'css' && draft.selector.includes(':nth-of-type(')) {
@@ -268,7 +363,13 @@ export async function generateSelectors(
     }
   }
 
-  candidates.sort((a, b) => Number(b.unique) - Number(a.unique) || b.score - a.score)
+  // 唯一性 → 是否带锚点 → 分数：纯 nth 结构路径即便唯一，也不该压过带语义锚点的候选
+  candidates.sort(
+    (a, b) =>
+      Number(b.unique) - Number(a.unique) ||
+      Number(hasSemanticAnchor(b.selector)) - Number(hasSemanticAnchor(a.selector)) ||
+      b.score - a.score
+  )
   const recommended = candidates[0]
   const label = shortText || info.attributes.placeholder || info.attributes['aria-label'] || ''
 

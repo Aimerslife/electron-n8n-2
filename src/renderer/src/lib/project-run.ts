@@ -9,13 +9,22 @@
  * 那些不是画布上的环节，必须过滤掉，否则面板里会凭空多出一堆行。
  */
 import type { InjectionKey } from 'vue'
-import type { NodeStatus, RunEvent, RunNodeEvent, RunRecord } from '@shared/types'
+import type { LoopItemSelection, NodeStatus, RunEvent, RunNodeEvent, RunRecord } from '@shared/types'
 
 /**
  * 节点卡「运行」按钮 → 编排页测试运行的桥。
  * Vue Flow 的自定义节点组件无法把事件 emit 到页面层，用 provide/inject 传递回调。
  */
-export const nodeRunKey: InjectionKey<(nodeKey: string) => void> = Symbol('node-run')
+export interface NodeRunResult {
+  ok: boolean
+  /** 成功受理的测试运行 runId：输出预览据此绑定本次运行 */
+  runId?: string
+  error?: string
+}
+
+export const nodeRunKey: InjectionKey<
+  (nodeKey: string, loopItem?: LoopItemSelection) => Promise<NodeRunResult>
+> = Symbol('node-run')
 
 export interface StepRunState {
   nodeKey: string

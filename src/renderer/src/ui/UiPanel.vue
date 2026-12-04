@@ -31,7 +31,7 @@ withDefaults(
     <header
       v-if="title || $slots.actions || $slots.header"
       class="flex flex-none items-center justify-between gap-[8px] border-b border-hairline"
-      :class="dense ? 'h-[38px] px-[12px]' : 'h-[44px] px-[var(--pad-panel)]'"
+      :class="dense ? 'h-[38px] px-[var(--pad-panel-md)]' : 'h-[44px] px-[var(--pad-panel)]'"
     >
       <slot name="header">
         <div class="flex min-w-0 items-center gap-[8px]">
@@ -43,11 +43,11 @@ withDefaults(
     </header>
     <div
       class="flex-1 min-h-0"
-      :class="[flush ? 'p-0' : dense ? 'p-[12px]' : 'p-[var(--pad-panel)]', scroll && 'overflow-auto']"
+      :class="[flush ? 'p-0' : dense ? 'p-[var(--pad-panel-md)]' : 'p-[var(--pad-panel)]', scroll && 'overflow-auto']"
     >
       <slot />
     </div>
-    <footer v-if="$slots.footer" class="flex-none border-t border-hairline px-[var(--pad-panel)] py-[12px]">
+    <footer v-if="$slots.footer" class="flex-none border-t border-hairline px-[var(--pad-panel)] py-[var(--pad-panel-md)]">
       <slot name="footer" />
     </footer>
   </section>

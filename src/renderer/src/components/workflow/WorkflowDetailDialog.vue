@@ -170,9 +170,9 @@ async function saveMeta(): Promise<void> {
 
     <div v-else-if="summary" class="flex max-h-[62vh] flex-col gap-[18px] overflow-y-auto pr-[2px]">
       <!-- 基本信息 + 标签编辑 -->
-      <section class="flex flex-col gap-[10px]">
+      <section class="flex flex-col gap-[var(--pad-panel-sm)]">
         <h4 class="m-0 text-[12px] font-600 text-1">{{ t('workspace.detail.info') }}</h4>
-        <dl class="m-0 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-x-[16px] gap-y-[10px]">
+        <dl class="m-0 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-x-[16px] gap-y-[var(--pad-panel-sm)]">
           <div>
             <dt class="text-[11px] text-3">{{ t('workspace.detail.target') }}</dt>
             <dd class="m-0 mt-[2px] break-all text-[12px] text-1">
@@ -191,7 +191,7 @@ async function saveMeta(): Promise<void> {
           </div>
           <div>
             <dt class="text-[11px] text-3">{{ t('workspace.detail.latestRun') }}</dt>
-            <dd class="m-0 mt-[2px] flex items-center gap-[6px] text-[12px] text-1">
+            <dd class="m-0 mt-[2px] flex items-center gap-[var(--pad-chip)] text-[12px] text-1">
               <template v-if="latest">
                 <UiBadge
                   size="sm"
@@ -223,26 +223,26 @@ async function saveMeta(): Promise<void> {
       </section>
 
       <!-- 运行统计 -->
-      <section class="flex flex-col gap-[10px]">
+      <section class="flex flex-col gap-[var(--pad-panel-sm)]">
         <h4 class="m-0 text-[12px] font-600 text-1">{{ t('workspace.detail.stats') }}</h4>
-        <div class="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-[10px]">
-          <div class="border border-hairline rounded-[var(--r-card)] bg-surface p-[10px]">
+        <div class="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-[var(--pad-panel-sm)]">
+          <div class="border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel-sm)]">
             <span class="block text-[11px] text-3">{{ t('workspace.detail.runCount') }}</span>
             <span class="block text-[18px] font-600 tabular text-1">{{ stat?.runCount ?? 0 }}</span>
           </div>
-          <div class="border border-hairline rounded-[var(--r-card)] bg-surface p-[10px]">
+          <div class="border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel-sm)]">
             <span class="block text-[11px] text-3">{{ t('workspace.detail.successRate') }}</span>
             <span class="block text-[18px] font-600 tabular text-1">
               {{ formatPercent(stat?.successRate ?? 0) }}
             </span>
           </div>
-          <div class="border border-hairline rounded-[var(--r-card)] bg-surface p-[10px]">
+          <div class="border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel-sm)]">
             <span class="block text-[11px] text-3">{{ t('workspace.detail.avgDuration') }}</span>
             <span class="block text-[18px] font-600 tabular text-1">
               {{ formatDuration(stat?.avgDurationMs ?? 0) }}
             </span>
           </div>
-          <div class="border border-hairline rounded-[var(--r-card)] bg-surface p-[10px]">
+          <div class="border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel-sm)]">
             <span class="block text-[11px] text-3">{{ t('workspace.detail.peakMemory') }}</span>
             <span class="block text-[18px] font-600 tabular text-1">
               {{ formatMemory(stat?.peakMemoryMb ?? 0) }}
@@ -265,7 +265,7 @@ async function saveMeta(): Promise<void> {
           <div
             v-for="record in runs"
             :key="record.id"
-            class="flex items-center gap-[10px] border-b px-[10px] py-[7px] text-[11px] last:border-b-0 [border-bottom-color:var(--border-subtle)]"
+            class="flex items-center gap-[var(--pad-panel-sm)] border-b px-[var(--pad-panel-sm)] py-[7px] text-[11px] last:border-b-0 [border-bottom-color:var(--border-subtle)]"
           >
             <UiBadge
               size="sm"
@@ -288,17 +288,17 @@ async function saveMeta(): Promise<void> {
       <section class="flex flex-col gap-[8px]">
         <h4 class="m-0 text-[12px] font-600 text-1">{{ t('workspace.detail.samples') }}</h4>
         <p class="m-0 text-[11px] leading-[1.5] text-3">{{ t('workspace.detail.samplesHint') }}</p>
-        <div class="grid gap-[10px] grid-cols-[repeat(auto-fit,minmax(280px,1fr))]">
-          <div class="flex min-w-0 flex-col gap-[6px]">
+        <div class="grid gap-[var(--pad-panel-sm)] grid-cols-[repeat(auto-fit,minmax(280px,1fr))]">
+          <div class="flex min-w-0 flex-col gap-[var(--pad-chip)]">
             <span class="text-[11px] font-600 text-2">{{ t('workspace.detail.inputSample') }}</span>
-            <div class="max-h-[220px] overflow-auto rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[10px] py-[8px]">
+            <div class="max-h-[220px] overflow-auto rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[var(--pad-panel-sm)] py-[8px]">
               <JsonTree v-if="inputSample !== null" :data="inputSample" :expand-depth="1" />
               <span v-else class="text-[11px] text-3">{{ t('workspace.detail.noSample') }}</span>
             </div>
           </div>
-          <div class="flex min-w-0 flex-col gap-[6px]">
+          <div class="flex min-w-0 flex-col gap-[var(--pad-chip)]">
             <span class="text-[11px] font-600 text-2">{{ t('workspace.detail.outputSample') }}</span>
-            <div class="max-h-[220px] overflow-auto rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[10px] py-[8px]">
+            <div class="max-h-[220px] overflow-auto rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[var(--pad-panel-sm)] py-[8px]">
               <JsonTree v-if="outputSample !== null" :data="outputSample" :expand-depth="1" />
               <span v-else class="text-[11px] text-3">{{ t('workspace.detail.noSample') }}</span>
             </div>

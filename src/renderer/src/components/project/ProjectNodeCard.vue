@@ -192,7 +192,7 @@ const trueHit = computed(() => branch.value !== 'false')
 
 <template>
   <div
-    class="group relative flex w-[236px] flex-col gap-[6px] border border-hairline rounded-[var(--r-card)] bg-surface pb-[9px] pl-[13px] pr-[10px] pt-[9px]"
+    class="group relative flex w-[236px] flex-col gap-[var(--pad-chip)] border border-hairline rounded-[var(--r-card)] bg-surface pb-[9px] pl-[13px] pr-[var(--pad-panel-sm)] pt-[9px]"
     :class="[
       BORDER_CLASS[data.status],
       failed ? FAILED_SHADOW : data.status === 'skipped' ? 'shadow-[var(--shadow-1)]' : EDGE_SHADOW,
@@ -210,11 +210,11 @@ const trueHit = computed(() => branch.value !== 'false')
       class="!left-[-5px] !h-[10px] !w-[10px] !border-[var(--surface-panel)] !rounded-full !bg-[var(--state-running)] after:pointer-events-none after:absolute after:inset-[-3px] after:rounded-full after:bg-[var(--state-running)] after:opacity-30 after:content-[''] after:[animation:fp-port-glow_2.2s_ease-in-out_infinite] hover:!bg-[var(--state-running)] hover:![box-shadow:0_0_10px_2px_color-mix(in_srgb,var(--state-running)_55%,transparent)]"
     />
 
-    <header class="flex items-center gap-[6px]">
-      <span class="font-[var(--font-mono)] text-[10px] text-3">{{ data.index + 1 }}</span>
+    <header class="flex items-center gap-[var(--pad-chip)]">
+      <span class="font-[var(--font-mono)] text-[11px] text-3">{{ data.index + 1 }}</span>
       <UiIcon :name="typeMeta.icon" class="text-[12px] text-2" />
       <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[12.5px] font-600 text-1" :title="state.name">{{ state.name }}</span>
-      <span class="inline-flex h-[18px] flex-none items-center rounded-[var(--r-chip)] bg-subtle px-[6px] text-[10.5px] font-500 leading-[18px] text-2">{{ typeMeta.label }}</span>
+      <span class="inline-flex h-[18px] flex-none items-center rounded-[var(--r-chip)] bg-subtle px-[var(--pad-chip)] text-[11px] font-500 leading-[18px] text-2">{{ typeMeta.label }}</span>
       <!-- 运行按钮：悬浮卡片时出现，运行中常显转圈 -->
       <UiIconButton
         :icon="data.status === 'running' ? 'spinner' : 'play'"
@@ -264,30 +264,30 @@ const trueHit = computed(() => branch.value !== 'false')
       <UiMono :text="summary" :size="10.5" />
     </div>
 
-    <div class="flex items-center gap-[6px]">
+    <div class="flex items-center gap-[var(--pad-chip)]">
       <span
-        class="font-[var(--font-mono)] text-[9.5px]"
+        class="font-[var(--font-mono)] text-[11px]"
         :class="STATUS_TEXT_CLASS[data.status] ?? 'text-3'"
       >{{ t(STATUS_KEY[data.status]) }}</span>
       <!-- 钉住徽标：常态可见，让「这次运行没真跑它」一眼可辨 -->
       <span
         v-if="pinned"
-        class="inline-flex h-[16px] items-center gap-[3px] rounded-[var(--r-chip)] bg-[var(--state-warning-tint)] px-[5px] text-[9.5px] font-500 leading-[16px] text-[var(--state-warning-text)]"
+        class="inline-flex h-[16px] items-center gap-[3px] rounded-[var(--r-chip)] bg-[var(--state-warning-tint)] px-[5px] text-[11px] font-500 leading-[16px] text-[var(--state-warning-text)]"
         :title="t('project.nodeCard.pinnedTitle')"
       >
-        <UiIcon name="bookmark-fill" class="text-[9px]" />
+        <UiIcon name="bookmark-fill" class="text-[11px]" />
         {{ t('project.nodeCard.pinnedBadge') }}
       </span>
     </div>
 
     <!-- 失败：红框 + 红色感叹号徽标 + 原因（验收硬性要求） -->
-    <div v-if="failed" class="flex flex-col gap-[4px] rounded-[var(--r-inner)] bg-[var(--state-danger-soft)] px-[7px] py-[6px]">
-      <span class="inline-flex h-[18px] items-center gap-[4px] self-start rounded-full bg-[var(--state-danger)] px-[6px] text-[10.5px] font-600 text-white">
+    <div v-if="failed" class="flex flex-col gap-[4px] rounded-[var(--r-inner)] bg-[var(--state-danger-tint)] px-[7px] py-[var(--pad-chip)]">
+      <span class="inline-flex h-[18px] items-center gap-[4px] self-start rounded-full bg-[var(--state-danger)] px-[var(--pad-chip)] text-[11px] font-600 text-white">
         <UiIcon name="exclamation-circle" />
         {{ t('project.nodeCard.stFailed') }}
       </span>
       <span
-        class="overflow-hidden text-[10px] leading-[1.45] break-words text-[var(--state-danger-text)] [display:-webkit-box] [-webkit-line-clamp:3] [-webkit-box-orient:vertical]"
+        class="overflow-hidden text-[11px] leading-[1.45] break-words text-[var(--state-danger-text)] [display:-webkit-box] [-webkit-line-clamp:3] [-webkit-box-orient:vertical]"
       >{{ data.error || t('project.nodeCard.failFallback') }}</span>
     </div>
 

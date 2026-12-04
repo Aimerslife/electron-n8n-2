@@ -25,10 +25,11 @@ import type {
   Viewport
 } from '@shared/browser'
 import { PICKER_INIT_SCRIPT } from './picker-script'
-import { POPUP_GUARD_SCRIPT, drainPopupLog } from './popup-guard'
+import { POPUP_GUARD_SCRIPT, popupGuardBootstrap, drainPopupLog } from './popup-guard'
 import { frameAtPath, frameChainOf, frameSelectorOf } from './frame-chain'
 import { resolveBrowserExecutable } from './resolve'
 import { listDescendants } from '../utils/proc'
+import { sameUrlPath } from '../utils/url-path'
 import { generateSelectors, selectorVariants, type PickedElementInfo } from './selector-gen'
 import {
   hasUsableStorageState,
@@ -237,7 +238,6 @@ export class BrowserSession {
   private lastFrameAt = 0
   private frameInFlight = false
   private closed = false
-  private lastPicked: PickedElementInfo | null = null
   /** 延迟认领 PID 的定时器：会话关闭后必须清掉，否则会去操作已释放的认领表 */
   private absorbTimer: NodeJS.Timeout | null = null
   /**
@@ -495,15 +495,7 @@ export class BrowserSession {
 
   /** 只比路径：登录页常带 `?redirect=` / `#/login`，带查询串会永远匹配不上 */
   private static samePath(left: string, right: string): boolean {
-    const pathOf = (raw: string): string | null => {
-      try {
-        return new URL(raw).pathname.replace(/\/+$/, '') || '/'
-      } catch {
-        return null
-      }
-    }
-    const a = pathOf(left)
-    return Boolean(a) && a === pathOf(right)
+    return sameUrlPath(left, right)
   }
 
   /**
@@ -786,13 +778,9 @@ export class BrowserSession {
      * 选择器必须写进注入内容本身：`addInitScript` 只接受静态脚本，页面加载后
      * 无法再补参数（后续改动走 frame.evaluate）。JSON.stringify 同时负责转义。
      */
-    const popupSelectors = JSON.stringify(this.popupCloseSelectors)
     const popupPaused = !this.popupAutoDismiss || this.options.picking
     await this.context.addInitScript({
-      content:
-        `globalThis.__flowpilotPopupSelectors = ${popupSelectors};\n` +
-        `globalThis.__flowpilotPopupPause = ${popupPaused ? 'true' : 'false'};\n` +
-        POPUP_GUARD_SCRIPT
+      content: popupGuardBootstrap(this.popupCloseSelectors, popupPaused) + POPUP_GUARD_SCRIPT
     })
     /**
      * 必须用 exposeBinding 而不是 exposeFunction：绑定回调的第一个参数是 source，
@@ -938,7 +926,6 @@ export class BrowserSession {
 
   private async handlePicked(info: PickedElementInfo, frame?: Frame): Promise<void> {
     if (!this.page) return
-    this.lastPicked = info
     try {
       /**
        * 选择器回测必须发生在元素真正所在的 frame 里：
@@ -1085,9 +1072,7 @@ export class BrowserSession {
       if (installed) return
       const paused = !this.popupAutoDismiss || this.picking
       await frame.evaluate(
-        `globalThis.__flowpilotPopupSelectors = ${JSON.stringify([...this.popupCloseSelectors])};\n` +
-          `globalThis.__flowpilotPopupPause = ${paused ? 'true' : 'false'};\n` +
-          POPUP_GUARD_SCRIPT
+        popupGuardBootstrap([...this.popupCloseSelectors], paused) + POPUP_GUARD_SCRIPT
       )
     } catch {
       // frame 已 detach / 跨域访问被拒：忽略，不影响运行

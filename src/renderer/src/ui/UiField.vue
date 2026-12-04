@@ -17,7 +17,7 @@ withDefaults(
 </script>
 
 <template>
-  <div class="flex min-w-0 gap-[8px]" :class="inline ? 'flex-row items-center gap-[12px]' : 'flex-col'">
+  <div class="flex min-w-0 gap-[8px]" :class="inline ? 'flex-row items-center gap-[var(--pad-panel-md)]' : 'flex-col'">
     <div v-if="label || $slots.label" class="flex min-h-[18px] items-center justify-between gap-[8px]">
       <label class="text-[var(--fs-control-sm)] font-500 text-2 text-[11px] mt-1">
         <slot name="label">{{ label }}</slot>

@@ -10,4 +10,15 @@ coverage
 
 # unplugin-auto-import 生成物（构建时自动产出，不入库）
 src/renderer/src/auto-imports.d.ts
+# 历史配置错误产生的嵌套副本目录（2026-12-03 清理，防再生）
+src/renderer/src/renderer/
 dist2/
+
+# TypeScript 增量构建产物
+*.tsbuildinfo
+
+# E2E / 探针浏览器 profile 缓存
+scripts/.e2e-profile/
+
+# 工作流备份导出：节点配置可能含 app_secret 等凭据明文，禁止入库（2026-11-18 凭据泄露教训）
+scripts/workflow-backup-*

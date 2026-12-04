@@ -71,10 +71,13 @@ onBeforeUnmount(() => {
 
 <template>
   <!-- 独立窗口唯一职责：铺满窗口的浏览器画布（工具条 / 拾取 / 动作条都在组件内）。
-       外壳底色与主窗口工作区同源（--surface-app 纸白），窗口四周不再是黑底。 -->
-  <div class="detached-browser bg-[var(--surface-app)]">
-    <BrowserCanvas workflow-id="" target-url="" :run-id="runId" :running-node="null"
-      @action="onCanvasAction" @locate="onCanvasLocate" />
+       外壳模仿空间面板的项目卡片：subtle 衬底留白 + surface 卡面浮起 + hairline 描边，
+       画布收进圆角卡片里，与主窗口工作区的卡片语言一致。 -->
+  <div class="detached-browser bg-subtle">
+    <div class="detached-card bg-surface">
+      <BrowserCanvas workflow-id="" target-url="" :run-id="runId" :running-node="null"
+        @action="onCanvasAction" @locate="onCanvasLocate" />
+    </div>
   </div>
 </template>
 
@@ -84,16 +87,52 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  /* 空间面板同款页面留白：画布不再是顶满窗口的一块白，而是浮在 subtle 衬底上的卡片 */
+  padding: var(--pad-panel);
 }
 
-/* 画布组件在编辑器里按栅格限宽，独立窗口里放开铺满 */
-.detached-browser > :deep(*) {
+/* 卡片壳：--r-card 圆角 + hairline 描边（Aura 描边体系，静态不压重影），
+   hover 时投影浮现——与空间面板项目卡内浮块的 group-hover:shadow 同一节奏 */
+.detached-card {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-card);
+  transition:
+    box-shadow var(--t-fast) ease,
+    border-color var(--t-fast) ease;
+}
+
+.detached-card:hover {
+  box-shadow: var(--shadow-2);
+}
+
+/* 暗黑：hairline（10% 白）在近黑衬底上读不出边缘，黑阴影（shadow-2）也黑上黑不可见——
+   描边提到 22% 白保住「有边」，hover 反馈改走「描边变亮」而不是加深阴影
+   （与 base.css/RobotGlow 的暗黑覆盖同一套路：html[data-theme] 前缀 + 加浓） */
+html[data-theme='dark'] .detached-card {
+  border-color: rgba(248, 250, 252, 0.22);
+}
+
+html[data-theme='dark'] .detached-card:hover {
+  border-color: rgba(248, 250, 252, 0.45);
+  box-shadow:
+    var(--shadow-2),
+    0 0 0 1px rgba(248, 250, 252, 0.06);
+}
+
+/* 画布组件在编辑器里按栅格限宽，独立窗口里放开铺满卡片 */
+.detached-card > :deep(*) {
   flex: 1;
   min-width: 0;
 }
 
-/* 去掉浏览器画面的白色 hairline 描边（共享组件的边框只在本窗口摘除，编辑器不受影响） */
-.detached-browser :deep(.board-frame-border) {
+/* 画布画面自带 hairline 圆角；卡片壳已提供描边，画面本体不再双重描边 */
+.detached-card :deep(.board-frame-border) {
   border: none;
   border-radius: 0;
 }

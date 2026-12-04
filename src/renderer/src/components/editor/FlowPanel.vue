@@ -25,6 +25,8 @@ const props = defineProps<{
   nodes: WorkflowNode[]
   edges: Array<{ id: string; source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null }>
   statuses: Record<string, NodeStatus>
+  /** 本次运行实际命中的出口：未执行节点为 null，出口保持灰色 */
+  branches?: Record<string, string | null>
   selectedId: string | null
   workflowType: WorkflowType
   /** 允许手动接线（条件分支这类多出口节点必须靠它，默认只读） */
@@ -100,6 +102,7 @@ function syncFlow(): void {
       node,
       index,
       status: props.statuses[node.id] ?? 'pending',
+      branch: props.branches?.[node.id] ?? null,
       active: node.id === props.selectedId,
       editable: props.editable === true
     }
@@ -144,6 +147,8 @@ function patchStatuses(): void {
   for (const node of flowNodes.value) {
     const status = props.statuses[node.id] ?? 'pending'
     if (node.data.status !== status) node.data.status = status
+    const branch = props.branches?.[node.id] ?? null
+    if (node.data.branch !== branch) node.data.branch = branch
     const active = node.id === props.selectedId
     if (node.data.active !== active) node.data.active = active
   }
@@ -163,6 +168,7 @@ const structureKey = computed(() => {
 watch(structureKey, syncFlow, { immediate: true })
 /** 宿主的 nodeStatuses 是 computed 每次生成的新 map（引用替换），浅 watch 足够 */
 watch(() => props.statuses, patchStatuses)
+watch(() => props.branches, patchStatuses)
 watch(() => props.selectedId, patchStatuses)
 
 /** fit：宿主（循环体面板）在节点测量完成后再框一次视口，避免只露出半截 */
@@ -361,7 +367,7 @@ const shortcutHints = computed(() => [
 <template>
   <section class="flex h-full min-h-0 flex-col bg-[var(--surface-sunken)]">
     <header
-      class="flex h-[34px] flex-none items-center gap-[8px] overflow-hidden whitespace-nowrap border-b border-hairline bg-surface px-[10px]">
+      class="flex h-[34px] flex-none items-center gap-[8px] overflow-hidden whitespace-nowrap border-b border-hairline bg-surface px-[var(--pad-panel-sm)]">
       <span class="section-label flex-none">{{ t('editor.flow.title') }}</span>
       <span class="flex-none font-[var(--font-mono)] text-[11px] text-3">
         {{ t('editor.flow.nodeCount', { count: nodes.length }) }}
@@ -426,7 +432,7 @@ const shortcutHints = computed(() => [
       :width="560"
       @close="paletteOpen = false"
     >
-      <div class="flex flex-col gap-[12px]">
+      <div class="flex flex-col gap-[var(--pad-panel-md)]">
         <div class="flex flex-wrap items-center gap-[8px]">
           <UiSegmented v-model="paletteGroup" size="sm" :items="groups" class="shrink-0" />
           <UiButton
@@ -444,7 +450,7 @@ const shortcutHints = computed(() => [
             v-for="spec in availableSpecs"
             :key="spec.type"
             variant="bare"
-            class="flex cursor-pointer flex-col items-start gap-[3px] border border-hairline rounded-[var(--r-card)] bg-surface p-[10px] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)] hover:bg-subtle"
+            class="flex cursor-pointer flex-col items-start gap-[3px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel-sm)] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)] hover:bg-subtle"
             @click="addNode(spec.type)"
           >
             <UiIcon :name="spec.icon" class="text-[15px] text-2" />

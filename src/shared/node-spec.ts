@@ -510,6 +510,36 @@ export const NODE_SPECS: NodeSpec[] = [
     ]
   },
   {
+    type: 'browser.exists',
+    label: '元素存在判断',
+    group: 'browser',
+    icon: 'eye',
+    description: '判断拾取的元素是否存在，按「存在 / 不存在」两个出口分流；元素不存在不算失败',
+    supportedIn: ['page'],
+    inputs: ANY_IN,
+    outputs: [
+      { key: 'yes', label: '存在', dataType: 'any' },
+      { key: 'no', label: '不存在', dataType: 'any' }
+    ],
+    defaultConfig: { selector: '', frameSelector: '', timeoutMs: 3000 },
+    fields: [
+      {
+        key: 'selector',
+        label: '选择器',
+        kind: 'selector',
+        hint: '支持拾取结果，也支持 {{run.xxx}} 引用上游数据'
+      },
+      FRAME_FIELD,
+      NTH_FIELD,
+      {
+        key: 'timeoutMs',
+        label: '检测超时（毫秒）',
+        kind: 'number',
+        hint: '默认 3000。判断存在是快速回答，不该等满默认操作超时'
+      }
+    ]
+  },
+  {
     type: 'browser.auth',
     label: '登录状态检测',
     group: 'browser',

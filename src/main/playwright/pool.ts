@@ -3,19 +3,18 @@
  * 编辑器内的内嵌浏览器与正式运行共享同一套会话管理，运行结束/窗口关闭强制回收，
  * 保证「进程泄漏为 0」这条非功能要求。
  */
-import { BrowserWindow, screen } from 'electron'
+import { screen } from 'electron'
 import { EVENT_CH } from '@shared/channels'
 import type { BrowserEvent, Viewport } from '@shared/browser'
 import { BrowserSession, type SessionOptions } from './session'
 import { newId } from '../utils/id'
 import { browserLog } from '../utils/logger'
+import { broadcastToWindows } from '../utils/ipc-broadcast'
 
 const sessions = new Map<string, BrowserSession>()
 
 function broadcast(event: BrowserEvent): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send(EVENT_CH.browserEvent, event)
-  }
+  broadcastToWindows(EVENT_CH.browserEvent, event)
 }
 
 export interface OpenSessionInput {

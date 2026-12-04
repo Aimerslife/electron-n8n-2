@@ -120,8 +120,8 @@ watch(
 </script>
 
 <template>
-  <div class="flex flex-col gap-[6px]">
-    <div v-for="key in FIELDS" :key="key" class="flex items-center gap-[6px]">
+  <div class="flex flex-col gap-[var(--pad-chip)]">
+    <div v-for="key in FIELDS" :key="key" class="flex items-center gap-[var(--pad-chip)]">
       <span class="w-[22px] flex-none text-[11px] text-[var(--text-tertiary)]">
         {{ t(`project.cron.fields.${key}`) }}
       </span>
@@ -158,7 +158,7 @@ watch(
       </span>
     </div>
 
-    <div class="mt-[2px] flex flex-col gap-[2px] border-t border-[var(--border-subtle)] pt-[6px]">
+    <div class="mt-[2px] flex flex-col gap-[2px] border-t border-[var(--border-subtle)] pt-[var(--pad-chip)]">
       <code class="font-[var(--font-mono)] text-[11px] text-[var(--text-secondary)]">{{ expression }}</code>
       <span v-if="description" class="text-[11px] leading-[1.45] text-[var(--text-tertiary)]">
         {{ description }}

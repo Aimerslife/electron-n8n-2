@@ -125,6 +125,9 @@ export function registerBrowserIpc(): void {
     zBrowserSetViewport
   )
 
+  // 测试运行失败/停止后，用户直接点拾取时把运行会话转为编辑器会话
+  handle(CH.browser.adopt, ({ sessionId }) => browserPool.adopt(sessionId), zSessionPayload)
+
   handle(
     CH.browser.setPicking,
     async ({ sessionId, enabled }) => {

@@ -57,7 +57,7 @@ export async function findWorkflowContext(
 }
 
 /** 分支节点输出形态：{true: payload} / {false: payload}（分支只判断不截留数据，引用侧要解包） */
-function isBranchOutput(value: unknown): boolean {
+export function isBranchOutput(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const record = value as Record<string, unknown>
   return 'true' in record || 'false' in record
@@ -91,7 +91,7 @@ function rebuildBranchUpstream(
  * input 端口值是选中出口的端口值本体；兜底（fullOutput）是重建的分支前完整数据，
  * 不是 {true:…} 包装 —— 否则 {{input.result.x}} 这类引用在预览与回注里全部取空。
  */
-function assembleBranchUpstream(
+export function assembleBranchUpstream(
   output: unknown,
   sourceHandle: string | null | undefined,
   sourceKey: string,

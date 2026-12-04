@@ -207,8 +207,8 @@ function fieldLabel(option: { label: string | (() => string) }): string {
     @close="close"
   >
     <!-- 列表 -->
-    <div v-if="mode === 'list'" class="flex flex-col gap-[10px]">
-      <div v-if="!store.defs.length" class="flex flex-col items-center gap-[6px] py-[28px] text-center">
+    <div v-if="mode === 'list'" class="flex flex-col gap-[var(--pad-panel-sm)]">
+      <div v-if="!store.defs.length" class="flex flex-col items-center gap-[var(--pad-chip)] py-[28px] text-center">
         <UiIcon name="th-large" class="text-[22px] text-3" />
         <p class="text-[13px] font-500 text-2">{{ t('customNode.empty') }}</p>
         <p class="text-[12px] text-3">{{ t('customNode.emptyHint') }}</p>
@@ -217,7 +217,7 @@ function fieldLabel(option: { label: string | (() => string) }): string {
       <div
         v-for="def in store.defs"
         :key="def.id"
-        class="flex items-center gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[10px]"
+        class="flex items-center gap-[var(--pad-panel-sm)] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel-sm)]"
       >
         <UiIcon :name="def.icon" class="shrink-0 text-[15px] text-2" />
         <div class="min-w-0 flex-1">
@@ -240,8 +240,8 @@ function fieldLabel(option: { label: string | (() => string) }): string {
     </div>
 
     <!-- 编辑 -->
-    <div v-else-if="editing" class="flex flex-col gap-[14px]">
-      <div class="grid grid-cols-2 gap-[10px]">
+    <div v-else-if="editing" class="flex flex-col gap-[var(--pad-row)]">
+      <div class="grid grid-cols-2 gap-[var(--pad-panel-sm)]">
         <UiField :label="t('customNode.nameLabel')">
           <UiInput v-model="editing.name" size="sm" :placeholder="t('customNode.namePlaceholder')" />
         </UiField>
@@ -255,7 +255,7 @@ function fieldLabel(option: { label: string | (() => string) }): string {
       </UiField>
 
       <UiField :label="t('customNode.supportedLabel')">
-        <div class="flex flex-wrap items-center gap-[14px]">
+        <div class="flex flex-wrap items-center gap-[var(--pad-row)]">
           <UiToggle
             :model-value="supportedChecked('page')"
             :label="t('customNode.typePage')"
@@ -282,13 +282,13 @@ function fieldLabel(option: { label: string | (() => string) }): string {
         <div class="flex flex-col gap-[16px]">
           <div v-for="(field, index) in editing.fields" :key="index" class="relative">
             <div
-              class="grid grid-cols-[1fr_1fr] items-stretch gap-[6px] rounded-[var(--r-card)] border border-hairline bg-surface p-[8px]"
+              class="grid grid-cols-[1fr_1fr] items-stretch gap-[var(--pad-chip)] rounded-[var(--r-card)] border border-hairline bg-surface p-[8px]"
             >
-              <div class="flex flex-col gap-[6px]">
+              <div class="flex flex-col gap-[var(--pad-chip)]">
                 <UiInput v-model="field.key" size="sm" mono :placeholder="t('customNode.fieldKey')" />
                 <UiInput v-model="field.label" size="sm" :placeholder="t('customNode.fieldLabel')" />
               </div>
-              <div class="flex flex-col gap-[6px]">
+              <div class="flex flex-col gap-[var(--pad-chip)]">
                 <UiSelect
                   :model-value="field.kind"
                   size="sm"
@@ -334,7 +334,7 @@ function fieldLabel(option: { label: string | (() => string) }): string {
             variant="bare"
             size="sm"
             icon="file-plus"
-            class="inline-flex items-center gap-[6px] self-start"
+            class="inline-flex items-center gap-[var(--pad-chip)] self-start"
             @click="addField"
           >
             {{ t('customNode.addField') }}
@@ -358,7 +358,7 @@ function fieldLabel(option: { label: string | (() => string) }): string {
         <UiInput v-model="editing.script" multiline :rows="10" mono block fill />
       </UiField>
 
-      <div class="grid grid-cols-2 gap-[10px]">
+      <div class="grid grid-cols-2 gap-[var(--pad-panel-sm)]">
         <UiField :label="t('customNode.timeoutLabel')">
           <UiInput
             :model-value="String(editing.timeoutMs)"

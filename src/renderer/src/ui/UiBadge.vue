@@ -21,7 +21,7 @@ withDefaults(
 )
 
 const SIZE_CLASS: Record<'sm' | 'md', string> = {
-  sm: 'h-[18px] px-[6px] text-[11px]',
+  sm: 'h-[18px] px-[var(--pad-chip)] text-[11px]',
   md: 'h-[20px] px-[8px] text-[11px]'
 }
 

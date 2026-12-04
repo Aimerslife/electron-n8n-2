@@ -13,7 +13,7 @@ import { useI18n } from 'vue-i18n'
 import type { RunNodeEvent, RunRecord } from '@shared/types'
 import { api } from '@/lib/api'
 import { useRunStore } from '@/stores/run'
-import { EXPR_MIME, SCRIPT_EXPR_MIME, clickInsertExpr, flattenFields } from '@/lib/expr-drop'
+import { EXPR_MIME, SCRIPT_EXPR_MIME, clickInsertOrCopy, flattenFields } from '@/lib/expr-drop'
 import { useUiStore } from '@/stores/ui'
 import JsonTree from '@/components/common/JsonTree.vue'
 import JsonTableDialog from '@/components/common/JsonTableDialog.vue'
@@ -205,11 +205,7 @@ const ui = useUiStore()
  * 没有可插入目标时复制表达式并提示，保证点击总有结果。
  */
 function onFieldClick(path: string): void {
-  const expr = `{{${path}}}`
-  if (!clickInsertExpr(expr)) {
-    void navigator.clipboard.writeText(expr)
-    ui.toast(t('editor.nodeInput.clickCopied', { path }), 'neutral')
-  }
+  clickInsertOrCopy(path, (p) => ui.toast(t('editor.nodeInput.clickCopied', { path: p }), 'neutral'))
 }
 
 /* 完整数据 / 表格查看 */
@@ -252,23 +248,23 @@ watch(
 <template>
   <aside class="flex flex-none flex-col min-h-0">
     <header
-      class="flex h-[32px] flex-none items-center gap-[6px] border-b border-hairline px-[10px] text-[11.5px] font-600 text-2"
+      class="flex h-[32px] flex-none items-center gap-[var(--pad-chip)] border-b border-hairline px-[var(--pad-panel-sm)] text-[11.5px] font-600 text-2"
     >
       <UiIcon name="inbox" />
       <span>{{ t('editor.nodeInput.title') }}</span>
       <span
         v-if="nodeName"
-        class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[10px] font-400 text-3"
+        class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] font-400 text-3"
         :title="nodeName"
       >{{ nodeName }}</span>
-      <div class="ml-auto flex flex-none items-center gap-[6px]">
-        <span v-if="state === 'loading'" class="font-[var(--font-mono)] text-[10px] font-400 text-3">{{ t('editor.nodeInput.reading') }}</span>
+      <div class="ml-auto flex flex-none items-center gap-[var(--pad-chip)]">
+        <span v-if="state === 'loading'" class="font-[var(--font-mono)] text-[11px] font-400 text-3">{{ t('editor.nodeInput.reading') }}</span>
         <UiIconButton icon="refresh" size="xs" :title="t('editor.nodeInput.refresh')" @click="load" />
       </div>
     </header>
 
-    <div class="flex-1 min-h-0 p-[10px] scroll-area">
-      <i18n-t v-if="state === 'ready'" keypath="editor.nodeInput.readyIntro" tag="p" class="mb-[10px] text-[10.5px] leading-[1.55] text-3">
+    <div class="flex-1 min-h-0 p-[var(--pad-panel-sm)] scroll-area">
+      <i18n-t v-if="state === 'ready'" keypath="editor.nodeInput.readyIntro" tag="p" class="mb-[var(--pad-panel-sm)] text-[11px] leading-[1.55] text-3">
         <template #inputLabel>
           <strong class="text-2">{{ t('editor.nodeInput.currentInput', { hint: dataHint, desc: dataDesc }) }}</strong>
         </template>
@@ -276,17 +272,17 @@ watch(
           <strong class="text-2">{{ t('editor.nodeInput.notOutput') }}</strong>
         </template>
         <template #hintRef>
-          <code class="font-[var(--font-mono)] text-[10px] text-2">{{ dataHint }}</code>
+          <code class="font-[var(--font-mono)] text-[11px] text-2">{{ dataHint }}</code>
         </template>
         <template #globalLabel>{{ globalLabel }}</template>
         <template #globalRef>
-          <code class="font-[var(--font-mono)] text-[10px] text-2">{{ globalHint }}</code>
+          <code class="font-[var(--font-mono)] text-[11px] text-2">{{ globalHint }}</code>
         </template>
         <template #globalNote>
           <template v-if="dataRoot === 'run'">{{ t('editor.nodeInput.globalNote') }}</template>
         </template>
         <template #varsRef>
-          <code class="font-[var(--font-mono)] text-[10px] text-2">{{ varsHint }}</code>
+          <code class="font-[var(--font-mono)] text-[11px] text-2">{{ varsHint }}</code>
         </template>
       </i18n-t>
 
@@ -321,13 +317,13 @@ watch(
       />
 
       <template v-if="(state === 'ready' && inputs) || (state === 'no-data' && hasOutput)">
-        <p v-if="state === 'no-data'" class="m-0 mb-[8px] text-[10px] text-3">
+        <p v-if="state === 'no-data'" class="m-0 mb-[8px] text-[11px] text-3">
           {{ t('editor.nodeInput.noInputButOutput') }}
         </p>
         <template v-if="state === 'ready' && inputs">
           <div class="mb-[8px] flex items-center justify-between gap-[8px]">
-            <span class="text-[9.5px] text-3">{{ t('editor.nodeInput.inputSection', { time: runLabel }) }}</span>
-            <span class="flex-none rounded-[3px] bg-subtle px-[4px] py-[1px] text-[9px] font-600 leading-none text-3">
+            <span class="text-[11px] text-3">{{ t('editor.nodeInput.inputSection', { time: runLabel }) }}</span>
+            <span class="flex-none rounded-[var(--r-xs)] bg-subtle px-[4px] py-[1px] text-[11px] font-600 leading-none text-3">
               {{ t('editor.nodeInput.fieldCount', { count: fieldCount }) }}
             </span>
           </div>
@@ -335,18 +331,20 @@ watch(
           <div
             v-for="field in fields"
             :key="field.path"
-            class="flex cursor-pointer select-none items-center gap-[6px] rounded-[var(--r-chip)] px-[6px] py-[4px] text-[10.5px] hover:bg-subtle"
+            class="flex cursor-pointer select-none items-center gap-[var(--pad-chip)] rounded-[var(--r-chip)] px-[var(--pad-chip)] py-[4px] text-[11px] hover:bg-subtle"
             draggable="true"
+            tabindex="0"
             :title="t('editor.nodeInput.dragRefTitle', { path: field.path })"
             @click="onFieldClick(field.path)"
+            @keydown.enter.prevent="onFieldClick(field.path)"
             @dragstart="onDragStart($event, field.path)"
           >
             <span class="max-w-[48%] flex-none overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-1">{{ field.path }}</span>
-            <span class="flex-none text-[9px] text-3">{{ field.typeLabel }}</span>
-            <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-right text-[9.5px] text-3" :title="field.preview">{{ field.preview }}</span>
+            <span class="flex-none text-[11px] text-3">{{ field.typeLabel }}</span>
+            <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-right text-[11px] text-3" :title="field.preview">{{ field.preview }}</span>
           </div>
 
-          <div class="mt-[6px] flex flex-wrap items-center gap-[6px]">
+          <div class="mt-[var(--pad-chip)] flex flex-wrap items-center gap-[var(--pad-chip)]">
             <UiButton variant="ghost" size="x-sm" @click="showRaw = !showRaw">
               {{ showRaw ? t('editor.nodeInput.collapseRaw') : t('editor.nodeInput.expandRaw') }}
             </UiButton>
@@ -356,32 +354,32 @@ watch(
           </div>
           <div
             v-if="showRaw && inputs"
-            class="mt-[6px] max-h-[280px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[10px] py-[8px]"
+            class="mt-[var(--pad-chip)] max-h-[280px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[var(--pad-panel-sm)] py-[8px]"
           >
             <JsonTree :data="inputs" :expand-depth="2" />
           </div>
         </template>
 
         <!-- 本次产出：面板叫「收取」，用户很容易把输入当成结果（如提取节点的输入恰好是上一步的网址） -->
-        <section class="mt-[14px] border-t pt-[10px] [border-color:var(--border-subtle)]">
-          <div class="mb-[6px] flex items-center justify-between gap-[8px]">
-            <span class="text-[10.5px] font-600 text-1">{{ t('editor.nodeInput.outputSection') }}</span>
-            <i18n-t keypath="editor.nodeInput.outputHint" tag="span" class="flex-none text-[9px] text-3">
+        <section class="mt-[var(--pad-row)] border-t pt-[var(--pad-panel-sm)] [border-color:var(--border-subtle)]">
+          <div class="mb-[var(--pad-chip)] flex items-center justify-between gap-[8px]">
+            <span class="text-[11px] font-600 text-1">{{ t('editor.nodeInput.outputSection') }}</span>
+            <i18n-t keypath="editor.nodeInput.outputHint" tag="span" class="flex-none text-[11px] text-3">
               <template #ref>
-                <code class="font-[var(--font-mono)] text-[9px] text-2">{{ dataHint }}</code>
+                <code class="font-[var(--font-mono)] text-[11px] text-2">{{ dataHint }}</code>
               </template>
             </i18n-t>
           </div>
-          <p v-if="!hasOutput" class="m-0 text-[10px] leading-[1.5] text-3">
+          <p v-if="!hasOutput" class="m-0 text-[11px] leading-[1.5] text-3">
             {{ t('editor.nodeInput.noOutput') }}
           </p>
           <template v-else>
-            <div class="max-h-[240px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[10px] py-[8px]">
+            <div class="max-h-[240px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[var(--pad-panel-sm)] py-[8px]">
               <JsonTree :data="output" :expand-depth="2" />
             </div>
             <UiButton
               v-if="hasTableData(output)"
-              class="mt-[6px]"
+              class="mt-[var(--pad-chip)]"
               variant="ghost"
               size="x-sm"
               icon="grid-2"

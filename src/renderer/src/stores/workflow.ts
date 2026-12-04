@@ -10,6 +10,7 @@ import type {
 import type { CreateWorkflowPayload, UpdateWorkflowPayload } from '@shared/api'
 import { api, onEvent, ev } from '@/lib/api'
 import { deepClone } from '@/lib/clone'
+import { sortSummariesByCardActivity } from '@/lib/workflow-order'
 
 export const useWorkflowStore = defineStore('workflow', () => {
   const summaries = ref<WorkflowSummary[]>([])
@@ -25,11 +26,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   )
 
   /** 有卡片（业务说明书）的工作流：AI 聊天页顶部的卡片栏数据源（按最近活动正序，新卡片追加在尾部） */
-  const cards = computed(() =>
-    summaries.value
-      .filter((s) => !s.archived && s.card)
-      .sort((a, b) => (a.card?.syncedAt ?? a.updatedAt).localeCompare(b.card?.syncedAt ?? b.updatedAt))
-  )
+  const cards = computed(() => sortSummariesByCardActivity(summaries.value.filter((s) => !s.archived && s.card)))
 
   const counts = computed(() => ({
     all: summaries.value.filter((s) => !s.archived).length,

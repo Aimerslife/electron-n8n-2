@@ -7,6 +7,7 @@ import {
   splitOverflow,
   toIpcMessage,
   turnToProtocolTurn,
+  extractCodeBlock,
   type HistoryTurn
 } from '../src/renderer/src/lib/ai-chat'
 import type { AiWorkflowResult } from '../src/shared/api'
@@ -108,4 +109,27 @@ test('buildHistory：只含窗口内合格轮的协议映射', () => {
   assert.equal(history[0].content, '早期')
   assert.ok(history[1].content.includes('【上次生成失败') && history[1].content.includes('错误文本'))
   assert.ok(history[3].content.includes('"name":"最近答"'))
+})
+
+test('extractCodeBlock：多块优先 JS/TS，剥掉围栏与末尾换行', () => {
+  const answer = [
+    '这是改动说明：',
+    '```json',
+    '{"note": 1}',
+    '```',
+    '```javascript',
+    "return { ok: true },",
+    '```',
+    '直接复制上面代码即可。'
+  ].join('\n')
+  assert.equal(extractCodeBlock(answer), 'return { ok: true },')
+})
+
+test('extractCodeBlock：无围栏或未闭合围栏不可应用', () => {
+  assert.equal(extractCodeBlock('普通文本回答'), null)
+  assert.equal(extractCodeBlock('```js\nreturn 1'), null)
+})
+
+test('extractCodeBlock：无语言标记取第一块', () => {
+  assert.equal(extractCodeBlock('```\nconst a = 1\n```'), 'const a = 1')
 })

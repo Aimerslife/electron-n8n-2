@@ -46,7 +46,9 @@ function defaultSettings(): AppSettings {
     /** AI 辅助（P2）默认未配置：三项全空 → 选择器修复只走规则式 */
     ai: { baseUrl: '', model: '', apiKeyEnc: '' },
     /** MCP 服务器默认关闭；令牌留空 = 首次启用时自动生成 */
-    mcp: { enabled: false, port: 39315, token: '' }
+    mcp: { enabled: false, port: 39315, token: '' },
+    /** 数据分析 Agent 默认拒绝：未授权时聊天页给引导，不静默读任何数据源 */
+    dataAgent: { allowAll: false, dataSourceIds: [] }
   }
 }
 

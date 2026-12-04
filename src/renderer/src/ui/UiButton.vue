@@ -28,6 +28,11 @@ withDefaults(
   }>(),
   { variant: 'secondary', size: 'md', type: 'button' }
 )
+
+// bare 分支渲染原生 <button>，title 由调用方经透传传入；把它镜像成 aria-label，
+// 让纯图标 bare 按钮（如设置页环境变量的编辑/删除）也有可访问名
+const attrs = useAttrs()
+const bareLabel = computed(() => (typeof attrs.title === 'string' ? attrs.title : undefined))
 </script>
 
 <template>
@@ -36,6 +41,7 @@ withDefaults(
     v-if="variant === 'bare'"
     type="button"
     class="no-drag"
+    :aria-label="bareLabel"
     :disabled="disabled || loading"
   >
     <UiIcon v-if="loading" name="spinner" class="spin" />

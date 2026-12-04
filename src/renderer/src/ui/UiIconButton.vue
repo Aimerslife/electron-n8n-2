@@ -29,7 +29,7 @@ const props = withDefaults(
 
 const SIZE_CLASS: Record<'xs' | 'sm' | 'md' | 'lg', string> = {
   xs: '!w-[var(--h-icon-btn-xs)] !h-[var(--h-icon-btn-xs)] !text-[var(--icon-xs)]',
-  sm: '!w-[var(--h-icon-btn-sm)] !h-[var(--h-icon-btn-sm)] !text-[var(--icon-sm)]',
+  sm: '!w-[var(--h-icon-btn-sm)] !h-[var(--h-icon-btn-sm)] !text-[var(--icon-xs)]',
   md: '!w-[var(--h-icon-btn-md)] !h-[var(--h-icon-btn-md)] !text-[var(--icon-md)]',
   lg: '!w-[var(--h-icon-btn-lg)] !h-[var(--h-icon-btn-lg)] !text-[var(--icon-lg)]'
 }

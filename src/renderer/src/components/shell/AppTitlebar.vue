@@ -95,10 +95,10 @@ async function openWorkspace(): Promise<void> {
 
 <template>
   <header
-    class="hairline-b drag-region flex flex-none items-center justify-between gap-[8px] overflow-hidden h-[var(--h-titlebar)] bg-rail pl-[12px]"
+    class="hairline-b drag-region flex flex-none items-center justify-between gap-[8px] overflow-hidden h-[var(--h-titlebar)] bg-rail pl-[var(--pad-panel-md)]"
     :class="isMac && 'pl-[76px]'"
   >
-    <div class="flex min-w-0 flex-none items-center gap-[6px]">
+    <div class="flex min-w-0 flex-none items-center gap-[var(--pad-chip)]">
       <!--
         工作空间切换器：白底 + hairline + 10px 圆角（Aura 的 White Outline 语言）。
         这里刻意用原生 <button>：PrimeVue Button 会把子节点包进 `.p-button-label`，
@@ -107,7 +107,7 @@ async function openWorkspace(): Promise<void> {
       -->
       <button
         type="button"
-        class="no-drag inline-flex h-[28px] max-w-[420px] min-w-0 cursor-pointer items-center gap-[8px] rounded-[var(--r-field)] border border-hairline bg-surface px-[10px] text-[12px] transition-colors duration-[var(--t-fast)] hover:bg-subtle"
+        class="no-drag inline-flex h-[28px] max-w-[420px] min-w-0 cursor-pointer items-center gap-[8px] rounded-[var(--r-field)] border border-hairline bg-surface px-[var(--pad-panel-sm)] text-[12px] transition-colors duration-[var(--t-fast)] hover:bg-subtle"
         :title="t('titlebar.switchDir')"
         @click="pickWorkspace"
       >
@@ -129,20 +129,22 @@ async function openWorkspace(): Promise<void> {
     </div>
 
     <!-- 标签页条：容器保持 drag-region（标签之间的空隙可拖动窗口），只有标签本身可点 -->
-    <div class="flex h-full min-w-0 flex-1 items-center gap-[6px] px-[8px]">
+    <div class="flex h-full min-w-0 flex-1 items-center gap-[var(--pad-chip)] px-[8px]">
       <!-- 自然宽度（不 flex-1）：+ 按钮紧跟最后一个标签，剩余空间留给窗口拖动 -->
       <div class="flex min-w-0 flex-none items-center gap-[4px] overflow-hidden">
         <div
           v-for="tab in tabs.tabs"
           :key="tab.id"
-          class="no-drag group inline-flex h-[26px] max-w-[160px] min-w-0 cursor-pointer items-center gap-[6px] rounded-[var(--r-field)] border px-[9px] text-[11px] font-600 transition-colors duration-[var(--t-fast)]"
+          class="no-drag group inline-flex h-[26px] max-w-[160px] min-w-0 cursor-pointer items-center gap-[var(--pad-chip)] rounded-[var(--r-field)] border px-[9px] text-[11px] font-600 transition-colors duration-[var(--t-fast)]"
           :class="
             tab.id === tabs.activeId
               ? 'border-hairline bg-surface text-1'
               : 'border-transparent text-2 hover:bg-subtle hover:text-1'
           "
           :title="tab.path"
+          tabindex="0"
           @click="selectTab(tab)"
+          @keydown.enter.prevent="selectTab(tab)"
           @click.middle="closeTab(tab)"
         >
           <!-- 双击标题重命名：编辑态渲染输入框（v-for 内的 ref 用函数式赋值，避免收集成数组） -->
@@ -150,7 +152,7 @@ async function openWorkspace(): Promise<void> {
             v-if="editingId === tab.id"
             :ref="setEditRef"
             v-model="editDraft"
-            class="no-drag h-[18px] w-[90px] min-w-0 rounded-[4px] border border-hairline bg-surface px-[4px] text-[11px] font-600 text-1 outline-none"
+            class="no-drag h-[18px] w-[90px] min-w-0 rounded-[var(--r-xs)] border border-hairline bg-surface px-[4px] text-[11px] font-600 text-1 outline-none"
             @click.stop
             @blur="commitEdit"
             @keydown.enter.prevent="commitEdit"
@@ -163,10 +165,12 @@ async function openWorkspace(): Promise<void> {
             @dblclick.stop="startEdit(tab)"
           >{{ tab.title }}</span>
           <span
-            class="no-drag flex h-[16px] w-[16px] flex-none items-center justify-center rounded-[4px] text-3 opacity-0 transition-colors duration-[var(--t-fast)] group-hover:opacity-100 hover:bg-[var(--surface-selected)] hover:text-1"
+            class="no-drag flex h-[16px] w-[16px] flex-none items-center justify-center rounded-[var(--r-xs)] text-3 opacity-0 transition-colors duration-[var(--t-fast)] group-hover:opacity-100 hover:bg-[var(--surface-selected)] hover:text-1"
             :class="tab.id === tabs.activeId && 'opacity-100'"
             :title="t('titlebar.closeTab')"
+            tabindex="0"
             @click.stop="closeTab(tab)"
+            @keydown.enter.prevent="closeTab(tab)"
           >
             <UiIcon name="times" size="10" />
           </span>

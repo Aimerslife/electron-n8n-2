@@ -18,6 +18,8 @@ import type { GraphDiff } from '@/lib/ai-diff'
  */
 
 export interface AiPanelTurn {
+  /** 稳定标识：recordTurn 入口统一分配；v-for key 用它，不再退化到 index */
+  id: string
   role: 'user' | 'assistant'
   /** text = 问答/诊断/错误文本；result = 带图卡片 */
   kind: 'text' | 'result'
@@ -27,6 +29,8 @@ export interface AiPanelTurn {
   diff?: GraphDiff | null
   /** 图已应用到画布（按钮禁用态） */
   applied?: boolean
+  /** 文本回答里的代码块已应用到脚本源码（按钮禁用态） */
+  codeApplied?: boolean
   /** 失败回复：仅展示，不进后续 history */
   failed?: boolean
 }
@@ -41,6 +45,9 @@ const CREATE_KEY = '__create__'
 export const useAiPanelStore = defineStore('ai-panel', () => {
   const sessions = reactive<Record<string, AiPanelTurn[]>>({})
 
+  /** 轮次稳定 id：store 级自增（面板可能多实例，组件级计数器会撞号） */
+  let turnSeq = 0
+
   /** 取某工作流的会话（不存在则创建空段），返回的数组可直接 mutate（响应式） */
   function turnsOf(workflowId: string | null | undefined): AiPanelTurn[] {
     const key = workflowId ?? CREATE_KEY
@@ -54,10 +61,11 @@ export const useAiPanelStore = defineStore('ai-panel', () => {
     return turns
   }
 
-  /** 追加一轮并裁剪超出上限的旧轮次 */
-  function recordTurn(workflowId: string | null | undefined, turn: AiPanelTurn): void {
+  /** 追加一轮（补 id）并裁剪超出上限的旧轮次 */
+  function recordTurn(workflowId: string | null | undefined, turn: Omit<AiPanelTurn, 'id'>): void {
     const turns = turnsOf(workflowId)
-    turns.push(turn)
+    turnSeq += 1
+    turns.push({ ...turn, id: `apt_${turnSeq}` })
     if (turns.length > MAX_TURNS_PER_SESSION) {
       turns.splice(0, turns.length - MAX_TURNS_PER_SESSION)
     }

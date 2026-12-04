@@ -37,12 +37,21 @@ import type {
   WorkflowType,
   WorkflowVersion,
   WorkspaceStats,
-  HttpCacheRecord
+  HttpCacheRecord,
+  LoopItemSelection,
+  BoardQueryRequest,
+  ChartKind,
+  Dashboard,
+  DashboardLayout,
+  ReportDefinition,
+  ReportRun
 } from './types'
+import type { BoardResultSet } from './board-data'
 import type {
   BrowserInputKeyboard,
   BrowserInputMouse,
   DomElementInfo,
+  PickedElement,
   SelectorCandidate,
   Viewport
 } from './browser'
@@ -54,6 +63,20 @@ export interface WindowState {
   maximized: boolean
   focused: boolean
 }
+
+/**
+ * 独立浏览器窗口的会话状态：主窗口把「当前该显示什么」推给独立窗口。
+ * runId 非空 = 投屏中的测试运行（只读画面）；否则跟随预览会话（可交互 + 拾取）。
+ */
+export interface BrowserWindowSync {
+  sessionId: string | null
+  runId: string | null
+}
+
+/** 独立窗口回传主窗口的画布动作：action = 拾取生成节点；locate = 非拾取点击反查节点 */
+export type BrowserPickRelay =
+  | { type: 'action'; kind: string; element: PickedElement }
+  | { type: 'locate'; x: number; y: number }
 
 /** 凭证创建：用户名/密码可空（只用登录态快照的凭证）；密码只在主进程侧加密落盘 */
 export interface CredentialCreatePayload {
@@ -327,6 +350,51 @@ export interface AiChatReply {
   usage?: AiChatUsage
 }
 
+/* ------------------------------------------------------------------ */
+/* 数据分析 Agent（只读）                                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 数据分析 Agent 的请求：用户在本轮显式引用的数据源 id。
+ * Agent 可访问范围 = 设置页授权（dataAgent.allowAll / dataSourceIds）∩ 本字段 —— 两道闸门都过才算。
+ */
+export interface AiDataAgentPayload {
+  /** 流式增量广播与停止按钮的归属标识；缺省 = 不广播不响应停止 */
+  requestId?: string
+  /** 聊天页临时选择的模型；缺省跟随设置默认 */
+  model?: string
+  /** 对话历史；最后一条必须是 user */
+  history: AiWorkflowTurn[]
+  /** 用户本轮引用的数据源 id（空数组 = 没有引用任何数据，Agent 只能做通用回答） */
+  dataSourceIds: string[]
+}
+
+/**
+ * Agent 产出的可视化产物：表格或图表。
+ * 数据来自工具执行的聚合/采样结果（主进程算好再下发），不是模型手写的数字。
+ */
+export interface DataAgentArtifact {
+  id: string
+  kind: 'table' | 'chart'
+  title: string
+  columns: string[]
+  rows: Record<string, unknown>[]
+  /** 参与计算的总行数（聚合前），让用户知道结果覆盖了多少数据 */
+  total: number
+  /** kind='chart' 时的图表形态与字段绑定 */
+  chart?: { chartKind: ChartKind; category?: string; values: string[] }
+}
+
+/** 数据分析 Agent 的返回：markdown 回答 + 产物 + 工具轨迹 + 用量 */
+export interface AiDataAgentReply {
+  /** markdown 正文（模型基于工具结果写的分析结论） */
+  reply: string
+  artifacts: DataAgentArtifact[]
+  /** 本轮工具调用轨迹（主进程已执行完，渲染层展示来源依据） */
+  toolCalls: AiToolStep[]
+  usage?: AiChatUsage
+}
+
 /**
  * 钉住输出引用（方案 A「节点钉住输出」）：渲染层只传「哪个节点的输出钉在哪个运行」，
  * 真实数据留在 run_record.context_json 里，由主进程在开跑前解析 ——
@@ -354,6 +422,11 @@ export interface StartRunPayload {
   inputFallback?: unknown
   /** 只执行到该节点（含其上游子图）：编辑器「执行到此为止」 */
   stopAtNodeKey?: string
+  /**
+   * 循环体「单次运行」：只跑指定循环节点的某一项。
+   * 仅测试运行生效，越界索引会自动夹到首项/末项。
+   */
+  loopItem?: LoopItemSelection
   headless?: boolean
   /**
    * 钉住的节点输出（仅项目测试运行生效）：钉住节点跳过真实执行，
@@ -462,6 +535,11 @@ export interface ApiMap {
   'app:closeChatWindow': { req: void; res: void }
   'app:chatWindowState': { req: void; res: { open: boolean } }
   'app:revealMainWindow': { req: { route: string }; res: void }
+  'app:openBrowserWindow': { req: BrowserWindowSync; res: void }
+  'app:syncBrowserWindow': { req: BrowserWindowSync; res: void }
+  'app:browserWindowState': { req: void; res: { open: boolean; sync: BrowserWindowSync } }
+  'app:relayBrowserPick': { req: BrowserPickRelay; res: void }
+  'app:closeConfirmResult': { req: { confirm: boolean }; res: void }
 
   // --- window ---
   'window:minimize': { req: void; res: void }
@@ -529,6 +607,10 @@ export interface ApiMap {
   'ai:modifyCanvas': { req: AiModifyCanvasPayload; res: AiCanvasModifyResult }
   /** 设置页「测试连接」：最小请求验证 baseUrl+key+model，成功回显服务端真实模型名 */
   'ai:testConnection': { req: AiTestConnectionPayload; res: AiTestResult }
+  /** 数据分析 Agent：围绕用户引用的数据源做只读分析（工具循环 + 聚合/采样小结果） */
+  'ai:dataAgent': { req: AiDataAgentPayload; res: AiDataAgentReply }
+  /** 中止进行中的数据分析 Agent 调用；stopped=false 表示该调用已结束或从未存在 */
+  'ai:stopDataAgent': { req: { requestId: string }; res: { stopped: boolean } }
   /** 会话列表（最近更新倒序，瘦列不含正文） */
   'ai:chatSessionList': { req: void; res: ChatSessionMeta[] }
   /** 单个会话完整内容；不存在返回 null */
@@ -646,6 +728,59 @@ export interface ApiMap {
     res: DataSourceTestResult
   }
   'datasource:preview': { req: { id: string; limit?: number }; res: DataSourcePreviewResult }
+  /** 删除前引用检查：哪些工作流的节点配置里引用了该数据源 */
+  'datasource:references': {
+    req: { id: string }
+    res: Array<{ workflowId: string; workflowName: string }>
+  }
+  /** 回写连接测试结果（卡片健康徽标） */
+  'datasource:reportTest': {
+    req: { id: string; ok: boolean; message: string; latencyMs: number }
+    res: DataSource
+  }
+
+  // --- dashboard（M8 数据看板） ---
+  'dashboard:list': { req: void; res: Dashboard[] }
+  'dashboard:create': {
+    req: { name: string; layout: DashboardLayout; refreshSec?: number }
+    res: Dashboard
+  }
+  'dashboard:update': {
+    req: { id: string; name?: string; layout?: DashboardLayout; refreshSec?: number }
+    res: Dashboard
+  }
+  'dashboard:remove': { req: { id: string }; res: void }
+  /** 卡片取数统一入口：主进程执行读取 + 过滤聚合，行数硬上限 */
+  'dashboard:runQuery': { req: BoardQueryRequest; res: BoardResultSet }
+  /** 整板截图导出：主进程对当前窗口 capturePage 存 PNG，返回保存路径（取消 = null） */
+  'dashboard:exportPng': { req: { name: string }; res: string | null }
+
+  // --- report（M9 AI 数据分析报告） ---
+  'report:list': { req: void; res: ReportDefinition[] }
+  'report:create': {
+    req: {
+      name: string
+      sections: ReportDefinition['sections']
+      narration?: 'insight' | 'template'
+      promptHint?: string
+      channels?: ReportDefinition['channels']
+      cronExpr?: string
+      scheduleArmed?: boolean
+    }
+    res: ReportDefinition
+  }
+  'report:update': {
+    req: { id: string } & Partial<Pick<ReportDefinition, 'name' | 'sections' | 'narration' | 'promptHint' | 'channels' | 'cronExpr' | 'scheduleArmed'>>
+    res: ReportDefinition
+  }
+  'report:remove': { req: { id: string }; res: void }
+  /** 立即生成：取数 → 叙述 → markdown → 推送，全链路一次完成 */
+  'report:generate': { req: { id: string; trigger?: 'manual' | 'cron' }; res: ReportRun }
+  'report:runs': { req: { reportId: string; limit?: number }; res: ReportRun[] }
+  /** 重推历史 run 的 markdown（不重新生成） */
+  'report:push': { req: { runId: string }; res: ReportRun }
+  /** webhook 连通性测试：发一条测试消息，返回可读结果 */
+  'report:testWebhook': { req: { url: string }; res: { ok: boolean; message: string; latencyMs: number } }
 
   // --- http（M5 请求流） ---
   'http:cacheList': { req: void; res: HttpCacheRecord[] }
@@ -678,6 +813,8 @@ export interface ApiMap {
     req: { sessionId: string; width: number; height: number }
     res: Viewport
   }
+  /** 把运行会话转为编辑器预览会话（测试运行失败/停止后拾取用） */
+  'browser:adopt': { req: { sessionId: string }; res: boolean }
   'browser:setPicking': { req: { sessionId: string; enabled: boolean }; res: void }
   'browser:setPopupPolicy': {
     req: { sessionId: string; autoDismiss: boolean; closeSelectors: string[] }
@@ -754,13 +891,29 @@ type AssertChannelSetsAligned<MapT, ChT extends string> = [Exclude<ChT, keyof Ma
 
 export const _apiChannelAudit: AssertChannelSetsAligned<ApiMap, ChannelName> = true
 
+/**
+ * 关闭确认载荷：文案由主进程按系统语言生成，渲染层只负责按项目风格呈现。
+ * details 是「退出后」的影响清单；footnote 是排期恢复说明。
+ */
+export interface CloseConfirmPayload {
+  title: string
+  message: string
+  details: string[]
+  footnote: string
+  cancelText: string
+  confirmText: string
+}
+
 /** 主进程 → 渲染进程 的事件表 */
 export interface EventMap {
   'run:event': RunEvent
+  /** RunEvent 合批：200ms 窗口内的节点事件一次送达（run:event:batch） */
+  'run:event:batch': RunEvent[]
   'run:instances': RunInstance[]
   /** 节点过程快照：只在测试运行期间推送，体积大但不落库 */
   'run:shot': RunNodeShot
   'window:state': WindowState
+  'app:close-confirm': CloseConfirmPayload
   'setting:changed': AppSettings
   'browser:event': unknown
   'workflow:changed': { id: string; reason: 'updated' | 'removed' | 'created' }
@@ -777,6 +930,10 @@ export interface EventMap {
   'chat-window:changed': { open: boolean }
   /** 主窗口导航请求（来自独立窗口的跨页动作）：主窗口 router.push 并前置 */
   'app:navigate': { route: string }
+  /** 独立浏览器窗口的会话状态推送：主窗口把当前预览会话 / 投屏运行推给独立窗口 */
+  'browser-window:sync': BrowserWindowSync
+  /** 独立窗口拾取动作回传（主窗口 PageEditorView 消费，生成 / 反查节点） */
+  'browser-window:pick-action': BrowserPickRelay
 }
 
 /** 事件通道同款审计：EventMap 键集合必须与 EVENT_CH 全集完全一致 */

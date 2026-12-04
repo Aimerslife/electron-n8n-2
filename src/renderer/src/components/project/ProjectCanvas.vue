@@ -395,9 +395,9 @@ function autoLayout(): void {
     @dragover="onDragOver"
     @drop="onDrop"
   >
-    <header class="flex h-[34px] flex-none items-center gap-[10px] border-b border-hairline bg-surface px-[10px]">
+    <header class="flex h-[34px] flex-none items-center gap-[var(--pad-panel-sm)] border-b border-hairline bg-surface px-[var(--pad-panel-sm)]">
       <span class="section-label">{{ t('project.canvas.title') }}</span>
-      <span class="font-[var(--font-mono)] text-[10.5px] text-3">
+      <span class="font-[var(--font-mono)] text-[11px] text-3">
         {{ t('project.canvas.count', { nodes: store.canvas.nodes.length, edges: store.canvas.edges.length }) }}
       </span>
       <span class="flex-1" />

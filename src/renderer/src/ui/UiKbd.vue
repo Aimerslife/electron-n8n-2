@@ -15,7 +15,7 @@
 withDefaults(defineProps<{ size?: 'sm' | 'md' }>(), { size: 'sm' })
 
 const SIZE_CLASS: Record<'sm' | 'md', string> = {
-  sm: 'h-[18px] px-[6px] text-[10px]',
+  sm: 'h-[18px] px-[var(--pad-chip)] text-[11px]',
   md: 'h-[22px] px-[8px] text-[11px]'
 }
 </script>

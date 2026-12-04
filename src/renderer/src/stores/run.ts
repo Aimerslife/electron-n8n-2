@@ -55,14 +55,16 @@ export const useRunStore = defineStore('run', () => {
     )
   }
 
-  /**
-   * 刚结束运行的余晖（工作区类型徽标绿光用）。
-   *
-   * 快速工作流（单工作流测试运行往往 <3s）跑完时，用户多半还没切到工作区页，
-   * 只按「实例还在运行」亮灯的话绿光永远看不见。run:end 时把该 run 涉及的
-   * 工作流记在这里（结束时刻），视图层据此在余晖窗口内继续闪烁。
-   */
-  const GLOW_AFTERGLOW_MS = 12_000
+/**
+ * 刚结束运行的余晖（工作区类型徽标绿光用）。
+ *
+ * 快速工作流（真实场景 cron 项目运行常 <15s）跑完时，用户多半还没切到工作区页，
+ * 只按「实例还在运行」亮灯的话绿光几乎永远来不及看见——2026-12-02 真机探针证实
+ * 机制本身正常（运行中亮 / 结束后亮 / 过期熄灭），用户「看不到绿光」的根因就是
+ * 12s 窗口太窄。放宽到 60s：运行结束一分钟内切过来都能看到「刚刚运行」的余晖。
+ * 视图 title 会区分「运行中」与「刚刚运行」，不会误导成还在跑。
+ */
+const GLOW_AFTERGLOW_MS = 60_000
   const recentGlow = reactive<Record<string, number>>({})
   /** runId → 该 run 涉及的工作流 id（run:start 记下，run:end 写入余晖） */
   const runWorkflows: Record<string, string[]> = {}
@@ -111,9 +113,21 @@ export const useRunStore = defineStore('run', () => {
     shots.value = [...shots.value.slice(-(MAX_SHOTS - 1)), shot]
   }
 
-  const runningCount = computed(() => instances.value.filter((i) => i.status === 'running').length)
-  const queuedCount = computed(() => instances.value.filter((i) => i.status === 'queued').length)
-  const pausedCount = computed(() => instances.value.filter((i) => i.status === 'paused').length)
+  /** 一次遍历统计三个活动态计数（instances 每 1.5s 广播刷新，省 3 次全量 filter） */
+  const activeCounts = computed(() => {
+    let running = 0
+    let queued = 0
+    let paused = 0
+    for (const item of instances.value) {
+      if (item.status === 'running') running += 1
+      else if (item.status === 'queued') queued += 1
+      else if (item.status === 'paused') paused += 1
+    }
+    return { running, queued, paused }
+  })
+  const runningCount = computed(() => activeCounts.value.running)
+  const queuedCount = computed(() => activeCounts.value.queued)
+  const pausedCount = computed(() => activeCounts.value.paused)
   const totalMemoryMb = computed(() =>
     instances.value.reduce((sum, i) => sum + (i.metric?.memoryMb ?? 0), 0)
   )
@@ -185,6 +199,19 @@ export const useRunStore = defineStore('run', () => {
   }
 
   /**
+   * 停止受理：立即摘掉启动空窗记号。
+   *
+   * stop() 的 IPC 应答返回即说明主进程已受理停止（投影已即时转 stopped），
+   * 此刻 run:end 还没到（引擎收尾中），但用户口径「停止即回待命」——
+   * pendingRuns 里残留的记号会让 isProjectBusy 继续报 true，
+   * 待命行不出现、「立即运行」按钮禁用，表现为实例状态不同步。
+   */
+  function releasePending(runId: string): void {
+    pendingRuns.value = pendingRuns.value.filter((id) => id !== runId)
+    pendingProjects.delete(runId)
+  }
+
+  /**
    * 停止运行。返回 false 表示主进程里没有这条运行（残留的「运行中」卡片），
    * 调用方据此提示「已结束」而不是假报「停止成功」。
    */
@@ -193,6 +220,9 @@ export const useRunStore = defineStore('run', () => {
     await refreshQuiet()
     // 乐观兜底：主进程已经结束的实例立即从投影摘掉，避免幽灵卡片等下一拍广播
     if (result && result.ok === false) instances.value = instances.value.filter((item) => item.runId !== runId)
+    // 停止受理（无论主进程里是否还有这条运行）都清启动空窗记号：
+    // run:end 要等引擎收尾（浏览器节点可达数秒）才到，期间项目必须已可再启动
+    releasePending(runId)
     return !result || result.ok !== false
   }
 
@@ -287,13 +317,25 @@ export const useRunStore = defineStore('run', () => {
       pushEvent(event)
       if (event.type === 'run:start' || event.type === 'run:end') void refresh()
     })
+    // 节点事件合批通道（200ms 一批）：逐条喂 pushEvent，语义与单条到达完全一致
+    const offBatch = onEvent(ev.runEventBatch, (batch) => {
+      for (const event of batch) pushEvent(event)
+    })
     const offInstances = onEvent(ev.runInstances, (next) => {
       instances.value = next
       notifyResourceWarnings(next)
+      // 投影里已终态/停止的运行同步摘掉启动空窗记号：其它入口（MCP、排期图等）
+      // 发起的停止不走渲染层 stop()，只有这里能补住「停止后待命行不出」的空窗
+      for (const item of next) {
+        if (item.status === 'stopped' || item.status === 'success' || item.status === 'failed') {
+          releasePending(item.runId)
+        }
+      }
     })
     const offShot = onEvent(ev.runShot, (shot) => pushShot(shot as RunNodeShot))
     return () => {
       offEvent()
+      offBatch()
       offInstances()
       offShot()
     }

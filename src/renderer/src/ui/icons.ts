@@ -108,6 +108,7 @@ import Stopwatch from '@primeicons/vue/stopwatch'
 import Sun from '@primeicons/vue/sun'
 import Sync from '@primeicons/vue/sync'
 import ThLarge from '@primeicons/vue/th-large'
+import ChartLine from '@primeicons/vue/chart-line'
 import Times from '@primeicons/vue/times'
 import TimesCircle from '@primeicons/vue/times-circle'
 import Trash from '@primeicons/vue/trash'
@@ -121,6 +122,7 @@ import WindowMaximize from '@primeicons/vue/window-maximize'
 import Image from '@primeicons/vue/image'
 import Paperclip from '@primeicons/vue/paperclip'
 import Sparkles from '@primeicons/vue/sparkles'
+import Lightbulb from '@primeicons/vue/lightbulb'
 import Bookmark from '@primeicons/vue/bookmark'
 import BookmarkFill from '@primeicons/vue/bookmark-fill';
 import Star from '@primeicons/vue/star'
@@ -133,6 +135,7 @@ export const ICONS = {
   /* ---- 导航与结构 ---- */
   'grid-2': Grid2,
   'th-large': ThLarge,
+  'chart-line': ChartLine,
   'objects-column': ObjectsColumn,
   sidebar: Sidebar,
   'list-tree': ListTree,
@@ -170,6 +173,7 @@ export const ICONS = {
   info: Info,
   verified: Verified,
   sparkles:Sparkles,
+  lightbulb: Lightbulb,
   ban: Ban,
   shield: Shield,
   'stop-circle': StopCircle,

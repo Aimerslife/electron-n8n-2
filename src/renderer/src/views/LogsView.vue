@@ -354,7 +354,7 @@ async function confirmClear(): Promise<void> {
 <template>
   <div class="flex flex-1 min-h-0 flex-col">
     <ContextBar :title="t('logs.title')">
-      <div class="flex items-center gap-[6px]">
+      <div class="flex items-center gap-[var(--pad-chip)]">
         <UiChip
           v-for="item in STATUS_FILTERS"
           :key="item.value"
@@ -426,7 +426,7 @@ async function confirmClear(): Promise<void> {
     <div class="flex flex-1 min-h-0">
       <!-- 列表 -->
       <div class="flex flex-1 min-w-0 flex-col bg-surface">
-        <div class="grid grid-cols-[104px_minmax(0,1fr)_72px_148px_84px_96px_40px] items-center gap-[10px] h-[40px] [border-bottom:0.5px_solid_var(--border-subtle)] px-[var(--pad-panel)] text-[11px] font-500 text-2">
+        <div class="grid grid-cols-[104px_minmax(0,1fr)_72px_148px_84px_96px_40px] items-center gap-[var(--pad-panel-sm)] h-[40px] [border-bottom:0.5px_solid_var(--border-subtle)] px-[var(--pad-panel)] text-[11px] font-500 text-2">
           <span>{{ t('logs.table.status') }}</span>
           <span>{{ t('logs.table.name') }}</span>
           <span>{{ t('logs.table.trigger') }}</span>
@@ -443,7 +443,7 @@ async function confirmClear(): Promise<void> {
               v-for="entry in visibleRows"
               :key="entry.record.id"
               variant="bare"
-              class="absolute left-0 top-0 grid w-full grid-cols-[104px_minmax(0,1fr)_72px_148px_84px_96px_40px] cursor-pointer items-center gap-[10px] h-[48px] px-[var(--pad-panel)] text-left text-[12px] tabular text-body transition-colors duration-[var(--t-fast)] will-change-transform [border-bottom:0.5px_solid_var(--border-subtle)] hover:bg-[var(--surface-hover)] last:border-b-0"
+              class="absolute left-0 top-0 grid w-full grid-cols-[104px_minmax(0,1fr)_72px_148px_84px_96px_40px] cursor-pointer items-center gap-[var(--pad-panel-sm)] h-[48px] px-[var(--pad-panel)] text-left text-[12px] tabular text-body transition-colors duration-[var(--t-fast)] will-change-transform [border-bottom:0.5px_solid_var(--border-subtle)] hover:bg-[var(--surface-hover)] last:border-b-0 focus-ring"
               :class="entry.record.id === log.selectedId && 'bg-[var(--surface-selected)]'"
               :style="{ transform: `translateY(${entry.top}px)` }"
               @click="log.open(entry.record.id)"
@@ -506,7 +506,7 @@ async function confirmClear(): Promise<void> {
         :class="!log.detail && 'items-center justify-center'"
       >
         <template v-if="log.detail">
-          <header class="flex h-[44px] flex-none items-center justify-between gap-[8px] [border-bottom:0.5px_solid_var(--border-subtle)] px-[12px]">
+          <header class="flex h-[44px] flex-none items-center justify-between gap-[8px] [border-bottom:0.5px_solid_var(--border-subtle)] px-[var(--pad-panel-md)]">
             <div class="flex min-w-0 items-center gap-[8px]">
               <h3 class="overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-600">
                 {{
@@ -527,8 +527,8 @@ async function confirmClear(): Promise<void> {
             />
           </header>
 
-          <div class="flex-1 min-h-0 p-[14px] scroll-area">
-            <dl class="m-0 mb-[18px] grid grid-cols-2 gap-x-[14px] gap-y-[10px] [&>div]:min-w-0 [&_dd]:m-0 [&_dd]:mt-[3px] [&_dd]:overflow-hidden [&_dd]:text-ellipsis [&_dd]:text-[11px] [&_dd]:text-1 [&_dt]:text-[11px] [&_dt]:font-500 [&_dt]:text-3">
+          <div class="flex-1 min-h-0 p-[var(--pad-row)] scroll-area">
+            <dl class="m-0 mb-[18px] grid grid-cols-2 gap-x-[var(--pad-row)] gap-y-[var(--pad-panel-sm)] [&>div]:min-w-0 [&_dd]:m-0 [&_dd]:mt-[3px] [&_dd]:overflow-hidden [&_dd]:text-ellipsis [&_dd]:text-[11px] [&_dd]:text-1 [&_dt]:text-[11px] [&_dt]:font-500 [&_dt]:text-3">
               <div>
                 <dt>{{ t('logs.detail.runId') }}</dt>
                 <dd><UiMono :text="log.detail.record.id" copyable /></dd>
@@ -563,7 +563,7 @@ async function confirmClear(): Promise<void> {
             <section v-if="log.detail.record.error" class="mb-[18px]">
               <h4 class="mb-[8px] text-[11px] font-600 text-1">{{ t('errors.summaryTitle') }}</h4>
               <!-- 人话摘要：按错误归类给标题与建议动作；{code} 插值 HTTP 状态码 -->
-              <div class="mb-[8px] border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[12px] py-[10px]">
+              <div class="mb-[8px] border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[var(--pad-panel-md)] py-[var(--pad-panel-sm)]">
                 <p class="m-0 text-[13px] font-600 text-1">
                   {{ t(`errors.${errorKind}.title`, { code: errorCode ?? '' }) }}
                 </p>
@@ -597,7 +597,7 @@ async function confirmClear(): Promise<void> {
                   {{ t('errors.rawTitle') }}
                 </summary>
                 <UiInlineError
-                  class="mt-[6px]"
+                  class="mt-[var(--pad-chip)]"
                   icon="exclamation-circle"
                   :message="log.detail.record.error.message"
                   :detail="log.detail.record.error.stack"
@@ -620,7 +620,7 @@ async function confirmClear(): Promise<void> {
                   class="mx-auto block max-h-[320px] max-w-full object-contain"
                 />
                 <div v-else class="px-0 py-[18px] text-center text-[11px] text-3">{{ t('logs.detail.screenshotMissing') }}</div>
-                <div class="flex items-center gap-[8px] [border-top:0.5px_solid_var(--border-subtle)] bg-surface px-[8px] py-[6px] pl-[10px]">
+                <div class="flex items-center gap-[8px] [border-top:0.5px_solid_var(--border-subtle)] bg-surface px-[8px] py-[var(--pad-chip)] pl-[var(--pad-panel-sm)]">
                   <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3" :title="shot.path">{{ shortPath(shot.path, 46) }}</span>
                   <div class="flex flex-none gap-[2px]">
                     <UiIconButton
@@ -643,7 +643,7 @@ async function confirmClear(): Promise<void> {
             <section v-if="errorInputSnapshot" class="mb-[18px]">
               <h4 class="mb-[8px] text-[11px] font-600 text-1">{{ t('logs.detail.snapshot') }}</h4>
               <p class="m-0 mb-[8px] text-[11px] leading-[1.5] text-3">{{ t('logs.detail.snapshotHint') }}</p>
-              <div class="max-h-[320px] overflow-auto rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[10px] py-[8px]">
+              <div class="max-h-[320px] overflow-auto rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[var(--pad-panel-sm)] py-[8px]">
                 <JsonTree :data="errorInputSnapshot" :expand-depth="2" />
               </div>
             </section>
@@ -655,7 +655,7 @@ async function confirmClear(): Promise<void> {
               <p class="m-0 mb-[8px] text-[11px] leading-[1.5] text-3">{{ t('logs.detail.outputsHint') }}</p>
               <Accordion
                 multiple
-                class="[&_.p-accordionpanel]:mb-[6px] [&_.p-accordionpanel]:!overflow-hidden [&_.p-accordionpanel]:!rounded-[var(--r-card)] [&_.p-accordionpanel]:!border [&_.p-accordionpanel]:!border-hairline [&_.p-accordionpanel:last-child]:mb-0 [&_.p-accordionheader]:!px-[10px] [&_.p-accordionheader]:!py-[7px] [&_.p-accordionheader]:!text-[11px] [&_.p-accordionheader]:!font-500 [&_.p-accordionheader]:!items-center [&_.p-accordioncontent]:!p-0 [&_.p-accordioncontent-content]:!p-0"
+                class="[&_.p-accordionpanel]:mb-[var(--pad-chip)] [&_.p-accordionpanel]:!overflow-hidden [&_.p-accordionpanel]:!rounded-[var(--r-card)] [&_.p-accordionpanel]:!border [&_.p-accordionpanel]:!border-hairline [&_.p-accordionpanel:last-child]:mb-0 [&_.p-accordionheader]:!px-[var(--pad-panel-sm)] [&_.p-accordionheader]:!py-[7px] [&_.p-accordionheader]:!text-[11px] [&_.p-accordionheader]:!font-500 [&_.p-accordionheader]:!items-center [&_.p-accordioncontent]:!p-0 [&_.p-accordioncontent-content]:!p-0"
               >
                 <AccordionPanel v-for="item in nodeOutputs" :key="item.key" :value="item.key">
                   <AccordionHeader>
@@ -670,7 +670,7 @@ async function confirmClear(): Promise<void> {
                     <span class="flex-none font-[var(--font-mono)] text-[11px] text-3">{{ item.key }}</span>
                   </AccordionHeader>
                   <AccordionContent>
-                    <div class="max-h-[320px] overflow-auto bg-[var(--surface-sunken)] px-[10px] py-[8px]">
+                    <div class="max-h-[320px] overflow-auto bg-[var(--surface-sunken)] px-[var(--pad-panel-sm)] py-[8px]">
                       <JsonTree :data="item.output" :expand-depth="1" />
                     </div>
                   </AccordionContent>
@@ -683,7 +683,7 @@ async function confirmClear(): Promise<void> {
                 {{ t('logs.detail.events', { count: detailEvents.length }) }}
               </h4>
               <ol class="m-0 list-none p-0 pl-[4px]">
-                <li v-for="(event, index) in detailEvents" :key="event.id" class="flex gap-[10px] pb-[12px]">
+                <li v-for="(event, index) in detailEvents" :key="event.id" class="flex gap-[var(--pad-panel-sm)] pb-[var(--pad-panel-md)]">
                   <span class="relative flex w-[12px] flex-none justify-center pt-[4px]">
                     <UiStatusDot :status="event.status" :size="7" />
                     <!-- 时间线竖线：最后一条不画，避免拖尾 -->
@@ -701,7 +701,7 @@ async function confirmClear(): Promise<void> {
                       </span>
                     </div>
                     <p v-if="event.message" class="mt-[4px] break-words text-[11px] text-2">{{ event.message }}</p>
-                    <pre v-if="event.payload && event.event !== 'start'" class="mt-[6px] max-h-[200px] overflow-auto whitespace-pre-wrap rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[8px] font-[var(--font-mono)] text-[11px] leading-[1.55] text-2">{{
+                    <pre v-if="event.payload && event.event !== 'start'" class="mt-[var(--pad-chip)] max-h-[200px] overflow-auto whitespace-pre-wrap rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[8px] font-[var(--font-mono)] text-[11px] leading-[1.55] text-2">{{
                       JSON.stringify(unwrapJsonForDisplay(event.payload), null, 2)
                     }}</pre>
                   </div>
@@ -743,7 +743,7 @@ async function confirmClear(): Promise<void> {
           { value: 'json', label: t('logs.exportJson') }
         ]"
       />
-      <p class="mt-[12px] text-[12px] text-2">{{ t('logs.exportSummary', { count: log.total }) }}</p>
+      <p class="mt-[var(--pad-panel-md)] text-[12px] text-2">{{ t('logs.exportSummary', { count: log.total }) }}</p>
       <template #footer>
         <UiButton variant="secondary" :disabled="exporting" @click="exportOpen = false">
           {{ t('common.cancel') }}

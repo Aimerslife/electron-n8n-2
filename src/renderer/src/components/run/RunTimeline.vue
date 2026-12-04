@@ -23,6 +23,7 @@ import { useI18n } from 'vue-i18n'
 import { CronExpressionParser, type CronExpression } from 'cron-parser'
 import type { Project } from '@shared/types'
 import { api } from '@/lib/api'
+import { formatClockTs } from '@/lib/format'
 import { useRunStore } from '@/stores/run'
 import UiIcon from '@/ui/UiIcon.vue'
 import ScheduleAdjust from './ScheduleAdjust.vue'
@@ -254,26 +255,19 @@ const ticks = computed(() => {
   const out: Array<{ left: number; label: string }> = []
   let ts = Math.ceil(start / step) * step
   while (ts <= end) {
-    out.push({ left: ((ts - start) / windowMs.value) * 100, label: formatClock(ts, step < 60_000) })
+    out.push({ left: ((ts - start) / windowMs.value) * 100, label: formatClockTs(ts, step < 60_000) })
     ts += step
   }
   return out
 })
 
-function formatClock(ts: number, withSeconds = false): string {
-  const date = new Date(ts)
-  const pad = (value: number): string => String(value).padStart(2, '0')
-  const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`
-  return withSeconds ? `${hm}:${pad(date.getSeconds())}` : hm
-}
-
 /** 泳道标签副文本：窗口内有触发点 →「下次触发 hh:mm:ss」；触发点在窗口外 → 下一班兜底；纯运行中 →「运行中」 */
 function laneSubtitle(lane: Lane): string {
   const next = laneNextFallback(lane)
-  if (next) return t('runTimeline.laneNext', { time: formatClock(next.ts, true) })
+  if (next) return t('runTimeline.laneNext', { time: formatClockTs(next.ts, true) })
   return lane.running
     ? t('runTimeline.laneRunning')
-    : t('runTimeline.laneIdle', { time: formatClock(now.value, false) })
+    : t('runTimeline.laneIdle', { time: formatClockTs(now.value, false) })
 }
 
 /** 泳道下一班触发时刻（窗口外也取得到，用项目 nextRunAt 兜底）：空态与空闲泳道共用 */
@@ -290,7 +284,7 @@ function barTitle(lane: Lane, item: OccurrenceItem): string {
   return t('runTimeline.barPlan', {
     name: lane.name,
     kind: item.isNext ? t('runTimeline.nextTrigger') : t('runTimeline.planTrigger'),
-    time: formatClock(item.ts, true)
+    time: formatClockTs(item.ts, true)
   })
 }
 
@@ -401,10 +395,10 @@ defineExpose({ reload: loadProjects })
 
 <template>
   <section class="flex w-full flex-col gap-[8px]" :aria-label="t('runTimeline.ariaTitle')">
-    <header class="flex items-center justify-between gap-[10px] border-b border-[var(--border-default)] pb-[8px]">
+    <header class="flex items-center justify-between gap-[var(--pad-panel-sm)] border-b border-[var(--border-default)] pb-[8px]">
       <div class="min-w-0">
         <h3 class="m-0 text-[12.5px] font-500 text-[var(--text-primary)]">{{ t('runTimeline.title') }}</h3>
-        <i18n-t keypath="runTimeline.headerSummary" tag="p" class="m-0 mt-[3px] block text-[10.5px] text-[var(--text-tertiary)]">
+        <i18n-t keypath="runTimeline.headerSummary" tag="p" class="m-0 mt-[3px] block text-[11px] text-[var(--text-tertiary)]">
           <template #win>{{ t(activeWindow.labelKey) }}</template>
           <template #count>{{ lanes.length }}</template>
           <template #peak>
@@ -413,12 +407,12 @@ defineExpose({ reload: loadProjects })
         </i18n-t>
       </div>
 
-      <div class="flex flex-none items-center gap-[6px]">
+      <div class="flex flex-none items-center gap-[var(--pad-chip)]">
         <!-- 窗口切换：小窗口放大看撞车细节，大窗口看排期全貌 -->
         <div class="flex items-center gap-[2px] rounded-[var(--r-field)] border border-[var(--border-default)] p-[2px]"
           role="group" :aria-label="t('runTimeline.now')">
           <button v-for="option in WINDOW_OPTIONS" :key="option.ms" type="button"
-            class="h-[20px] rounded-[calc(var(--r-field)-2px)] px-[7px] text-[10px] transition-colors"
+            class="h-[20px] rounded-[calc(var(--r-field)-2px)] px-[7px] text-[11px] transition-colors"
             :class="option.ms === windowMs
               ? 'bg-[var(--surface-inverse)] text-[var(--text-inverse)]'
               : 'text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]'" :aria-pressed="option.ms === windowMs"
@@ -428,7 +422,7 @@ defineExpose({ reload: loadProjects })
         </div>
 
         <button type="button"
-          class="inline-flex h-[24px] items-center gap-[4px] rounded-[var(--r-field)] border border-[var(--border-default)] px-[8px] text-[10.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          class="inline-flex h-[24px] items-center gap-[4px] rounded-[var(--r-field)] border border-[var(--border-default)] px-[8px] text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           :disabled="loading" @click="loadProjects">
           <UiIcon name="refresh" size="11" />
           {{ t('runTimeline.refresh') }}
@@ -438,9 +432,9 @@ defineExpose({ reload: loadProjects })
 
     <!-- 时间刻度：左端即当前时刻，向右排未来 -->
     <div class="relative h-[12px]">
-      <span class="absolute left-0 top-0 font-[var(--font-mono)] text-[9px] text-[var(--text-secondary)]">{{ t('runTimeline.now') }}</span>
+      <span class="absolute left-0 top-0 font-[var(--font-mono)] text-[11px] text-[var(--text-secondary)]">{{ t('runTimeline.now') }}</span>
       <span v-for="tick in ticks" :key="tick.left"
-        class="absolute top-0 -translate-x-1/2 font-[var(--font-mono)] text-[9px] text-[var(--text-tertiary)] whitespace-nowrap"
+        class="absolute top-0 -translate-x-1/2 font-[var(--font-mono)] text-[11px] text-[var(--text-tertiary)] whitespace-nowrap"
         :style="{ left: `${tick.left}%` }">{{ tick.label }}</span>
     </div>
 
@@ -451,18 +445,18 @@ defineExpose({ reload: loadProjects })
           <!-- 泳道标签：项目名 + 下次触发时刻，让「停止自动运行」有的放矢 -->
           <span class="w-[128px] flex-none truncate text-[11px] text-[var(--text-secondary)]"
             :title="`${lane.name} · ${laneSubtitle(lane)}`">{{ lane.name }}</span>
-          <div class="relative min-w-0 flex-1 rounded-[3px] bg-[var(--surface-chip)]" :style="{ height: `${rowHeight}px` }">
+          <div class="relative min-w-0 flex-1 rounded-[var(--r-xs)] bg-[var(--surface-chip)]" :style="{ height: `${rowHeight}px` }">
             <span v-for="(band, index) in overlaps" :key="index" class="is-overlap absolute inset-y-0"
               :style="{ left: `${band.leftPct}%`, width: `${band.widthPct}%` }" aria-hidden="true" />
             <button v-for="item in lane.items" :key="item.ts" type="button"
-              class="absolute inset-y-0 rounded-[3px] transition-[filter] hover:brightness-110"
+              class="absolute inset-y-0 rounded-[var(--r-xs)] transition-[filter] hover:brightness-110"
               :class="item.isRun ? 'is-run' : item.isNext ? 'is-next' : 'is-plan'"
               :style="{ left: `${item.leftPct}%`, width: `${item.widthPct}%` }" :title="barTitle(lane, item)"
               @click="editLane(lane)" />
           </div>
           <!-- 停止自动运行：熄灭该实例的调度开关（hover 显示，不影响点击横条） -->
           <button type="button"
-            class="inline-flex h-[20px] flex-none items-center gap-[3px] rounded-[var(--r-field)] border border-[var(--border-default)] px-[7px] text-[10px] text-[var(--text-tertiary)] opacity-0 transition-all hover:border-[var(--state-danger)] hover:text-[var(--state-danger)] group-hover:opacity-100"
+            class="inline-flex h-[20px] flex-none items-center gap-[3px] rounded-[var(--r-field)] border border-[var(--border-default)] px-[7px] text-[11px] text-[var(--text-tertiary)] opacity-0 transition-all hover:border-[var(--state-danger)] hover:text-[var(--state-danger)] group-hover:opacity-100"
             :disabled="disarming === lane.projectId"
             :title="t('runTimeline.disarmTitle', { name: lane.name })"
             @click.stop="disarm(lane)">

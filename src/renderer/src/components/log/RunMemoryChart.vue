@@ -57,7 +57,7 @@ const shape = computed(() => {
 
     <template v-if="shape">
       <svg
-        class="mt-[6px] h-[72px] w-full border rounded-[var(--r-field)] bg-[var(--surface-sunken)] [border-color:var(--border-subtle)]"
+        class="mt-[var(--pad-chip)] h-[72px] w-full border rounded-[var(--r-field)] bg-[var(--surface-sunken)] [border-color:var(--border-subtle)]"
         :viewBox="`0 0 ${CHART_W} ${CHART_H}`"
         preserveAspectRatio="none"
         role="img"
@@ -65,8 +65,8 @@ const shape = computed(() => {
       >
         <defs>
           <linearGradient id="mem-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.28" />
-            <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.02" />
+            <stop offset="0%" stop-color="var(--state-running)" stop-opacity="0.28" />
+            <stop offset="100%" stop-color="var(--state-running)" stop-opacity="0.02" />
           </linearGradient>
         </defs>
         <line
@@ -81,7 +81,7 @@ const shape = computed(() => {
         <path :d="shape.area" fill="url(#mem-fill)" />
         <polyline
           :points="shape.line"
-          class="[fill:none] [stroke:var(--accent)] [stroke-width:1.4] [stroke-linejoin:round] [stroke-linecap:round] [vector-effect:non-scaling-stroke]"
+          class="[fill:none] [stroke:var(--state-running)] [stroke-width:1.4] [stroke-linejoin:round] [stroke-linecap:round] [vector-effect:non-scaling-stroke]"
         />
       </svg>
       <div class="mt-[4px] flex justify-between gap-[8px] text-[11px] text-3">

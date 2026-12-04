@@ -15,13 +15,21 @@ export interface SelectorCandidate {
 }
 
 /**
+ * 带 id / name / placeholder / aria-label / data-* 属性锚点的 XPath 不属于「靠兄弟序定位」，
+ * 允许进入降级链；只有类名（contains(@class)）或纯 tag[n] 的路径仍然排除。
+ */
+function isStableXpath(selector: string): boolean {
+  return /^xpath=.*\[@(?:id|name|placeholder|aria-label|role|data-[^=\]]+)=/i.test(selector)
+}
+
+/**
  * 选择器降级链（动态匹配的配置侧）：把拾取时回测过的候选按稳定性排序，
  * 剔除主选择器与不可信的候选，作为运行期的备用定位。
  *
  * 剔除规则与理由：
  * - 非唯一候选：多元素页面上会点到「另一个」元素，静默错点比找不到更危险；
- * - xpath：依赖兄弟序，改版必挂，留在链上只会拖慢降级探测；
- * - 分数过低：低于 0.45 的候选基本都是深层结构路径，几乎必然同时失效。
+ * - xpath：纯兄弟序路径改版必挂，留在链上只会拖慢降级探测；带属性锚点的除外；
+ * - 分数过低：非 XPath 低于 0.45、XPath 低于 0.3 的候选基本都是深层结构路径。
  */
 export function selectorFallbackChain(
   candidates: SelectorCandidate[],
@@ -29,13 +37,13 @@ export function selectorFallbackChain(
   limit = 5
 ): string[] {
   return candidates
-    .filter(
-      (candidate) =>
-        candidate.unique &&
-        candidate.strategy !== 'xpath' &&
-        candidate.score >= 0.45 &&
-        candidate.selector !== primary
-    )
+    .filter((candidate) => {
+      if (!candidate.unique || candidate.selector === primary) return false
+      if (candidate.strategy === 'xpath') {
+        return isStableXpath(candidate.selector) && candidate.score >= 0.3
+      }
+      return candidate.score >= 0.45
+    })
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
     .map((candidate) => candidate.selector)

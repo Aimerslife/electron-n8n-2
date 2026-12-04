@@ -37,6 +37,41 @@ function plainPath(workspaceDir: string, workflowId: string): string {
   return join(workspaceDir, 'storage-states', `${workflowId}.json`)
 }
 
+/** 与 StorageStateLoadResult.state 同型的快照形态（loadStorageState 返回类型反推） */
+type StorageStateShape = NonNullable<ReturnType<typeof loadStorageState>['state']>
+
+/**
+ * 快照解密缓存：登录态检测节点每次执行都会经 storageStateInfo 完整走一遍
+ * readFileSync + safeStorage 解密 + JSON.parse（数百 KB 快照每次都白付一遍），
+ * 凭证列表刷新还会对每个凭证各调一次。快照文件只由本模块写入，mtime 是
+ * 可靠的缓存键 —— 文件没变就直接复用上次解出的状态对象。写/删时主动失效。
+ */
+const stateCache = new Map<string, { mtimeMs: number; state: StorageStateShape }>()
+
+/** 命中返回缓存的状态对象并补出 mtime；未命中（含 stat 失败）返回 null */
+function cachedState(file: string): { state: StorageStateShape; mtimeMs: number } | null {
+  try {
+    const mtimeMs = statSync(file).mtimeMs
+    const hit = stateCache.get(file)
+    if (hit && hit.mtimeMs === mtimeMs) return { state: hit.state, mtimeMs }
+  } catch {
+    // 文件刚被外部删掉：按未命中处理，走既有的读失败路径
+  }
+  return null
+}
+
+function putStateCache(file: string, state: StorageStateShape): void {
+  try {
+    stateCache.set(file, { mtimeMs: statSync(file).mtimeMs, state })
+  } catch {
+    // 写后 stat 失败极罕见；丢缓存只损失一次性能
+  }
+}
+
+function invalidateStateCache(files: string[]): void {
+  for (const file of files) stateCache.delete(file)
+}
+
 /** 清除标记：手动清除登录态后留下的「墓碑」，压住会话关闭时的自动落盘 */
 function clearedPath(workspaceDir: string, key: string): string {
   return join(workspaceDir, 'storage-states', `${key}.cleared`)
@@ -135,6 +170,7 @@ export function storageStateInfo(workspaceDir: string, key: string): StorageStat
 
 /** 删除登录态快照（凭证被删除 / 换绑时调用，连同清除标记一起丢掉） */
 export function removeStorageState(workspaceDir: string, key: string): void {
+  invalidateStateCache([encryptedPath(workspaceDir, key), plainPath(workspaceDir, key)])
   for (const file of [encryptedPath(workspaceDir, key), plainPath(workspaceDir, key)]) {
     try {
       if (existsSync(file)) rmSync(file, { force: true })
@@ -168,10 +204,14 @@ export function loadStorageState(
   }
   const encFile = encryptedPath(workspaceDir, key)
   if (existsSync(encFile)) {
+    const cached = cachedState(encFile)
+    if (cached) return { state: cached.state, encrypted: true, plaintext: false, file: encFile }
     try {
       const raw = Buffer.from(readFileSync(encFile, 'utf8'), 'base64')
       const json = safeStorage.decryptString(raw)
-      return { state: JSON.parse(json), encrypted: true, plaintext: false, file: encFile }
+      const state = JSON.parse(json)
+      putStateCache(encFile, state)
+      return { state, encrypted: true, plaintext: false, file: encFile }
     } catch (error) {
       browserLog.warn('登录态快照解密失败，将按未登录处理', error)
       // broken：文件还在，只是这套钥匙串解不开 —— 不能当成「没有登录态」去覆盖它
@@ -181,13 +221,12 @@ export function loadStorageState(
 
   const jsonFile = plainPath(workspaceDir, key)
   if (existsSync(jsonFile)) {
+    const cached = cachedState(jsonFile)
+    if (cached) return { state: cached.state, encrypted: false, plaintext: true, file: jsonFile }
     try {
-      return {
-        state: JSON.parse(readFileSync(jsonFile, 'utf8')),
-        encrypted: false,
-        plaintext: true,
-        file: jsonFile
-      }
+      const state = JSON.parse(readFileSync(jsonFile, 'utf8'))
+      putStateCache(jsonFile, state)
+      return { state, encrypted: false, plaintext: true, file: jsonFile }
     } catch (error) {
       browserLog.warn('登录态快照解析失败', error)
       return { state: undefined, encrypted: false, plaintext: true, file: jsonFile, broken: true }
@@ -342,6 +381,7 @@ export function saveStorageState(
     writeFileSync(file, safeStorage.encryptString(json).toString('base64'), 'utf8')
     // 快照含完整登录态，权限收紧到仅属主可读写（Windows 上该调用为 no-op）
     chmodSync(file, 0o600)
+    invalidateStateCache([file])
     return { encrypted: true, plaintext: false, path: file, skipped: false, merged }
   }
 
@@ -349,6 +389,7 @@ export function saveStorageState(
   writeFileSync(file, json, 'utf8')
   // 降级模式的唯一防线是文件权限：只允许属主读（多用户主机上防止其他账号窃取登录态）
   chmodSync(file, 0o600)
+  invalidateStateCache([file])
   browserLog.warn('系统钥匙串不可用，登录态快照以明文保存（降级模式，权限 0600）', { file })
   return { encrypted: false, plaintext: true, path: file, skipped: false, merged }
 }

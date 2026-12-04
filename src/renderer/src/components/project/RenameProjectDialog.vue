@@ -67,7 +67,7 @@ async function submit(): Promise<void> {
     :description="project ? t('workspace.projectRenameDialog.current', { name: project.name }) : undefined"
     @close="emit('update:open', false)"
   >
-    <div class="flex flex-col gap-[12px]">
+    <div class="flex flex-col gap-[var(--pad-panel-md)]">
       <UiField :label="t('workspace.projectRenameDialog.newName')" required>
         <UiInput
           v-model="name"

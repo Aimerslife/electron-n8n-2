@@ -1,5 +1,28 @@
 <template>
-  <div class="flex min-h-0 flex-1">
+  <div class="flex min-h-0 flex-1 flex-col">
+    <!-- 顶部 tab：工作流助手 / 数据分析 Agent（两个助手共用聊天入口，各自独立会话） -->
+    <div class="flex flex-none items-center gap-1 border-b border-hairline px-6 pt-2">
+      <button
+        class="agent-tab focus-ring"
+        :class="{ 'agent-tab--on': activeTab === 'workflow' }"
+        type="button"
+        @click="activeTab = 'workflow'"
+      >
+        <UiIcon name="sparkles" size="12" />
+        <span>{{ t('aiWorkflow.tabWorkflow') }}</span>
+      </button>
+      <button
+        class="agent-tab focus-ring"
+        :class="{ 'agent-tab--on': activeTab === 'data' }"
+        type="button"
+        @click="activeTab = 'data'"
+      >
+        <UiIcon name="database" size="12" />
+        <span>{{ t('aiWorkflow.tabDataAgent') }}</span>
+      </button>
+    </div>
+    <DataAgentChat v-if="activeTab === 'data'" class="min-h-0 flex-1" />
+    <div v-else class="flex min-h-0 flex-1">
     <!-- 左侧：历史任务栏（可收起；每个任务 = 一段独立对话，互不影响） -->
     <aside v-if="historyOpen" class="flex w-[252px] flex-none flex-col border-r border-hairline bg-surface">
       <div class="flex flex-none items-center justify-between pl-4 pr-2 pt-3">
@@ -22,18 +45,22 @@
         <div
           v-for="s in sortedSessions"
           :key="s.id"
-          class="session-item"
+          class="session-item focus-ring"
           :class="{ 'session-item--on': s.id === activeId }"
           role="button"
+          tabindex="0"
           @click="switchSession(s.id)"
+          @keydown.enter="switchSession(s.id)"
         >
           <span class="min-w-0 flex-1 truncate">{{ s.title }}</span>
           <span class="session-item__time flex-none">{{ sessionTime(s.updatedAt) }}</span>
           <span
             class="session-item__x flex-none"
             role="button"
+            tabindex="0"
             :title="t('aiWorkflow.taskRemove')"
             @click.stop="removeSession(s.id)"
+            @keydown.enter.stop="removeSession(s.id)"
           >
             <UiIcon name="times" size="11" />
           </span>
@@ -82,7 +109,7 @@
             <button
               v-for="p in projects"
               :key="p.id"
-              class="skill-menu__item"
+              class="skill-menu__item focus-ring"
               :class="{ 'skill-menu__item--on': p.id === linkedProjectId }"
               type="button"
               @click="linkProject(p)"
@@ -110,7 +137,7 @@
               @keydown.enter.prevent="createProjectFromChat"
               @keydown.esc="projectCreating = false"
             />
-            <button v-else class="skill-menu__item" type="button" @click="projectCreating = true">
+            <button v-else class="skill-menu__item focus-ring" type="button" @click="projectCreating = true">
               <span class="skill-menu__icon flex-none"><UiIcon name="plus" size="13" /></span>
               <span class="text-xs font-500">{{ t('aiWorkflow.newProject') }}</span>
             </button>
@@ -145,76 +172,83 @@
          工作流卡 hover 显示编辑/重命名/打开/删除、双击重命名，选中后聊天上下文即这张卡片；
          控制流卡（循环/条件）仅展示，点击跳项目画布编辑 -->
     <div class="flex-none border-b border-hairline px-6 py-2">
-      <div ref="railRef" class="card-rail mx-auto flex w-full items-center gap-2" @wheel="onRailWheel">
-        <button class="card-new flex-none" :disabled="pending" :title="t('aiCard.new')" @click="openCreateCard">
+      <!-- 外壳：「+」按钮是普通 flex 项固定在左侧，不随卡片滚动；
+           内层 .card-rail 才是横向滚动容器，卡片只在按钮右侧滚进滚出——结构上保证二者永不重叠 -->
+      <div class="mx-auto flex w-full items-center gap-2">
+        <button class="card-new flex-none focus-ring" :disabled="pending" :title="t('aiCard.new')" @click="openCreateCard">
           <UiIcon name="plus" size="14" />
         </button>
-        <template v-for="(item, index) in visibleCards" :key="item.key">
-          <!-- 连线：卡片之间细线+箭头，纯示意（顺序即画布编排顺序/列表顺序） -->
-          <span v-if="index > 0" class="card-link flex-none" aria-hidden="true">
-            <span class="card-link__line" />
-            <UiIcon name="arrow-right" size="10" />
-          </span>
-          <!-- 控制流卡：循环节点/条件节点，点击进项目画布 -->
-          <div
-            v-if="item.kind === 'control'"
-            class="flow-card flow-card--control flex-none"
-            role="button"
-            tabindex="0"
-            :title="controlCardTitle(item)"
-            @click="router.push(`/project/${linkedProject?.id}`)"
-            @keydown.enter="router.push(`/project/${linkedProject?.id}`)"
-          >
-            <span class="flow-card__icon">
-              <UiIcon :name="item.controlType === 'for' ? 'sync' : 'share-alt'" size="12" />
+        <div ref="railRef" class="card-rail min-w-0 flex-1 flex items-center gap-2" @wheel="onRailWheel">
+          <template v-for="(item, index) in visibleCards" :key="item.key">
+            <!-- 连线：卡片之间细线+箭头，纯示意（顺序即画布编排顺序/列表顺序） -->
+            <span v-if="index > 0" class="card-link flex-none" aria-hidden="true">
+              <span class="card-link__line" />
+              <UiIcon name="arrow-right" size="10" />
             </span>
-            <span class="flow-card__name">{{ item.controlType === 'for' ? t('aiCard.controlLoop') : t('aiCard.controlIf') }}</span>
-          </div>
-          <!-- 工作流卡：类型图标 + 名称 -->
-          <div
-            v-else
-            class="flow-card"
-            :class="[`flow-card--${item.card.type}`, { 'flow-card--active': item.card.id === selectedCardId, 'flow-card--empty': item.card.nodeCount === 0 }]"
-            role="button"
-            tabindex="0"
-            :title="cardStatusText(item.card)"
-            @click="selectedCardId = selectedCardId === item.card.id ? null : item.card.id"
-            @keydown.enter="selectedCardId = selectedCardId === item.card.id ? null : item.card.id"
-            @dblclick.stop="startRename(item.card)"
-          >
-            <span class="flow-card__icon"><UiIcon :name="typeIcon(item.card.type)" size="12" /></span>
-            <input
-              v-if="renamingId === item.card.id"
-              :ref="focusRenameInput"
-              v-model="renameDraft"
-              class="flow-card__rename"
-              title=""
-              @click.stop
-              @keydown.enter.prevent="commitRename(item.card)"
-              @keydown.esc="cancelRename"
-              @blur="commitRename(item.card)"
-            />
-            <span v-else class="flow-card__name">{{ item.card.name }}</span>
-            <span class="chip-actions flex-none" @click.stop>
-              <UiIconButton icon="pencil" size="xs" :title="t('aiCard.edit')" @click="openEditCard(item.card)" />
-              <UiIconButton
-                icon="external-link"
-                size="xs"
-                :title="t('aiCard.openWorkflow')"
-                @click="openWorkflow(item.card.id)"
+            <!-- 控制流卡：循环节点/条件节点，点击进项目画布 -->
+            <div
+              v-if="item.kind === 'control'"
+              class="flow-card flow-card--control flex-none focus-ring"
+              role="button"
+              tabindex="0"
+              :title="controlCardTitle(item)"
+              @click="router.push(`/project/${linkedProject?.id}`)"
+              @keydown.enter="router.push(`/project/${linkedProject?.id}`)"
+            >
+              <span class="flow-card__icon">
+                <UiIcon :name="item.controlType === 'for' ? 'sync' : 'share-alt'" size="12" />
+              </span>
+              <span class="flow-card__name">{{ item.controlType === 'for' ? t('aiCard.controlLoop') : t('aiCard.controlIf') }}</span>
+            </div>
+            <!-- 工作流卡：类型图标 + 名称；可拖拽到下方聊天输入框（@提及 + 选中上下文） -->
+            <div
+              v-else
+              class="flow-card focus-ring"
+              :class="[`flow-card--${item.card.type}`, { 'flow-card--active': item.card.id === selectedCardId, 'flow-card--empty': item.card.nodeCount === 0 }]"
+              role="button"
+              tabindex="0"
+              draggable="true"
+              :title="cardStatusText(item.card)"
+              @click="selectedCardId = selectedCardId === item.card.id ? null : item.card.id"
+              @keydown.enter="selectedCardId = selectedCardId === item.card.id ? null : item.card.id"
+              @dblclick.stop="startRename(item.card)"
+              @dragstart="onCardDragStart($event, item.card.id)"
+              @dragend="onCardDragEnd"
+            >
+              <span class="flow-card__icon"><UiIcon :name="typeIcon(item.card.type)" size="12" /></span>
+              <input
+                v-if="renamingId === item.card.id"
+                :ref="focusRenameInput"
+                v-model="renameDraft"
+                class="flow-card__rename"
+                title=""
+                @click.stop
+                @keydown.enter.prevent="commitRename(item.card)"
+                @keydown.esc="cancelRename"
+                @blur="commitRename(item.card)"
               />
-              <UiIconButton
-                icon="trash"
-                size="xs"
-                :title="t('aiCard.remove')"
-                @click="removeConfirmId = item.card.id"
-              />
-            </span>
-          </div>
-        </template>
-        <p v-if="linkedProject && !visibleCards.length" class="card-rail__empty m-0 flex-none">
-          {{ t('aiCard.projectEmpty', { name: linkedProject.name }) }}
-        </p>
+              <span v-else class="flow-card__name">{{ item.card.name }}</span>
+              <span class="chip-actions flex-none" @click.stop>
+                <UiIconButton icon="pencil" size="xs" :title="t('aiCard.edit')" @click="openEditCard(item.card)" />
+                <UiIconButton
+                  icon="external-link"
+                  size="xs"
+                  :title="t('aiCard.openWorkflow')"
+                  @click="openWorkflow(item.card.id)"
+                />
+                <UiIconButton
+                  icon="trash"
+                  size="xs"
+                  :title="t('aiCard.remove')"
+                  @click="removeConfirmId = item.card.id"
+                />
+              </span>
+            </div>
+          </template>
+          <p v-if="linkedProject && !visibleCards.length" class="card-rail__empty m-0 flex-none">
+            {{ t('aiCard.projectEmpty', { name: linkedProject.name }) }}
+          </p>
+        </div>
       </div>
     </div>
 
@@ -244,12 +278,12 @@
           <p class="text-2 m-0 max-w-[420px] text-[13px] leading-relaxed">{{ t('aiWorkflow.emptyHint') }}</p>
         </div>
 
-        <template v-for="(turn, index) in turns" :key="turn.id ?? index">
+        <template v-for="(turn, index) in turns" :key="turn.id ?? `idx${index}`">
           <!-- 用户指令：右侧无边框浅灰气泡（右上角收口）；hover 操作条（复制/编辑/重发） -->
           <div v-if="turn.role === 'user'" class="group flex max-w-[72%] flex-col items-end self-end">
             <div
               v-if="editing?.index === index"
-              class="w-full min-w-[280px] rounded-[18px] border border-[var(--ring-border)] bg-surface px-4 py-3"
+              class="w-full min-w-[280px] rounded-[var(--r-feature)] border border-[var(--ring-border)] bg-surface px-4 py-3"
             >
               <textarea
                 :ref="setEditRef"
@@ -270,7 +304,7 @@
             </div>
             <template v-else>
               <div
-                class="text-1 w-fit rounded-[18px] rounded-tr-[6px] bg-[var(--surface-chip)] px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap"
+                class="text-1 w-fit rounded-[var(--r-feature)] rounded-tr-[var(--r-chip)] bg-[var(--surface-chip)] px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap"
               >
                 <div v-if="turn.attachments?.length" class="mb-1.5 flex flex-wrap justify-end gap-1.5">
                   <template v-for="(att, attIdx) in turn.attachments" :key="attIdx">
@@ -283,7 +317,7 @@
                     <span v-else-if="att.kind === 'image'" class="attach-chip">
                       <UiIcon name="image" size="11" class="flex-none" />
                       <span class="min-w-0 truncate">{{ att.name }}</span>
-                      <span class="text-2 flex-none text-[10px]">{{ t('aiWorkflow.attachImageDropped') }}</span>
+                      <span class="text-2 flex-none text-[11px]">{{ t('aiWorkflow.attachImageDropped') }}</span>
                     </span>
                     <span v-else class="attach-chip">
                       <UiIcon name="file" size="11" class="flex-none" />
@@ -524,7 +558,7 @@
         <!-- 思考过程面板：流式增量实时追加；reasoning 为空时显示轻量「正在思考」 -->
         <div v-if="pending" class="min-w-0 max-w-full self-start">
           <div class="thinking-card">
-            <button class="thinking-head" type="button" @click="thinkingOpen = !thinkingOpen">
+            <button class="thinking-head focus-ring" type="button" @click="thinkingOpen = !thinkingOpen">
               <UiIcon name="sparkles" size="12" class="animate-pulse flex-none" />
               <span class="min-w-0 flex-1 text-left">{{
                 streamingReasoning ? t('aiWorkflow.thinkingProcess') : t('aiWorkflow.thinking')
@@ -580,12 +614,19 @@
         <UiIcon name="clock" size="10" />
         {{ t('aiWorkflow.statsElapsed') }}: {{ formatDuration(chatStats.ms) }}
       </span>
-      <span class="text-2 text-[10px]">{{ t('aiWorkflow.statsRounds', { n: chatStats.rounds }) }}</span>
+      <span class="text-2 text-[11px]">{{ t('aiWorkflow.statsRounds', { n: chatStats.rounds }) }}</span>
     </div>
     <!-- 输入区：Enter 发送、Shift+Enter 换行；中文输入法选词不误触；
-         文字区与底部工具行分离（ChatGPT 式）：输入自动增高，按钮不遮挡文字 -->
+         文字区与底部工具行分离（ChatGPT 式）：输入自动增高，按钮不遮挡文字。
+         整个输入壳是功能流卡的放置目标：拖卡进来高亮，松手插入 @提及 并选中该卡 -->
     <div class="flex-none px-6 py-4">
-      <div class="composer-shell mx-auto w-full max-w-[780px]">
+      <div
+        class="composer-shell mx-auto w-full max-w-[780px]"
+        :class="{ 'composer-shell--drop': composerDragOver }"
+        @dragover="onComposerDragOver"
+        @dragleave="onComposerDragLeave"
+        @drop="onComposerDrop"
+      >
         <!-- 已选技能：发送时把技能指令注入给模型，气泡仍显示用户原文 -->
         <div v-if="activeSkill" class="skill-chip">
           <UiIcon name="bolt" size="11" class="flex-none" />
@@ -607,7 +648,7 @@
               v-if="file.kind === 'image' && file.dataUrl"
               :src="file.dataUrl"
               :alt="file.name"
-              class="h-[26px] w-[26px] flex-none rounded-[6px] object-cover"
+              class="h-[26px] w-[26px] flex-none rounded-[var(--r-chip)] object-cover"
             />
             <UiIcon v-else :name="file.kind === 'image' ? 'image' : 'file'" size="11" class="flex-none" />
             <span class="min-w-0 max-w-[160px] truncate">{{ file.name }}</span>
@@ -666,7 +707,7 @@
               <button
                 v-for="s in SKILLS"
                 :key="s.id"
-                class="skill-menu__item"
+                class="skill-menu__item focus-ring"
                 :class="{ 'skill-menu__item--on': activeSkill?.id === s.id }"
                 type="button"
                 role="option"
@@ -676,7 +717,7 @@
                 <span class="skill-menu__icon flex-none"><UiIcon :name="s.icon" size="13" /></span>
                 <span class="min-w-0">
                   <span class="block text-xs font-500">{{ t(s.titleKey) }}</span>
-                  <span class="text-2 mt-0.5 block text-[10px] leading-snug">{{ t(s.descKey) }}</span>
+                  <span class="text-2 mt-0.5 block text-[11px] leading-snug">{{ t(s.descKey) }}</span>
                 </span>
                 <UiIcon
                   v-if="activeSkill?.id === s.id"
@@ -707,7 +748,7 @@
                 <button
                   v-for="m in chatModelItems"
                   :key="m.id || '__default'"
-                  class="skill-menu__item"
+                  class="skill-menu__item focus-ring"
                   :class="{ 'skill-menu__item--on': chatModelId === m.id }"
                   type="button"
                   role="option"
@@ -717,7 +758,7 @@
                   <span class="skill-menu__icon flex-none"><UiIcon :name="m.id ? 'microchip' : 'sliders-h'" size="13" /></span>
                   <span class="min-w-0">
                     <span class="block text-xs font-500">{{ m.label }}</span>
-                    <span v-if="m.sub" class="text-2 mt-0.5 block text-[10px] leading-snug">{{ m.sub }}</span>
+                    <span v-if="m.sub" class="text-2 mt-0.5 block text-[11px] leading-snug">{{ m.sub }}</span>
                   </span>
                   <UiIcon
                     v-if="chatModelId === m.id"
@@ -727,7 +768,7 @@
                   />
                 </button>
                 <button
-                  class="skill-menu__item"
+                  class="skill-menu__item focus-ring"
                   type="button"
                   @click="router.push('/settings')"
                 >
@@ -946,6 +987,7 @@
       </div>
     </ConfirmDialog>
     </div>
+    </div>
   </div>
 </template>
 
@@ -969,6 +1011,8 @@ import type { RunNodeEvent, WorkflowCardSpec, WorkflowSummary, Project, ProjectC
 import { getNodeSpec } from '@shared/node-spec'
 import { deriveWorkflowPorts } from '@shared/port'
 import { api } from '@/lib/api'
+import { formatDuration } from '@/lib/format'
+import { sortSummariesByCardActivity } from '@/lib/workflow-order'
 import { buildHistory, splitOverflow, toIpcMessage, turnToProtocolTurn } from '@/lib/ai-chat'
 import type { HistoryTurn } from '@/lib/ai-chat'
 import { diffGraphs, graphDiffHasChanges, diffCanvases, canvasDiffHasChanges, type GraphDiff, type CanvasDiff } from '@/lib/ai-diff'
@@ -984,7 +1028,18 @@ import UiIcon from '@/ui/UiIcon.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import CardEditorDialog from '@/components/workflow/CardEditorDialog.vue'
+import DataAgentChat from '@/components/chat/DataAgentChat.vue'
 import { useAiChatStream, type ToolStepLite } from '@/composables/use-ai-chat-stream'
+
+/**
+ * 顶部 tab：workflow = 工作流助手（本页主体），data = 数据分析 Agent（独立组件）。
+ * 切换只换主体，不影响各自的会话与进行中的生成。
+ */
+const TAB_STORAGE_KEY = 'flowpilot.ai.chat.tab'
+const activeTab = ref<'workflow' | 'data'>(
+  localStorage.getItem(TAB_STORAGE_KEY) === 'data' ? 'data' : 'workflow'
+)
+watch(activeTab, (tab) => localStorage.setItem(TAB_STORAGE_KEY, tab))
 
 /** 消息稳定 id：旧会话存档没有该字段，渲染时用 `turn.id ?? index` 兜底 */
 let turnIdSeq = 0
@@ -1115,6 +1170,9 @@ function sanitizeTurns(value: unknown): ChatTurn[] {
         (t.role === 'user' || t.role === 'assistant') &&
         typeof t.content === 'string'
     )
+    // 旧存档没有 id：水合时统一补发稳定 id，渲染层不再退化到 index key
+    // （index key 在 resendFrom splice 截断时会让截断点后的消息整段重渲染）
+    .map((t) => (t.id ? t : { ...t, id: newTurnId() }))
     .slice(-HISTORY_MAX_TURNS)
 }
 
@@ -1574,10 +1632,9 @@ type RailItem =
 const visibleCards = computed<RailItem[]>(() => {
   if (!linkedProject.value) {
     // 未关联项目：带出全部未归档工作流——未建 AI 卡的也显示，与关联项目模式口径一致
-    return workflowStore.summaries
-      .filter((s) => !s.archived)
-      .sort((a, b) => (a.card?.syncedAt ?? a.updatedAt).localeCompare(b.card?.syncedAt ?? b.updatedAt))
-      .map((card) => ({ kind: 'workflow' as const, key: card.id, card }))
+    return sortSummariesByCardActivity(workflowStore.summaries.filter((s) => !s.archived)).map(
+      (card) => ({ kind: 'workflow' as const, key: card.id, card })
+    )
   }
   const byId = new Map(workflowStore.summaries.filter((s) => !s.archived).map((s) => [s.id, s]))
   const items: RailItem[] = []
@@ -1681,16 +1738,17 @@ async function attachWorkflowToProject(projectId: string, workflowId: string): P
   return canvas.nodes.length
 }
 
-// 对话历史持久化（SQLite）：轮次任何变化（含清空/换引用）都回接活跃会话并防抖落库
-watch(
-  turns,
-  () => {
-    if (!hydrated.value || suppressPersist) return
-    touchSession()
-    schedulePersist()
-  },
-  { deep: true }
-)
+// 对话历史持久化（SQLite）：轮次任何变化（含清空/换引用）都回接活跃会话并防抖落库。
+// 不用整表 deep watch——每次变更都深遍历全部轮次（几十轮×每轮含 result JSON）是纯浪费。
+// 拆两个源：①长度/引用，覆盖 push、splice、清空、切会话整表替换；②末轮 deep，
+// 覆盖对最后一轮的原地变更（流式回填类），只遍历 1 轮而不是全部历史。
+function onTurnsChanged(): void {
+  if (!hydrated.value || suppressPersist) return
+  touchSession()
+  schedulePersist()
+}
+watch([() => turns.value.length, () => turns.value], onTurnsChanged)
+watch(() => turns.value[turns.value.length - 1], onTurnsChanged, { deep: true })
 
 /** 把当前 turns 接回活跃会话（引用可能被 clearChat 等替换），并刷新标题与时间 */
 function touchSession(): void {
@@ -1887,6 +1945,55 @@ function onRailWheel(e: WheelEvent): void {
   if (!delta) return
   el.scrollLeft += delta
   e.preventDefault()
+}
+
+/* ---------------- 功能流卡拖拽到聊天输入框 ---------------- */
+
+/** 正在被拖拽的工作流卡 id（拖拽中输入框壳高亮为放置目标） */
+const draggingCardId = ref<string | null>(null)
+/** 拖拽悬停在输入框壳上：壳加深高亮提示「松手即插入」 */
+const composerDragOver = ref(false)
+
+/**
+ * 工作流卡拖拽开始：dataTransfer 记录卡片 id（Firefox 要求 setData 才启动拖拽），
+ * effectAllowed=copy 保持光标为复制形态；控制流卡不可拖（点击语义是进画布）。
+ */
+function onCardDragStart(event: DragEvent, cardId: string): void {
+  draggingCardId.value = cardId
+  event.dataTransfer?.setData('application/x-flow-card', cardId)
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'copy'
+}
+
+function onCardDragEnd(): void {
+  draggingCardId.value = null
+  composerDragOver.value = false
+}
+
+/** 输入框壳 drop：插入「@工作流名」提及并选中该卡作为聊天上下文，焦点回输入框 */
+function onComposerDrop(event: DragEvent): void {
+  composerDragOver.value = false
+  draggingCardId.value = null
+  const cardId = event.dataTransfer?.getData('application/x-flow-card')
+  if (!cardId) return
+  event.preventDefault()
+  const card = workflowStore.summaries.find((s) => s.id === cardId && !s.archived)
+  if (!card) return
+  const mention = `@${card.name} `
+  input.value = input.value.includes(mention) ? input.value : `${input.value}${mention}`
+  selectedCardId.value = card.id
+  void nextTick(() => inputRef.value?.focus())
+}
+
+/** 仅接受本页卡片发出的拖拽（带卡片 id 且仍存在），外部文件/文本照常走粘贴与附件 */
+function onComposerDragOver(event: DragEvent): void {
+  if (!draggingCardId.value && !event.dataTransfer?.types.includes('application/x-flow-card')) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+  composerDragOver.value = true
+}
+
+function onComposerDragLeave(): void {
+  composerDragOver.value = false
 }
 const cardEditorOpen = ref(false)
 /** null = 新建卡片 */
@@ -2122,17 +2229,6 @@ const chatStats = computed(() => {
   }
   return rounds ? { tokens, ms, rounds, cached } : null
 })
-
-/** 耗时格式化：18m 47s（超 1 小时带 h；不足 1 秒显示 0s） */
-function formatDuration(ms: number): string {
-  const total = Math.floor(ms / 1000)
-  const h = Math.floor(total / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  const s = total % 60
-  if (h) return `${h}h ${m}m ${s}s`
-  if (m) return `${m}m ${s}s`
-  return `${s}s`
-}
 
 /* ------------------------------------------------------------------ */
 /* 附件：图片（vision 多模态）与文本文件。文件选择走隐藏 input，截图走粘贴 */
@@ -2387,8 +2483,16 @@ function submitEdit(): void {
 /** target 落库：更新类型/草稿/卡片步骤（createWorkflow 与 diff 确认共用） */
 async function applyToTarget(turn: ChatTurn, target: WorkflowSummary, undo?: AiUndoSnapshot): Promise<void> {
   const result = turn.result
-  const card = target.card
-  if (!result || !card) return
+  if (!result) return
+  // 无卡工作流现场构造最小卡（goal=本轮 summary、steps=AI 步骤）：卡片栏对未建卡工作流
+  // 全量显示后，「更新」必须对无卡目标同样生效——旧代码 !card 直接 return 会静默不落库
+  const card = target.card ?? {
+    version: 1 as const,
+    goal: result.summary.slice(0, 200),
+    steps: result.steps ?? [],
+    docs: [],
+    syncedAt: new Date().toISOString()
+  }
   if (result.type !== target.type) {
     await api.workflow.update({ id: target.id, type: result.type })
   }
@@ -2530,10 +2634,15 @@ async function createWorkflow(turn: ChatTurn): Promise<void> {
   applying.value = true
   try {
     const target = turn.targetCardId
-      ? workflowStore.summaries.find((s) => s.id === turn.targetCardId && s.card)
+      // 只要求 id 命中且未归档：卡片栏自 2026-11 起全量显示未建卡片说明的工作流
+      // （无卡 chip 也能选中作聊天目标），「更新工作流」不能再以 s.card 非空为前提，
+      // 否则无卡工作流会漏进自由聊天分支被 AI 新建出重复工作流（2026-12-02 用户报）。
+      ? workflowStore.summaries.find((s) => s.id === turn.targetCardId && !s.archived)
       : undefined
-    if (target?.card) {
-      // 选中卡片：先与当前草稿比差异——有变更弹预览确认；无变更不落库（不打脏 updatedAt/卡片状态点）
+    // target 命中即走更新链路（无论有没有卡片说明）：未建卡的工作流被选中后
+    // 点「更新工作流」必须覆盖原草稿，而不是掉进自由聊天分支新建重复工作流
+    if (target) {
+      // 选中目标：先与当前草稿比差异——有变更弹预览确认；无变更不落库（不打脏 updatedAt/卡片状态点）
       const full = await api.workflow.get(target.id)
       const base = full?.draft && full.draft.nodes.length ? full.draft : null
       const diff = diffGraphs(base, result.graph)
@@ -2545,6 +2654,9 @@ async function createWorkflow(turn: ChatTurn): Promise<void> {
       turn.workflowId = target.id
       ui.toast(t('aiCard.noChangeToast'), 'success')
       await workflowStore.refresh()
+    } else if (turn.targetCardId) {
+      // 目标已被删除/归档：明确报错而不是静默新建（用户视角里这是「更新失败」，不是「帮我新建」）
+      ui.toast(t('aiCard.applyUpdate') + '：目标工作流已不存在或已归档', 'danger')
     } else {
       // 自由聊天：创建工作流并自动生成业务说明书卡片
       const created = await api.workflow.create({
@@ -2941,6 +3053,28 @@ function closeDetached(): void {
 </script>
 
 <style scoped>
+/* 顶部助手 tab：下划线式选中态，与内容区无边框衔接 */
+.agent-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  padding: 7px 12px 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color var(--t-fast), border-color var(--t-fast);
+}
+.agent-tab:hover {
+  color: var(--text-primary);
+}
+.agent-tab--on {
+  border-bottom-color: var(--text-primary);
+  color: var(--text-primary);
+  font-weight: 600;
+}
 /*
  * 卡片栏（最初形态）：每张工作流卡片是一枚小 chip——状态点 + 业务目标 + 步数，
  * hover 浮现编辑/打开/删除；选中 chip 用绿色描边浅绿底。
@@ -2964,21 +3098,18 @@ function closeDetached(): void {
   white-space: nowrap;
 }
 
-/* 「+」新建按钮钉在卡片栏左侧：卡片横向滚出时保持可见（sticky 依附滚动容器 .card-rail），
-   不透明底色遮住从下方滑过的卡片，z-index 抬到普通流内容之上 */
+/* 「+」新建按钮：外壳 flex 常规项，固定在卡片栏左侧不随卡片滚动，
+   与内层滚动容器 .card-rail 互不侵入——结构上杜绝按钮与卡片重叠 */
 .card-new {
-  position: sticky;
-  left: 0;
-  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 28px;
   height: 28px;
-  border: 1px dashed #cdc8bc;
+  border: 1px dashed var(--border-strong);
   border-radius: 8px;
   background: var(--surface-panel);
-  color: #8a8578;
+  color: var(--text-tertiary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -2991,10 +3122,6 @@ function closeDetached(): void {
 .card-new:hover:not(:disabled) {
   border-color: var(--border-strong);
   color: var(--text-primary);
-}
-
-.card-new:focus-visible {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring-border) 45%, transparent);
 }
 
 .card-new:disabled {
@@ -3012,9 +3139,9 @@ function closeDetached(): void {
   max-width: 260px;
   padding: 6px 12px;
   cursor: pointer;
-  border: 1.5px solid #d9d3c4;
+  border: 1.5px solid var(--border-strong);
   border-radius: 10px;
-  background: #ffffff;
+  background: var(--surface-panel);
   outline: none;
   transition:
     border-color 0.15s,
@@ -3023,18 +3150,23 @@ function closeDetached(): void {
 }
 
 .flow-card:hover {
-  border-color: #b3ac9a;
+  border-color: var(--text-tertiary);
 }
 
-.flow-card:focus-visible {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring-border) 45%, transparent);
+/* 拖拽中的卡片：半透明提示「正在拖到输入框」 */
+.flow-card:active {
+  cursor: grabbing;
+}
+
+.flow-card[draggable='true']:not(.flow-card--control) {
+  cursor: grab;
 }
 
 /* 选中：Ink 描边 + 中性选中底（Aura：彩色只留给类型，激活一律 Ink） */
 .flow-card--active {
   border-color: var(--border-ink);
   background: var(--surface-selected);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.06);
+  box-shadow: var(--shadow-1);
 }
 
 /* 还只是说明书（未生成实现）：虚线描边 + 文字淡化 */
@@ -3044,49 +3176,49 @@ function closeDetached(): void {
 }
 
 .flow-card--empty .flow-card__name {
-  color: #b3aea2;
+  color: var(--text-tertiary);
 }
 
 /* 类型三色：page=青（页面操作）、http=蓝（数据请求）、script=紫（脚本加工） */
 .flow-card--page {
-  border-color: #7cc4bc;
-  background: #f2faf8;
+  border-color: var(--cat-page-border);
+  background: color-mix(in srgb, var(--cat-page-tint) 55%, var(--surface-panel));
 }
 
 .flow-card--page .flow-card__icon {
-  background: #dff2ee;
-  color: #0f766e;
+  background: var(--cat-page-tint);
+  color: var(--cat-page);
 }
 
 .flow-card--http {
-  border-color: #93aedb;
-  background: #f1f5fc;
+  border-color: var(--cat-http-border);
+  background: color-mix(in srgb, var(--cat-http-tint) 55%, var(--surface-panel));
 }
 
 .flow-card--http .flow-card__icon {
-  background: #e2eafc;
-  color: #1d4ed8;
+  background: var(--cat-http-tint);
+  color: var(--cat-http);
 }
 
 .flow-card--script {
-  border-color: #b8a7dd;
-  background: #f5f2fb;
+  border-color: var(--cat-script-border);
+  background: color-mix(in srgb, var(--cat-script-tint) 55%, var(--surface-panel));
 }
 
 .flow-card--script .flow-card__icon {
-  background: #ece5f9;
-  color: #6d28d9;
+  background: var(--cat-script-tint);
+  color: var(--cat-script);
 }
 
 /* 控制流卡（循环/条件）：琥珀色，点击进项目画布编辑 */
 .flow-card--control {
-  border-color: #dcc38f;
-  background: #faf5ea;
+  border-color: var(--cat-control-border);
+  background: color-mix(in srgb, var(--cat-control-tint) 55%, var(--surface-panel));
 }
 
 .flow-card--control .flow-card__icon {
-  background: #f3e8cf;
-  color: #b45309;
+  background: var(--cat-control-tint);
+  color: var(--cat-control);
 }
 
 .flow-card__icon {
@@ -3097,14 +3229,14 @@ function closeDetached(): void {
   height: 20px;
   border-radius: 6px;
   flex: none;
-  background: #f0ede4;
-  color: #8a8578;
+  background: var(--surface-chip);
+  color: var(--text-tertiary);
 }
 
 .flow-card__name {
   min-width: 0;
   overflow: hidden;
-  color: #1f2937;
+  color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -3115,10 +3247,10 @@ function closeDetached(): void {
   width: 150px;
   min-width: 0;
   padding: 2px 6px;
-  border: 1px solid #d9d3c4;
+  border: 1px solid var(--border-strong);
   border-radius: 6px;
-  background: #ffffff;
-  color: #1f2937;
+  background: var(--surface-panel);
+  color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
   outline: none;
@@ -3132,7 +3264,7 @@ function closeDetached(): void {
 .card-link {
   display: inline-flex;
   align-items: center;
-  color: #c6bfae;
+  color: var(--text-tertiary);
   margin-inline: -2px;
 }
 
@@ -3145,11 +3277,11 @@ function closeDetached(): void {
 
 /* 卡上的图标按钮：暖灰 → 深墨 */
 .flow-card .ui-icon-btn {
-  color: #8a8578;
+  color: var(--text-tertiary);
 }
 
 .flow-card .ui-icon-btn:hover {
-  color: #374151;
+  color: var(--text-body);
 }
 
 .chip-actions {
@@ -3180,7 +3312,7 @@ function closeDetached(): void {
 
 /* AI 平铺排版（Markdown 渲染产物；v-html 内容无 scoped 属性，须 :deep 穿透） */
 .ai-prose {
-  color: var(--text-body, #475569);
+  color: var(--text-body);
   font-size: 14px;
   line-height: 1.75;
   word-break: break-word;
@@ -3198,7 +3330,7 @@ function closeDetached(): void {
 .ai-prose :deep(h4),
 .ai-prose :deep(h5) {
   margin: 14px 0 6px;
-  color: var(--text-primary, #334155);
+  color: var(--text-primary);
   font-weight: 600;
   line-height: 1.4;
 }
@@ -3227,7 +3359,7 @@ function closeDetached(): void {
 }
 
 .ai-prose :deep(strong) {
-  color: var(--text-primary, #334155);
+  color: var(--text-primary);
   font-weight: 600;
 }
 
@@ -3243,10 +3375,10 @@ function closeDetached(): void {
 
 .ai-prose :deep(.md-code) {
   padding: 1px 5px;
-  border: 1px solid #e8e2d4;
+  border: 1px solid var(--border-default);
   border-radius: 5px;
-  background: var(--surface-chip, #f7f7f6);
-  color: var(--text-primary, #334155);
+  background: var(--surface-chip);
+  color: var(--text-primary);
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 12px;
 }
@@ -3255,16 +3387,16 @@ function closeDetached(): void {
   margin: 10px 0;
   padding: 12px 14px;
   overflow-x: auto;
-  border: 1px solid #e8e2d4;
+  border: 1px solid var(--border-default);
   border-radius: 12px;
-  background: var(--surface-chip, #f7f7f6);
+  background: var(--surface-chip);
 }
 
 .ai-prose :deep(.md-pre code) {
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--text-body, #475569);
+  color: var(--text-body);
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 12px;
   line-height: 1.6;
@@ -3273,7 +3405,7 @@ function closeDetached(): void {
 
 /* 失败回复整段转危险色 */
 .ai-prose.ai-prose--failed {
-  color: var(--state-danger-text, #b91c1c);
+  color: var(--state-danger-text);
 }
 
 /* 工作流条：结果说明下方的轻量标识行（名称 + 类型 + 步数） */
@@ -3285,13 +3417,13 @@ function closeDetached(): void {
   max-width: 100%;
   margin-top: 10px;
   padding: 7px 12px;
-  border: 1px solid #e8e2d4;
+  border: 1px solid var(--border-default);
   border-radius: 12px;
-  background: var(--surface-chip, #f7f7f6);
+  background: var(--surface-chip);
 }
 
 .wf-line__name {
-  color: var(--text-primary, #334155);
+  color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
 }
@@ -3301,14 +3433,14 @@ function closeDetached(): void {
   border-radius: 999px;
   background: var(--surface-chip);
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
 }
 
 .wf-line__meta {
-  color: var(--text-tertiary, #94a3b8);
-  font-size: 10px;
+  color: var(--text-tertiary);
+  font-size: 11px;
 }
 
 /* 思考过程：无卡片底，ChatGPT 式浅灰小字，可折叠 */
@@ -3325,15 +3457,11 @@ function closeDetached(): void {
   padding: 2px 0;
   border: none;
   background: transparent;
-  color: #a8a29a;
+  color: var(--text-tertiary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   outline: none;
-}
-
-.thinking-head:focus-visible {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ring-border) 45%, transparent);
 }
 
 .thinking-body {
@@ -3341,7 +3469,7 @@ function closeDetached(): void {
   margin: 0;
   padding: 4px 0 2px;
   overflow-y: auto;
-  color: #8a8578;
+  color: var(--text-tertiary);
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11px;
   line-height: 1.6;
@@ -3353,9 +3481,9 @@ function closeDetached(): void {
 .tool-steps {
   margin-top: 10px;
   padding: 8px 12px;
-  border: 1px dashed #e8e2d4;
+  border: 1px dashed var(--border-default);
   border-radius: 10px;
-  background: var(--surface-chip, #f7f7f6);
+  background: var(--surface-chip);
 }
 
 .tool-steps--history {
@@ -3366,8 +3494,8 @@ function closeDetached(): void {
 .tool-steps__title {
   display: block;
   margin-bottom: 4px;
-  color: var(--text-tertiary, #94a3b8);
-  font-size: 10px;
+  color: var(--text-tertiary);
+  font-size: 11px;
   font-weight: 500;
 }
 
@@ -3375,7 +3503,7 @@ function closeDetached(): void {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--text-secondary, #64748b);
+  color: var(--text-secondary);
   font-size: 11px;
   line-height: 1.7;
 }
@@ -3384,9 +3512,9 @@ function closeDetached(): void {
 .stream-card {
   margin-top: 10px;
   overflow: hidden;
-  border: 1px solid #e8e2d4;
+  border: 1px solid var(--border-default);
   border-radius: 10px;
-  background: var(--surface-chip, #f7f7f6);
+  background: var(--surface-chip);
 }
 
 .stream-head {
@@ -3394,16 +3522,16 @@ function closeDetached(): void {
   align-items: center;
   gap: 8px;
   padding: 7px 12px;
-  border-bottom: 1px solid #e8e2d4;
-  color: #a8a29a;
+  border-bottom: 1px solid var(--border-default);
+  color: var(--text-tertiary);
   font-size: 12px;
   font-weight: 500;
 }
 
 .stream-count {
   flex: none;
-  color: var(--text-tertiary, #94a3b8);
-  font-size: 10px;
+  color: var(--text-tertiary);
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -3412,7 +3540,7 @@ function closeDetached(): void {
   margin: 0;
   padding: 8px 12px;
   overflow-y: auto;
-  color: var(--text-secondary, #64748b);
+  color: var(--text-secondary);
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11px;
   line-height: 1.55;
@@ -3423,40 +3551,40 @@ function closeDetached(): void {
 /* 试运行内嵌块：轻量状态行 + 输出预览，随状态换描边色 */
 .run-probe {
   overflow: hidden;
-  border: 1px solid #e8e2d4;
+  border: 1px solid var(--border-default);
   border-radius: 10px;
   padding: 8px 12px;
-  background: var(--surface-chip, #f7f7f6);
+  background: var(--surface-chip);
 }
 
 .run-probe[data-status='success'] {
-  border-color: #d3ecd9;
+  border-color: color-mix(in srgb, var(--state-success) 30%, var(--border-default));
 }
 
 .run-probe[data-status='failed'] {
-  border-color: #f2d8d3;
+  border-color: color-mix(in srgb, var(--state-danger) 30%, var(--border-default));
 }
 
 .run-probe__head {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--text-primary, #334155);
+  color: var(--text-primary);
   font-size: 12px;
   font-weight: 500;
 }
 
 .run-probe[data-status='failed'] .run-probe__head {
-  color: #b3564d;
+  color: var(--state-danger-text);
 }
 
 .run-probe[data-status='success'] .run-probe__head {
-  color: #3f7d55;
+  color: var(--state-success-text);
 }
 
 .run-probe__error {
   margin: 6px 0 0;
-  color: #b3564d;
+  color: var(--state-danger-text);
   font-size: 12px;
   line-height: 1.5;
   word-break: break-word;
@@ -3464,8 +3592,8 @@ function closeDetached(): void {
 
 .run-probe__label {
   margin: 8px 0 2px;
-  color: #a8a29a;
-  font-size: 10px;
+  color: var(--text-tertiary);
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
 }
@@ -3476,8 +3604,8 @@ function closeDetached(): void {
   padding: 8px 10px;
   overflow-y: auto;
   border-radius: 8px;
-  background: #fff;
-  color: var(--text-secondary, #64748b);
+  background: var(--surface-panel);
+  color: var(--text-secondary);
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11px;
   line-height: 1.55;
@@ -3487,7 +3615,7 @@ function closeDetached(): void {
 
 .run-probe__empty {
   margin: 6px 0 0;
-  color: #a8a29a;
+  color: var(--text-tertiary);
   font-size: 11px;
 }
 
@@ -3507,19 +3635,41 @@ function closeDetached(): void {
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  border: 1px solid #e8e2d4;
+  border: 1px solid var(--border-default);
   border-radius: 999px;
-  background: var(--surface-chip, #f7f7f6);
-  color: var(--text-secondary, #64748b);
+  background: var(--surface-chip);
+  color: var(--text-secondary);
   font-size: 11px;
   line-height: 1.2;
 }
 
-/* 输入框容器：大圆角浅灰壳 + 轻阴影（ChatGPT 式），文字区与工具行分离 */
+/* 输入框容器：大圆角浅灰壳 + 轻阴影（ChatGPT 式），文字区与工具行分离；
+   拖拽悬停高亮为放置目标（功能流卡拖入）。
+   聚焦反馈只落在聊天框本体：去描边（压掉 base.css 全局 focus-visible 兜底环），
+   改用加深的柔和 box-shadow（内 1px 双层叠色更深，无生硬边线） */
 .composer-shell {
   border-radius: 26px;
-  background: var(--surface-chip, #f7f7f6);
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.05);
+  background: var(--surface-chip);
+  box-shadow: var(--shadow-1);
+}
+
+.composer-shell:focus-within {
+  box-shadow:
+    var(--shadow-1),
+    0 0 0 1px var(--ring-color),
+    0 0 0 3px var(--ring-color);
+}
+
+.composer-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.composer-shell--drop {
+  background: var(--surface-selected);
+  box-shadow:
+    0 0 0 2px var(--ring-border),
+    var(--shadow-1);
 }
 
 /* 文字区：上方留白，底部让位工具行；超高后内部滚动 */
@@ -3548,7 +3698,7 @@ function closeDetached(): void {
   gap: 4px;
   max-width: 220px;
   padding: 3px 8px;
-  border: 1px solid var(--surface-border);
+  border: 1px solid var(--border-default);
   border-radius: 8px;
   font-size: 11px;
   background: var(--surface-chip);
@@ -3681,18 +3831,18 @@ function closeDetached(): void {
   gap: 6px;
   max-width: 240px;
   padding: 5px 12px;
-  border: 1px solid #e8e2d4;
+  border: 1px solid var(--border-default);
   border-radius: 999px;
-  background: #fff;
-  color: #64748b;
+  background: var(--surface-panel);
+  color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
   outline: none;
 }
 
 .project-chip:hover {
-  border-color: #d6d0c2;
-  background: #fafaf9;
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
 }
 
 /* 关联中：Ink 实心胶囊（Aura：选中芯片用 Ink，彩色只留给状态） */
@@ -3713,7 +3863,7 @@ function closeDetached(): void {
 }
 
 .project-chip--on .project-chip__x {
-  color: rgb(255 255 255 / 0.72);
+  color: color-mix(in srgb, var(--text-inverse) 72%, transparent);
 }
 
 .project-chip__x:hover {
@@ -3727,10 +3877,10 @@ function closeDetached(): void {
   z-index: 31;
   width: 280px;
   padding: 6px;
-  border: 1px solid #e8e2d4;
+  border: 1px solid var(--border-default);
   border-radius: 14px;
-  background: #fff;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-float);
 }
 
 .project-menu__list {
@@ -3740,20 +3890,20 @@ function closeDetached(): void {
 
 .project-menu__empty {
   padding: 10px 8px;
-  color: #a8a29a;
+  color: var(--text-tertiary);
   font-size: 11px;
 }
 
 .project-menu__new {
   margin-top: 4px;
-  border-top: 1px solid #f0ede6;
+  border-top: 1px solid var(--border-subtle);
   padding-top: 4px;
 }
 
 .project-menu__input {
   width: 100%;
   padding: 7px 10px;
-  border: 1px solid #e8e2d4;
+  border: 1px solid var(--border-default);
   border-radius: 8px;
   font-size: 12px;
   outline: none;
@@ -3777,16 +3927,16 @@ function closeDetached(): void {
   z-index: 31;
   width: 300px;
   padding: 6px;
-  border: 1px solid #e8e2d4;
+  border: 1px solid var(--border-default);
   border-radius: 14px;
-  background: #fff;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-float);
 }
 
 .skill-menu__title {
   padding: 4px 8px 6px;
-  color: #a8a29a;
-  font-size: 10px;
+  color: var(--text-tertiary);
+  font-size: 11px;
   font-weight: 600;
 }
 
@@ -3799,18 +3949,14 @@ function closeDetached(): void {
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: #374151;
+  color: var(--text-body);
   text-align: left;
   cursor: pointer;
   outline: none;
 }
 
 .skill-menu__item:hover {
-  background: var(--surface-hover, #f5f5f5);
-}
-
-.skill-menu__item:focus-visible {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ring-border) 45%, transparent);
+  background: var(--surface-hover);
 }
 
 .skill-menu__item--on {
@@ -3852,18 +3998,18 @@ function closeDetached(): void {
 /* 左侧技能钮：透明底暖灰，选中技能时转 Ink */
 .composer-btn--skill {
   background: transparent;
-  color: #8a8578;
+  color: var(--text-tertiary);
 }
 
 /* 增强提示词钮：与技能钮同款透明暖灰；进行中图标持续旋转 */
 .composer-btn--enhance {
   background: transparent;
-  color: #8a8578;
+  color: var(--text-tertiary);
 }
 
 .composer-btn--enhance:hover:not(:disabled) {
-  background: rgba(0, 0, 0, 0.05);
-  color: #374151;
+  background: var(--surface-hover);
+  color: var(--text-body);
 }
 
 .composer-btn--enhance:disabled {
@@ -3888,13 +4034,13 @@ function closeDetached(): void {
   padding-inline: 9px;
   border-radius: 999px;
   background: transparent;
-  color: #8a8578;
+  color: var(--text-tertiary);
   max-width: 170px;
 }
 
 .composer-btn--model:hover:not(:disabled) {
-  background: rgba(0, 0, 0, 0.05);
-  color: #374151;
+  background: var(--surface-hover);
+  color: var(--text-body);
 }
 
 .composer-btn--model:disabled {
@@ -3917,8 +4063,8 @@ function closeDetached(): void {
 }
 
 .composer-btn--skill:hover:not(:disabled) {
-  background: rgba(0, 0, 0, 0.05);
-  color: #374151;
+  background: var(--surface-hover);
+  color: var(--text-body);
 }
 
 .composer-btn--skill:disabled {
@@ -3971,7 +4117,7 @@ function closeDetached(): void {
   border-radius: 999px;
   background: var(--fill-neutral);
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
 }
 
@@ -3996,7 +4142,7 @@ function closeDetached(): void {
   background: transparent;
   font-size: 11px;
   line-height: 1.5;
-  color: #b3aea2;
+  color: var(--text-tertiary);
   cursor: pointer;
 }
 

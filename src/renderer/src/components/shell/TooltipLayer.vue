@@ -149,7 +149,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     v-if="visible"
-    class="pointer-events-none fixed z-[1300] max-w-[280px] rounded-[6px] px-[8px] py-[5px] text-[11px] leading-[1.45] shadow-[var(--shadow-2)]"
+    class="pointer-events-none fixed z-[var(--z-tooltip)] max-w-[280px] rounded-[var(--r-chip)] px-[8px] py-[5px] text-[11px] leading-[1.45] shadow-[var(--shadow-2)]"
     :class="above ? '-translate-x-1/2 -translate-y-full' : '-translate-x-1/2'"
     :style="{
       left: `${pos.x}px`,

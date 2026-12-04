@@ -210,6 +210,24 @@ onBeforeUnmount(() => window.clearTimeout(saveTimer))
  * AI 助手「应用到画布」：替换草稿后立即落库（script 编辑器无撤销栈）；
  * 选中节点随新图做存在性回落，保证 save() 的 activeNode 前置检查通过。
  */
+/**
+ * AI 助手「应用变更」：把文本回答里的代码块写进当前脚本源码。
+ * 当前选中的不是脚本节点时自动切到第一个脚本节点；code 的 setter 会标脏并防抖落库。
+ */
+function applyAiCode(nextCode: string): void {
+  let node = activeNode.value
+  if (node?.type !== 'script.js') {
+    node = graph.value.nodes.find((item) => item.type === 'script.js') ?? null
+  }
+  if (!node) {
+    ui.toast(t('aiWorkflow.noScriptNode'), 'warning')
+    return
+  }
+  if (node.id !== activeNodeId.value) activeNodeId.value = node.id
+  code.value = nextCode
+  ui.toast(t('aiWorkflow.codeApplied'), 'success')
+}
+
 function applyAiGraph(next: WorkflowGraph): void {
   graph.value = next
   if (!graph.value.nodes.some((node) => node.id === activeNodeId.value)) {
@@ -388,6 +406,8 @@ interface StepOutput {
 
 const activeRunId = ref<string | null>(null)
 const running = ref(false)
+/** 停止请求进行中：避免重复点击，按钮显示“正在停止…” */
+const stopping = ref(false)
 const consoleLines = ref<ConsoleLine[]>([])
 const runStatus = ref<'idle' | 'running' | 'paused' | 'success' | 'failed' | 'stopped'>('idle')
 /** 当前测试运行是否处于暂停态（引擎在节点边界挂起） */
@@ -581,6 +601,24 @@ watch(
   }
 )
 
+/** 外部入口（运行卡 / MCP）停止本次运行时，立即解除编辑器运行锁 */
+watch(
+  () => {
+    const id = activeRunId.value
+    if (!id) return null
+    return run.instances.find((item) => item.runId === id)?.status ?? null
+  },
+  (status) => {
+    if (status === 'stopped' && running.value) markStopped()
+  }
+)
+
+function markStopped(): void {
+  if (!running.value) return
+  running.value = false
+  runStatus.value = 'stopped'
+}
+
 /** 暂停 / 恢复当前测试运行：引擎在当前节点执行完毕后的边界挂起，恢复后从下一节点继续 */
 async function pauseRun(): Promise<void> {
   if (!activeRunId.value || runStatus.value !== 'running') return
@@ -608,6 +646,29 @@ async function resumeRun(): Promise<void> {
     runStatus.value = 'running'
   } catch (error) {
     ui.toast(t('editor.common.resumeFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  }
+}
+
+/**
+ * 停止当前测试运行。主进程受理即归位，不等引擎在当前步骤里慢慢收尾，
+ * 否则顶部按钮会一直转圈，用户无法判断流程是否真的停了。
+ */
+async function stopRun(): Promise<void> {
+  const runId = activeRunId.value
+  if (!runId || stopping.value) return
+  stopping.value = true
+  try {
+    const ok = await run.stop(runId)
+    markStopped()
+    ui.toast(
+      ok ? t('editor.common.stopRequested') : t('dashboard.alreadyFinished'),
+      ok ? 'neutral' : 'warning',
+      ok ? t('editor.common.stopRequestedDetail') : undefined
+    )
+  } catch (error) {
+    ui.toast(t('editor.common.stopFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    stopping.value = false
   }
 }
 
@@ -689,7 +750,7 @@ const breadcrumb = computed<Crumb[]>(() => {
         <UiIconButton icon="pencil" size="sm" :title="t('editor.common.rename')" @click="renameOpen = true" />
       </template>
 
-      <div class="flex items-center gap-[10px]">
+      <div class="flex items-center gap-[var(--pad-panel-sm)]">
         <span v-if="dirty" class="text-[11px] text-3">{{ t('editor.common.unsaved') }}</span>
         <span v-else class="font-[var(--font-mono)] text-[11px] text-3">{{ t('editor.common.saved', { time: formatRelative(lastSavedAt) }) }}</span>
       </div>
@@ -702,38 +763,39 @@ const breadcrumb = computed<Crumb[]>(() => {
         <UiButton
           variant="primary"
           size="sm"
-          icon="play"
-          :loading="running"
-          :title="t('editor.script.testRunHint')"
-          @click="testRun"
+          :icon="running ? 'stop' : 'play'"
+          :loading="stopping"
+          :disabled="stopping"
+          :title="running ? t('editor.common.stopRunHint') : t('editor.script.testRunHint')"
+          @click="running ? stopRun() : testRun()"
         >
-          {{ t('editor.common.testRun') }}
+          {{ running ? (stopping ? t('editor.common.stopping') : t('editor.common.stopRun')) : t('editor.common.testRun') }}
         </UiButton>
       </template>
     </ContextBar>
 
     <div class="flex flex-1 min-h-0 flex-col">
       <!-- 流程节点条 -->
-      <div class="flex h-[44px] flex-none items-center gap-[6px] border-b border-hairline bg-surface px-[12px]">
+      <div class="flex h-[44px] flex-none items-center gap-[var(--pad-chip)] border-b border-hairline bg-surface px-[var(--pad-panel-md)]">
         <span class="section-label">{{ t('editor.script.flowLabel') }}</span>
         <UiButton
           v-for="(node, index) in graph.nodes"
           :key="node.id"
           variant="bare"
-          class="inline-flex h-[24px] cursor-pointer items-center gap-[6px] rounded-[var(--r-chip)] bg-subtle px-[8px] text-[11px] text-2 transition-colors duration-[var(--t-fast)] hover:bg-[var(--surface-hover)] hover:text-1"
+          class="inline-flex h-[24px] cursor-pointer items-center gap-[var(--pad-chip)] rounded-[var(--r-chip)] bg-subtle px-[8px] text-[11px] text-2 transition-colors duration-[var(--t-fast)] hover:bg-[var(--surface-hover)] hover:text-1"
           :class="[
             node.id === activeNodeId && '!bg-[var(--surface-inverse)] !border-transparent !text-[var(--text-inverse)]',
             statusBorder(nodeStatuses[node.id])
           ]"
           @click="activeNodeId = node.id"
         >
-          <span class="font-[var(--font-mono)] text-[10px] opacity-60">{{ index + 1 }}</span>
+          <span class="font-[var(--font-mono)] text-[11px] opacity-60">{{ index + 1 }}</span>
           <!-- 双击重命名：内联编辑，回车/失焦确认，ESC 取消 -->
           <input
             v-if="renamingNodeId === node.id"
             :ref="captureRenameInput"
             v-model="renameDraft"
-            class="w-[110px] rounded-[4px] border border-[var(--ring-border)] bg-surface px-[4px] py-[1px] font-[var(--font-mono)] text-[11px] text-1 outline-none"
+            class="w-[110px] rounded-[var(--r-xs)] border border-[var(--ring-border)] bg-surface px-[4px] py-[1px] font-[var(--font-mono)] text-[11px] text-1 outline-none"
             @click.stop
             @dblclick.stop
             @keydown.enter.prevent="commitRename"
@@ -764,7 +826,7 @@ const breadcrumb = computed<Crumb[]>(() => {
       <!-- 编辑区 -->
       <div class="flex flex-1 min-h-0">
         <div class="flex flex-1 min-w-0 min-h-0 flex-col">
-          <div class="flex h-[32px] flex-none items-center gap-[10px] border-b bg-surface px-[12px] [border-bottom-color:var(--border-subtle)]">
+          <div class="flex h-[32px] flex-none items-center gap-[var(--pad-panel-sm)] border-b bg-surface px-[var(--pad-panel-md)] [border-bottom-color:var(--border-subtle)]">
             <span class="text-[11px] font-500 text-1">{{ activeNode?.name ?? t('editor.script.noNode') }}</span>
             <UiIconButton
               v-if="activeNode"
@@ -783,7 +845,7 @@ const breadcrumb = computed<Crumb[]>(() => {
             @drop.capture="onCodeDrop"
           >
             <!-- 数据源读取节点：数据源选择配置 -->
-            <div v-if="activeNode?.type === 'datasource.read'" class="flex h-full flex-col gap-[14px] scroll-area p-[16px]">
+            <div v-if="activeNode?.type === 'datasource.read'" class="flex h-full flex-col gap-[var(--pad-row)] scroll-area p-[16px]">
               <UiField :label="t('editor.script.fieldDatasource')" required>
                 <UiSelect
                   block
@@ -806,7 +868,7 @@ const breadcrumb = computed<Crumb[]>(() => {
               </UiField>
             </div>
             <!-- HTML 转图片节点：渲染配置（HTML 留空 = 自动取上游输出） -->
-            <div v-else-if="activeNode?.type === 'render.html2png'" class="flex h-full flex-col gap-[14px] scroll-area p-[16px]">
+            <div v-else-if="activeNode?.type === 'render.html2png'" class="flex h-full flex-col gap-[var(--pad-row)] scroll-area p-[16px]">
               <UiField :label="t('editor.script.fieldHtml')" :hint="t('editor.script.htmlHint')">
                 <UiInput v-model="h2pHtml" multiline :rows="6" mono block :placeholder="t('editor.script.placeholderHtml')" />
               </UiField>
@@ -855,7 +917,7 @@ const breadcrumb = computed<Crumb[]>(() => {
             :project-id="backProjectId ?? undefined"
             :node-key="nodeCtxKey ?? undefined"
           />
-          <div class="flex h-[32px] flex-none items-center gap-[10px] border-t border-hairline bg-surface px-[12px]">
+          <div class="flex h-[32px] flex-none items-center gap-[var(--pad-panel-sm)] border-t border-hairline bg-surface px-[var(--pad-panel-md)]">
             <label v-if="activeNode?.type !== 'datasource.read' && activeNode?.type !== 'render.html2png'" class="inline-flex items-center gap-[8px]">
               <span class="section-label">{{ t('editor.script.timeoutMs') }}</span>
               <UiInput
@@ -877,7 +939,7 @@ const breadcrumb = computed<Crumb[]>(() => {
 
         <!-- 右面板 -->
         <aside class="flex flex-none min-w-0 flex-col border-l border-hairline surface-panel" :style="{ width: `${panelWidth}px` }">
-          <div class="flex h-[40px] flex-none items-center border-b border-hairline px-[10px]">
+          <div class="flex h-[40px] flex-none items-center border-b border-hairline px-[var(--pad-panel-sm)]">
             <UiSegmented
               v-model="panelTab"
               size="sm"
@@ -889,25 +951,25 @@ const breadcrumb = computed<Crumb[]>(() => {
             />
           </div>
 
-          <div class="flex-1 min-h-0 p-[12px] scroll-area">
+          <div class="flex-1 min-h-0 p-[var(--pad-panel-md)] scroll-area">
             <!-- 输入 -->
-            <div v-if="panelTab === 'input'" class="flex flex-col gap-[10px]">
+            <div v-if="panelTab === 'input'" class="flex flex-col gap-[var(--pad-panel-sm)]">
               <i18n-t v-if="inputSource === 'upstream'" keypath="editor.script.upstreamReady" tag="p" class="m-0 text-[11px] leading-[1.6] text-3">
                 <template #real><b class="text-1">{{ t('editor.script.upstreamRealOutput') }}</b></template>
-                <template #run><code class="rounded-[4px] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-2">run</code></template>
+                <template #run><code class="rounded-[var(--r-xs)] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-2">run</code></template>
               </i18n-t>
               <i18n-t v-else-if="inputSource === 'sample'" keypath="editor.script.upstreamMissing" tag="p" class="m-0 text-[11px] leading-[1.6] text-3">
-                <template #run><code class="rounded-[4px] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-2">run</code></template>
+                <template #run><code class="rounded-[var(--r-xs)] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-2">run</code></template>
               </i18n-t>
               <i18n-t v-else keypath="editor.script.upstreamNone" tag="p" class="m-0 text-[11px] leading-[1.6] text-3">
-                <template #run><code class="rounded-[4px] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-2">run</code></template>
+                <template #run><code class="rounded-[var(--r-xs)] bg-subtle px-[4px] py-[1px] font-[var(--font-mono)] text-2">run</code></template>
               </i18n-t>
               <UiInput v-model="sampleInput" multiline :rows="12" mono block />
               <p v-if="inputError" class="m-0 text-[11px] text-[var(--state-danger)]">{{ inputError }}</p>
             </div>
 
             <!-- 输出 -->
-            <div v-else-if="panelTab === 'output'" class="flex h-full min-h-0 flex-col gap-[10px]">
+            <div v-else-if="panelTab === 'output'" class="flex h-full min-h-0 flex-col gap-[var(--pad-panel-sm)]">
               <div class="flex items-center justify-between gap-[8px]">
                 <UiBadge size="sm" :tone="RUN_TONE[runStatus]">
                   <UiStatusDot :status="runStatus" :size="6" />
@@ -916,7 +978,7 @@ const breadcrumb = computed<Crumb[]>(() => {
                 <span v-if="runDuration !== null" class="font-[var(--font-mono)] text-3">{{ formatDuration(runDuration) }}</span>
               </div>
 
-              <div v-if="runError" class="flex gap-[8px] border rounded-[var(--r-card)] bg-[var(--state-danger-soft)] p-[10px] text-[11px] text-1 [border-color:var(--state-danger)]">
+              <div v-if="runError" class="flex gap-[8px] border rounded-[var(--r-card)] bg-[var(--state-danger-tint)] p-[var(--pad-panel-sm)] text-[11px] text-1 [border-color:var(--state-danger)]">
                 <UiIcon name="times-circle" />
                 <pre class="m-0 whitespace-pre-wrap break-words font-[var(--font-mono)] text-[11px] leading-[1.6]">{{ runError }}</pre>
               </div>
@@ -928,8 +990,8 @@ const breadcrumb = computed<Crumb[]>(() => {
                   {{ t('editor.script.stopAtHint') }}
                 </p>
                 <UiResultPreview :value="lastStepOutput.value" class="flex-none" />
-                <div class="flex min-h-0 flex-1 flex-col gap-[6px] overflow-hidden border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[10px]">
-                  <div class="flex flex-none items-center gap-[6px]">
+                <div class="flex min-h-0 flex-1 flex-col gap-[var(--pad-chip)] overflow-hidden border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[var(--pad-panel-sm)]">
+                  <div class="flex flex-none items-center gap-[var(--pad-chip)]">
                     <span class="truncate text-[11px] font-medium text-1">{{ lastStepOutput.nodeName }}</span>
                     <UiBadge size="sm" tone="neutral">{{ t('editor.script.currentBadge') }}</UiBadge>
                   </div>
@@ -939,7 +1001,7 @@ const breadcrumb = computed<Crumb[]>(() => {
 
               <template v-else-if="resultValue !== null">
                 <UiResultPreview :value="resultValue" class="flex-none" />
-                <pre class="m-0 whitespace-pre-wrap break-words rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[12px] font-[var(--font-mono)] text-[11.5px] leading-[1.6] text-2">{{ prettyOutput(resultValue) }}</pre>
+                <pre class="m-0 whitespace-pre-wrap break-words rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[var(--pad-panel-md)] font-[var(--font-mono)] text-[11.5px] leading-[1.6] text-2">{{ prettyOutput(resultValue) }}</pre>
               </template>
 
               <UiEmpty
@@ -952,20 +1014,20 @@ const breadcrumb = computed<Crumb[]>(() => {
             </div>
 
             <!-- 日志 -->
-            <div v-else class="flex flex-col gap-[10px]">
+            <div v-else class="flex flex-col gap-[var(--pad-panel-sm)]">
               <div v-if="consoleLines.length" class="flex flex-col gap-[2px] font-[var(--font-mono)] text-[11.5px] leading-[1.6]">
                 <div
                   v-for="(line, index) in consoleLines"
                   :key="index"
-                  class="flex gap-[8px] rounded-[4px] px-[4px] py-[2px]"
+                  class="flex gap-[8px] rounded-[var(--r-xs)] px-[4px] py-[2px]"
                   :class="line.level === 'warn'
-                    ? 'bg-[var(--state-warning-soft)] text-[var(--state-warning)]'
+                    ? 'bg-[var(--state-warning-tint)] text-[var(--state-warning)]'
                     : line.level === 'error'
-                      ? 'bg-[var(--state-danger-soft)] text-[var(--state-danger)]'
+                      ? 'bg-[var(--state-danger-tint)] text-[var(--state-danger)]'
                       : ''"
                 >
                   <span class="flex-none text-3">{{ line.ts.slice(11, 19) }}</span>
-                  <span v-if="line.source" class="flex-none max-w-[40%] truncate font-[var(--font-mono)] text-[10px] text-3">[{{ line.source }}]</span>
+                  <span v-if="line.source" class="flex-none max-w-[40%] truncate font-[var(--font-mono)] text-[11px] text-3">[{{ line.source }}]</span>
                   <span
                     class="min-w-0 break-words"
                     :class="line.level === 'warn'
@@ -1020,6 +1082,7 @@ const breadcrumb = computed<Crumb[]>(() => {
     <!-- AI 助手侧栏：修改画布立即落库（script 编辑器无撤销栈） -->
     <AiAssistantPanel :open="aiOpen" mode="editor" :workflow-id="workflow.id" :workflow-type="workflow.type"
       :workflow-name="workflow.name" :get-graph="() => graph" :get-selected-node="() => activeNode"
-      @close="aiOpen = false" @apply="applyAiGraph" />
+      :can-apply-code="true"
+      @close="aiOpen = false" @apply="applyAiGraph" @apply-code="applyAiCode" />
   </div>
 </template>

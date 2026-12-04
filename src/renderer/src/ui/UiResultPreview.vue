@@ -33,7 +33,7 @@ const KIND_LABEL_KEY: Record<'image' | 'html', string> = {
 
 <template>
   <div v-if="previews.length" class="flex flex-col gap-[8px]">
-    <div class="flex items-center gap-[6px]">
+    <div class="flex items-center gap-[var(--pad-chip)]">
       <UiIcon name="eye" class="text-[12px] text-3" />
       <span class="text-[11px] font-medium text-2">{{ t('resultPreview.title') }}</span>
       <UiBadge size="sm" tone="neutral">{{ t('resultPreview.itemCount', { count: previews.length }) }}</UiBadge>
@@ -44,12 +44,12 @@ const KIND_LABEL_KEY: Record<'image' | 'html', string> = {
       :key="item.label + String(index)"
       class="overflow-hidden border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)]"
     >
-      <div class="flex flex-none items-center gap-[6px] border-b border-hairline px-[8px] py-[5px]">
+      <div class="flex flex-none items-center gap-[var(--pad-chip)] border-b border-hairline px-[8px] py-[5px]">
         <UiIcon :name="KIND_ICON[item.kind]" class="flex-none text-[12px] text-3" />
-        <span class="min-w-0 truncate font-[var(--font-mono)] text-[10.5px] text-2" :title="item.label">{{ item.label }}</span>
+        <span class="min-w-0 truncate font-[var(--font-mono)] text-[11px] text-2" :title="item.label">{{ item.label }}</span>
         <UiBadge size="sm" tone="neutral">{{ t(KIND_LABEL_KEY[item.kind]) }}</UiBadge>
         <span class="flex-1" />
-        <span class="flex-none font-[var(--font-mono)] text-[10px] text-3">{{ (item.bytes / 1024).toFixed(1) }} KB</span>
+        <span class="flex-none font-[var(--font-mono)] text-[11px] text-3">{{ (item.bytes / 1024).toFixed(1) }} KB</span>
       </div>
 
       <img

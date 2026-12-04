@@ -90,6 +90,16 @@ onUnmounted(() => {
       rgba(255, 140, 40, 0) 78%);
 }
 
+/* 暗黑主题：与 .ig-grid 同一套「加色点亮」规则 —— 暗底上低透明度橙的普通
+   叠色不可见，screen 混合 + 加浓渐变让漂移光团在暗色页面可感知。 */
+html[data-theme='dark'] .robot-glow {
+  mix-blend-mode: screen;
+  background: radial-gradient(42% 46% at var(--gx, 30%) var(--gy, 26%),
+      rgba(255, 156, 60, 0.22),
+      rgba(255, 140, 40, 0.1) 50%,
+      rgba(255, 140, 40, 0) 78%);
+}
+
 /*
  * 左上角模糊背景块（仅非 Lab 页）：一大团橙色光斑悬在左上~页面中心之间，
  * 径向渐变长尾发散（等效大半径模糊，比 filter:blur 省 GPU），边缘无痕融入页面；
@@ -109,5 +119,16 @@ onUnmounted(() => {
       rgba(255, 140, 40, 0.01) 72%,
       rgba(255, 140, 40, 0) 100%);
   transition: opacity 0.45s ease;
+}
+
+/* 暗黑主题：角落光斑同样走「加色点亮」（screen + 加浓），非 Lab 页的
+   「机器人开着灯」在场感在暗色下依然成立。 */
+html[data-theme='dark'] .robot-corner-glow {
+  mix-blend-mode: screen;
+  background: radial-gradient(closest-side at 52% 52%,
+      rgba(255, 156, 60, 0.13),
+      rgba(255, 150, 50, 0.06) 45%,
+      rgba(255, 140, 40, 0.03) 72%,
+      rgba(255, 140, 40, 0) 100%);
 }
 </style>

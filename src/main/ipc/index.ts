@@ -4,11 +4,13 @@ import { registerProjectIpc } from './project.ipc'
 import { registerRunIpc } from './run.ipc'
 import { registerBrowserIpc } from './browser.ipc'
 import { registerDataSourceIpc } from './datasource.ipc'
+import { registerDashboardIpc } from './dashboard.ipc'
 import { registerCredentialIpc } from './credential.ipc'
 import { registerCustomNodeIpc } from './custom-node.ipc'
 import { registerHttpIpc } from './http.ipc'
 import { registerAiIpc } from './ai.ipc'
 import { registerChatSessionIpc } from './chat-session.ipc'
+import { registerReportIpc } from './report.ipc'
 import { mainLog } from '../utils/logger'
 
 /**
@@ -24,9 +26,11 @@ export function registerAllIpc(): void {
   registerBrowserIpc()
   registerCredentialIpc()
   registerDataSourceIpc()
+  registerDashboardIpc()
   registerCustomNodeIpc()
   registerHttpIpc()
   registerAiIpc()
   registerChatSessionIpc()
+  registerReportIpc()
   mainLog.info('IPC 路由注册完成')
 }

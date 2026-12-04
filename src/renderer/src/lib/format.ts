@@ -42,6 +42,14 @@ export function formatClock(iso: string | null | undefined): string {
   return iso ? dayjs(iso).format('HH:mm:ss') : '—'
 }
 
+/** 毫秒时间戳版（RunTimeline 泳道刻度/触发点用）：withSeconds=false 只到分 */
+export function formatClockTs(ts: number, withSeconds = false): string {
+  const date = new Date(ts)
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  return withSeconds ? `${hm}:${pad(date.getSeconds())}` : hm
+}
+
 export function formatMemory(mb: number | null | undefined): string {
   if (mb === null || mb === undefined) return '—'
   if (mb < 1024) return `${mb.toFixed(0)} MB`

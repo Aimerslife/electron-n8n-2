@@ -166,13 +166,13 @@ defineExpose({ refresh: loadCache })
 <template>
   <!-- 橙黄标题提示「这是上次存的数据」 -->
   <div
-    class="flex flex-col gap-[6px] rounded-[var(--r-inner)] bg-recessed px-[10px] py-[9px] [border:1px_solid_var(--border-subtle)]">
-    <div class="flex items-center gap-[6px]">
+    class="flex flex-col gap-[var(--pad-chip)] rounded-[var(--r-inner)] bg-recessed px-[var(--pad-panel-sm)] py-[9px] [border:1px_solid_var(--border-subtle)]">
+    <div class="flex items-center gap-[var(--pad-chip)]">
       <span class="flex flex-1 items-center gap-[5px] text-[11px] font-600 text-[var(--state-warning-text)]">
         <UiIcon name="database" />
         {{ t('editor.http.cacheTitle') }}
       </span>
-      <span v-if="cacheMatches.length" class="font-[var(--font-mono)] text-[10px] text-3">
+      <span v-if="cacheMatches.length" class="font-[var(--font-mono)] text-[11px] text-3">
         {{ cacheMatches.length }}
       </span>
       <UiIconButton icon="refresh" size="xs" variant="ghost" :title="t('editor.http.cacheRefresh')"
@@ -182,7 +182,7 @@ defineExpose({ refresh: loadCache })
     <template v-if="cacheMatches.length">
       <div v-for="record in cacheMatches" :key="record.key"
       class="flex flex-col gap-[4px] rounded-[var(--r-field)] bg-surface p-[8px] [border:1px_solid_var(--border-subtle)]">
-      <div class="flex items-center gap-[8px] text-[10.5px] text-2">
+      <div class="flex items-center gap-[8px] text-[11px] text-2">
         <span class="flex-none font-[var(--font-mono)] font-600">{{ record.method }}</span>
         <span class="min-w-0 flex-1 truncate font-[var(--font-mono)] text-3" :title="record.url">
           {{ record.url }}
@@ -208,25 +208,25 @@ defineExpose({ refresh: loadCache })
           :title="t('editor.http.cacheDelete')" @click="removeCache(record)" />
       </div>
       <div
-        class="max-h-[160px] overflow-auto rounded-[var(--r-field)] bg-surface p-[6px] [border:1px_solid_var(--border-subtle)]">
+        class="max-h-[160px] overflow-auto rounded-[var(--r-field)] bg-surface p-[var(--pad-chip)] [border:1px_solid_var(--border-subtle)]">
         <JsonTree :data="record.output" :expand-depth="1" />
       </div>
       </div>
     </template>
 
-    <p v-else class="m-0 text-[10.5px] leading-[1.5] text-3">
+    <p v-else class="m-0 text-[11px] leading-[1.5] text-3">
       {{ t('editor.http.cacheEmpty') }}
     </p>
 
     <!-- 自诊断：缓存开着却没写进去时，橙黄字给出具体原因 -->
     <p v-if="cacheDiagnosis"
-      class="m-0 rounded-[var(--r-field)] bg-[var(--state-warning-bg)] px-[8px] py-[6px] text-[10.5px] leading-[1.5] text-[var(--state-warning-text)]">
+      class="m-0 rounded-[var(--r-field)] bg-[var(--state-warning-tint)] px-[8px] py-[var(--pad-chip)] text-[11px] leading-[1.5] text-[var(--state-warning-text)]">
       {{ cacheDiagnosis }}
     </p>
 
     <!-- 常驻提示：写入条件与命中验证，不用翻运行日志 -->
     <ul class="m-0 flex list-none flex-col gap-[2px] p-0">
-      <li v-for="hint in cacheHints" :key="hint" class="text-[10.5px] leading-[1.5] text-3">
+      <li v-for="hint in cacheHints" :key="hint" class="text-[11px] leading-[1.5] text-3">
         · {{ hint }}
       </li>
     </ul>

@@ -108,7 +108,7 @@ const roleColor = computed(() => DOM_ROLE_COLOR[role.value])
 }
 
 .dom-node.is-selected {
-  outline: 2px solid var(--ring-contrast);
+  outline: 2px solid var(--ring-border);
   outline-offset: -2px;
 }
 
@@ -163,7 +163,7 @@ const roleColor = computed(() => DOM_ROLE_COLOR[role.value])
   border-radius: 2px;
   background: transparent;
   color: var(--text-tertiary);
-  font-size: 10px;
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -205,7 +205,7 @@ const roleColor = computed(() => DOM_ROLE_COLOR[role.value])
   border-radius: 3px;
   background: var(--surface-chip);
   color: var(--text-tertiary);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .body {
@@ -223,7 +223,7 @@ const roleColor = computed(() => DOM_ROLE_COLOR[role.value])
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--text-tertiary);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .text {
@@ -233,6 +233,6 @@ const roleColor = computed(() => DOM_ROLE_COLOR[role.value])
   text-overflow: ellipsis;
   color: var(--text-secondary);
   font-family: var(--font-sans);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 </style>

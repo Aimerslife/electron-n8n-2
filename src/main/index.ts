@@ -3,7 +3,7 @@ import { registerAllIpc } from './ipc'
 import { closeDatabase, initDatabase } from './store/db'
 import { runDao } from './store/dao/run.dao'
 import { getSettings } from './services/config.service'
-import { runService } from './services/run.service'
+import { runService, shutdownRunEventBroadcast } from './services/run.service'
 import { cleanupRunArtifacts } from './services/artifact-cleanup'
 import { reclaimSpaceAsync } from './services/db-maintenance.service'
 import { schedulerService } from './services/scheduler.service'
@@ -116,6 +116,7 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault()
     schedulerService.stop()
     mcpService.stop()
+    shutdownRunEventBroadcast()
     void runService
       .shutdown()
       .catch((error) => mainLog.error('运行服务关闭失败', error))

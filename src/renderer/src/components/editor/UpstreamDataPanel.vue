@@ -13,7 +13,8 @@ import { useI18n } from 'vue-i18n'
 import type { Project, ProjectCanvasNode, RunNodeEvent, Workflow, WorkflowEdge } from '@shared/types'
 import { api } from '@/lib/api'
 import { useRunStore } from '@/stores/run'
-import { EXPR_MIME, SCRIPT_EXPR_MIME, clickInsertExpr, flattenFields, type UpstreamField } from '@/lib/expr-drop'
+import { EXPR_MIME, SCRIPT_EXPR_MIME, clickInsertOrCopy, flattenFields, type UpstreamField } from '@/lib/expr-drop'
+import { assembleBranchUpstream, isBranchOutput } from '@/lib/upstream-refs'
 import { useUiStore } from '@/stores/ui'
 import JsonTree from '@/components/common/JsonTree.vue'
 import JsonTableDialog from '@/components/common/JsonTableDialog.vue'
@@ -176,9 +177,45 @@ function resolveTargets(
     return null
   }
 
+  /**
+   * 分支直通解包：分支只判断不截留数据，引擎 passthrough 后下游拿到的是
+   * 分支**之前**的完整输出，{true:…} 包装不可被 input.* 引用 —— 面板展示同一
+   * 口径，拖出去的引用才与运行时一致（否则显示 input.true.body 这类路径，
+   * 运行时实际取空）。重建失败（上游本轮没跑）时保留原输出兜底。
+   */
+  const unwrapBranch = (
+    target: UpstreamTarget,
+    edges: WorkflowEdge[],
+    targetKey: string,
+    readOutput: (key: string) => unknown
+  ): UpstreamTarget => {
+    if (!isBranchOutput(target.output)) return target
+    const handle = edges.find((edge) => edge.target === targetKey && edge.source === target.key)
+      ?.sourceHandle
+    const assembled = assembleBranchUpstream(
+      target.output,
+      handle,
+      target.key,
+      readOutput,
+      edges
+    )
+    if (Object.keys(assembled.fullOutput).length) {
+      target.output = assembled.fullOutput
+      target.originLabel = 'editor.upstream.branchOrigin'
+    }
+    return target
+  }
+
   const body = splitBodyKey(props.nodeKey)
   if (!body) {
-    return sourcesOf(project.canvas.edges, props.nodeKey).map((key) => wrap(findNode(key), key, key, ''))
+    return sourcesOf(project.canvas.edges, props.nodeKey).map((key) =>
+      unwrapBranch(
+        wrap(findNode(key), key, key, ''),
+        project.canvas.edges,
+        props.nodeKey,
+        (sourceKey) => outputOf(sourceKey, sourceKey).value
+      )
+    )
   }
 
   const owner = project.canvas.nodes.find((node) => node.nodeKey === body.forKey)
@@ -189,13 +226,18 @@ function resolveTargets(
   const entryValue = entryData(body.forKey)
   if (innerSources.length) {
     return innerSources.map((innerKey) =>
-      wrap(
-        graph.nodes.find((node) => node.nodeKey === innerKey) ?? null,
-        `${body.forKey}//${innerKey}`,
-        innerKey,
-        t('editor.upstream.bodyUpstream'),
-        // 循环体内部节点之间的数据引用根是 run（input 是画布传入的全局数据）
-        'run'
+      unwrapBranch(
+        wrap(
+          graph.nodes.find((node) => node.nodeKey === innerKey) ?? null,
+          `${body.forKey}//${innerKey}`,
+          innerKey,
+          t('editor.upstream.bodyUpstream'),
+          // 循环体内部节点之间的数据引用根是 run（input 是画布传入的全局数据）
+          'run'
+        ),
+        graph.edges,
+        body.innerKey,
+        (sourceKey) => outputOf(`${body.forKey}//${sourceKey}`, sourceKey).value
       )
     )
   }
@@ -312,11 +354,7 @@ function onDragStart(event: DragEvent, path: string): void {
  */
 function onFieldClick(path: string): void {
   // 拖拽操作以 dragstart 收尾，mouseup 前的 click 不触发，无需区分
-  const expr = `{{${path}}}`
-  if (!clickInsertExpr(expr)) {
-    void navigator.clipboard.writeText(expr)
-    ui.toast(t('editor.upstream.clickCopied', { path }), 'neutral')
-  }
+  clickInsertOrCopy(path, (p) => ui.toast(t('editor.upstream.clickCopied', { path: p }), 'neutral'))
 }
 
 function toggleRaw(nodeKey: string): void {
@@ -344,11 +382,11 @@ watch(
 <template>
   <!-- 边框 / 背景 / 宽度由外层右侧栏容器提供，这里只负责内容与高度分配 -->
   <aside class="flex flex-col min-h-0">
-    <header class="flex h-[32px] flex-none items-center gap-[6px] border-b border-hairline px-[10px] text-[11.5px] font-600 text-2">
+    <header class="flex h-[32px] flex-none items-center gap-[var(--pad-chip)] border-b border-hairline px-[var(--pad-panel-sm)] text-[11.5px] font-600 text-2">
       <UiIcon name="arrow-right-arrow-left" />
       <span>{{ t('editor.upstream.title') }}</span>
-      <div class="ml-auto flex items-center gap-[6px]">
-        <span v-if="loading" class="font-[var(--font-mono)] text-[10px] font-400 text-3">{{ t('editor.upstream.loading') }}</span>
+      <div class="ml-auto flex items-center gap-[var(--pad-chip)]">
+        <span v-if="loading" class="font-[var(--font-mono)] text-[11px] font-400 text-3">{{ t('editor.upstream.loading') }}</span>
         <!-- 收起成右侧窄条：编辑器本体让出宽度，需要时点窄条展开 -->
         <UiIconButton
           icon="chevron-right"
@@ -359,16 +397,16 @@ watch(
       </div>
     </header>
 
-    <div class="flex-1 min-h-0 p-[10px] scroll-area">
-      <i18n-t keypath="editor.upstream.hintIntro" tag="p" class="mb-[10px] text-[10.5px] leading-[1.55] text-3">
+    <div class="flex-1 min-h-0 p-[var(--pad-panel-sm)] scroll-area">
+      <i18n-t keypath="editor.upstream.hintIntro" tag="p" class="mb-[var(--pad-panel-sm)] text-[11px] leading-[1.55] text-3">
         <template #inputTpl>
-          <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{input.x}}</code>
+          <code class="font-[var(--font-mono)] text-[11px] text-2" v-pre>{{input.x}}</code>
         </template>
         <template #scriptTpl>
-          <code class="font-[var(--font-mono)] text-[10px] text-2">input.x</code>
+          <code class="font-[var(--font-mono)] text-[11px] text-2">input.x</code>
         </template>
       </i18n-t>
-      <i18n-t keypath="editor.upstream.mappedLegend" tag="span" class="mb-[10px] block text-[10.5px] leading-[1.55] text-3">
+      <i18n-t keypath="editor.upstream.mappedLegend" tag="span" class="mb-[var(--pad-panel-sm)] block text-[11px] leading-[1.55] text-3">
         <template #mappedBadge>
           <span class="text-[var(--state-warning-text)]">{{ t('editor.upstream.mapped') }}</span>
         </template>
@@ -376,18 +414,18 @@ watch(
           <span class="text-2">{{ t('editor.upstream.auto') }}</span>
         </template>
       </i18n-t>
-      <i18n-t v-if="isBodyNode" keypath="editor.upstream.bodyIntro" tag="p" class="mb-[10px] text-[10.5px] leading-[1.55] text-3">
+      <i18n-t v-if="isBodyNode" keypath="editor.upstream.bodyIntro" tag="p" class="mb-[var(--pad-panel-sm)] text-[11px] leading-[1.55] text-3">
         <template #loopInner>
           <strong class="text-2">{{ t('editor.upstream.bodyInner') }}</strong>
         </template>
         <template #runTpl>
-          <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{run.x}}</code>
+          <code class="font-[var(--font-mono)] text-[11px] text-2" v-pre>{{run.x}}</code>
         </template>
         <template #inputTpl>
-          <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{input.x}}</code>
+          <code class="font-[var(--font-mono)] text-[11px] text-2" v-pre>{{input.x}}</code>
         </template>
         <template #varsTpl>
-          <code class="font-[var(--font-mono)] text-[10px] text-2" v-pre>{{vars.x}}</code>
+          <code class="font-[var(--font-mono)] text-[11px] text-2" v-pre>{{vars.x}}</code>
         </template>
       </i18n-t>
 
@@ -407,15 +445,15 @@ watch(
       <section
         v-for="node in upstreams"
         :key="node.nodeKey"
-        class="mt-[14px] border-t pt-[12px] first:mt-0 first:border-t-0 first:pt-0 [border-color:var(--border-subtle)]"
+        class="mt-[var(--pad-row)] border-t pt-[var(--pad-panel-md)] first:mt-0 first:border-t-0 first:pt-0 [border-color:var(--border-subtle)]"
       >
-        <div class="mb-[6px] flex items-center justify-between gap-[8px]">
+        <div class="mb-[var(--pad-chip)] flex items-center justify-between gap-[8px]">
           <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] font-600 text-1" :title="node.name">{{ node.name }}</span>
           <span
             v-if="node.originLabel"
-            class="flex-none rounded-[3px] bg-subtle px-[4px] py-[1px] text-[9px] font-600 leading-none text-3"
+            class="flex-none rounded-[var(--r-xs)] bg-subtle px-[4px] py-[1px] text-[11px] font-600 leading-none text-3"
           >{{ t(node.originLabel) }}</span>
-          <span class="flex-none text-[9.5px]" :class="node.hasRun ? 'text-[var(--state-success)]' : 'text-3'">
+          <span class="flex-none text-[11px]" :class="node.hasRun ? 'text-[var(--state-success)]' : 'text-3'">
             {{ node.hasRun ? t('editor.upstream.ranRecently') : t('editor.upstream.noRunData') }}
           </span>
         </div>
@@ -424,14 +462,16 @@ watch(
           <div
             v-for="field in fieldsOf.get(node.nodeKey)"
             :key="field.path"
-            class="flex cursor-pointer select-none items-center gap-[6px] rounded-[var(--r-chip)] px-[6px] py-[4px] text-[10.5px] hover:bg-subtle"
+            class="flex cursor-pointer select-none items-center gap-[var(--pad-chip)] rounded-[var(--r-chip)] px-[var(--pad-chip)] py-[4px] text-[11px] hover:bg-subtle"
             draggable="true"
+            tabindex="0"
             :title="t('editor.upstream.dragHint', { path: field.path })"
             @click="onFieldClick(field.path)"
+            @keydown.enter.prevent="onFieldClick(field.path)"
             @dragstart="onDragStart($event, field.path)"
           >
             <span
-              class="flex-none rounded-[3px] px-[4px] py-[1px] text-[9px] font-600 leading-none"
+              class="flex-none rounded-[var(--r-xs)] px-[4px] py-[1px] text-[11px] font-600 leading-none"
               :class="isMapped(node, field)
                 ? 'bg-[var(--state-warning-tint)] text-[var(--state-warning-text)]'
                 : 'bg-subtle text-3'"
@@ -440,11 +480,11 @@ watch(
               {{ isMapped(node, field) ? t('editor.upstream.mapped') : t('editor.upstream.auto') }}
             </span>
             <span class="max-w-[45%] flex-none overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-1">{{ field.path }}</span>
-            <span class="flex-none text-[9px] text-3">{{ field.typeLabel }}</span>
-            <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-right text-[9.5px] text-3" :title="field.preview">{{ field.preview }}</span>
+            <span class="flex-none text-[11px] text-3">{{ field.typeLabel }}</span>
+            <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-right text-[11px] text-3" :title="field.preview">{{ field.preview }}</span>
           </div>
 
-          <div class="mt-[6px] flex flex-wrap items-center gap-[6px]">
+          <div class="mt-[var(--pad-chip)] flex flex-wrap items-center gap-[var(--pad-chip)]">
             <UiButton variant="ghost" size="x-sm" @click="toggleRaw(node.nodeKey)">
               {{ showRaw[node.nodeKey] ? t('editor.upstream.collapseFull') : t('editor.upstream.viewFull') }}
             </UiButton>
@@ -458,12 +498,12 @@ watch(
               {{ t('editor.upstream.tableView') }}
             </UiButton>
           </div>
-          <div v-if="showRaw[node.nodeKey]" class="mt-[6px] max-h-[280px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[10px] py-[8px]">
+          <div v-if="showRaw[node.nodeKey]" class="mt-[var(--pad-chip)] max-h-[280px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[var(--pad-panel-sm)] py-[8px]">
             <JsonTree :data="node.output" :expand-depth="2" />
           </div>
         </template>
 
-        <p v-else class="m-0 rounded-[var(--r-card)] border border-dashed border-hairline px-[12px] py-[10px] text-[11px] text-3">
+        <p v-else class="m-0 rounded-[var(--r-card)] border border-dashed border-hairline px-[var(--pad-panel-md)] py-[var(--pad-panel-sm)] text-[11px] text-3">
           {{ t('editor.upstream.notRunYet') }}
         </p>
       </section>

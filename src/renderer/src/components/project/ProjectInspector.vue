@@ -263,6 +263,7 @@ function queuePreview(): void {
 onBeforeUnmount(() => {
   window.clearTimeout(patchTimer)
   window.clearTimeout(previewTimer)
+  window.clearTimeout(controlTimer)
 })
 
 async function refreshPreview(): Promise<void> {
@@ -427,18 +428,18 @@ function isPlainObject(value: unknown): boolean {
 
 /* 反复出现的结构类名收敛成常量：UnoCSS 扫描的是文件文本，script 里的完整类名同样会被收集 */
 const BLOCK_CLASS =
-  'mt-[16px] border-t pt-[14px] first:mt-0 first:border-t-0 first:pt-0 [border-color:var(--border-subtle)]'
+  'mt-[16px] border-t pt-[var(--pad-row)] first:mt-0 first:border-t-0 first:pt-0 [border-color:var(--border-subtle)]'
 const BLOCK_TITLE_CLASS = 'mb-[8px] text-[11px] font-600 text-2'
 const MUTED_CLASS = 'm-0 mt-[8px] text-[11px] text-3'
 const JSON_BOX_CLASS =
-  'max-h-[260px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[10px] py-[8px]'
+  'max-h-[260px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] px-[var(--pad-panel-sm)] py-[8px]'
 const OUTPUT_EMPTY_CLASS =
-  'flex items-center gap-[6px] rounded-[var(--r-card)] border border-dashed border-hairline px-[12px] py-[10px] text-[11px] text-3'
+  'flex items-center gap-[var(--pad-chip)] rounded-[var(--r-card)] border border-dashed border-hairline px-[var(--pad-panel-md)] py-[var(--pad-panel-sm)] text-[11px] text-3'
 </script>
 
 <template>
   <aside class="flex flex-none flex-col min-h-0 border-l border-hairline surface-panel">
-    <header class="flex h-[34px] flex-none items-center border-b border-hairline px-[10px]">
+    <header class="flex h-[34px] flex-none items-center border-b border-hairline px-[var(--pad-panel-sm)]">
       <UiSegmented
         v-model="tab"
         size="sm"
@@ -449,7 +450,7 @@ const OUTPUT_EMPTY_CLASS =
       />
     </header>
 
-    <div class="flex-1 min-h-0 p-[12px] scroll-area">
+    <div class="flex-1 min-h-0 p-[var(--pad-panel-md)] scroll-area">
       <!-- ============ 节点详情 ============ -->
       <template v-if="tab === 'node' && state">
         <section :class="BLOCK_CLASS">
@@ -460,7 +461,7 @@ const OUTPUT_EMPTY_CLASS =
               {{ STATUS_LABEL[nodeStatus] }}
             </UiBadge>
           </div>
-          <div class="mt-[10px] flex items-center gap-[6px]">
+          <div class="mt-[var(--pad-panel-sm)] flex items-center gap-[var(--pad-chip)]">
             <!-- 条件节点不显示此按钮：条件配置表单就在下方，点了反而会打开空的循环体编辑器 -->
             <UiButton v-if="!(isControl && controlConfig?.type === 'if')" variant="secondary" size="sm" icon="pen-line" @click="openWorkflow">
               {{ isControl ? t('project.inspector.control.editBody') : state.kind === 'project' ? t('project.inspector.openProject') : t('project.inspector.editWorkflow') }}
@@ -501,20 +502,20 @@ const OUTPUT_EMPTY_CLASS =
             <label class="mt-[8px] flex cursor-pointer items-start gap-[8px] text-[11px] leading-[1.5] text-2">
               <input
                 type="checkbox"
-                class="mt-[2px] size-[13px] accent-[var(--accent)]"
+                class="mt-[2px] size-[13px] accent-[var(--state-running)]"
                 :checked="!!controlConfig.continueOnError"
                 @change="store.updateControl(props.selectedKey ?? '', { continueOnError: ($event.target as HTMLInputElement).checked }); queueControlSave()"
               />
               <span>{{ t('project.inspector.control.continueOnFail') }}<br /><span class="text-3">{{ t('project.inspector.control.continueOnFailOff') }}</span></span>
             </label>
-            <div class="mt-[10px] flex items-center rounded-[var(--r-card)] border border-hairline px-[10px] py-[8px]">
+            <div class="mt-[var(--pad-panel-sm)] flex items-center rounded-[var(--r-card)] border border-hairline px-[var(--pad-panel-sm)] py-[8px]">
               <div class="min-w-0">
                 <p class="m-0 text-[11px] font-600 text-1">{{ t('project.inspector.control.bodyTitle') }}</p>
                 <p class="m-0 mt-[2px] text-[11px] text-3">{{ t('project.inspector.control.bodyCount', { count: bodyCount }) }}</p>
               </div>
             </div>
           </template>
-          <p v-else class="m-0 mt-[10px] text-[11px] leading-[1.6] text-3">
+          <p v-else class="m-0 mt-[var(--pad-panel-sm)] text-[11px] leading-[1.6] text-3">
             {{ t('project.inspector.control.ifNote') }}
           </p>
         </section>
@@ -564,7 +565,7 @@ const OUTPUT_EMPTY_CLASS =
 
         <section :class="BLOCK_CLASS">
           <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.reference') }}</h4>
-          <dl class="m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-[10px] gap-y-[6px] text-[11px] [&_dd]:m-0 [&_dd]:text-2 [&_dt]:whitespace-nowrap [&_dt]:text-3">
+          <dl class="m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-[var(--pad-panel-sm)] gap-y-[var(--pad-chip)] text-[11px] [&_dd]:m-0 [&_dd]:text-2 [&_dt]:whitespace-nowrap [&_dt]:text-3">
             <dt>{{ state.kind === 'project' ? t('project.inspector.refProject') : t('project.inspector.refWorkflow') }}</dt>
             <dd
               class="truncate font-[var(--font-mono)]"
@@ -623,8 +624,8 @@ const OUTPUT_EMPTY_CLASS =
             :key="issue.message"
             class="flex w-full gap-[7px] border rounded-[var(--r-chip)] px-[9px] py-[8px] text-left text-[11px] leading-[1.45] [font-family:inherit]"
             :class="issue.level === 'error'
-              ? '!border-[var(--state-danger)] bg-[var(--state-danger-soft)] text-1'
-              : '!border-[var(--state-warning)] bg-[var(--state-warning-soft)] text-1'"
+              ? '!border-[var(--state-danger)] bg-[var(--state-danger-tint)] text-1'
+              : '!border-[var(--state-warning)] bg-[var(--state-warning-tint)] text-1'"
           >
             <UiIcon :name="issue.level === 'error' ? 'times-circle' : 'exclamation-triangle'" />
             <span class="min-w-0 break-words">{{ issue.message }}</span>
@@ -677,10 +678,10 @@ const OUTPUT_EMPTY_CLASS =
 
           <template v-if="trigger === 'cron'">
             <!-- 排期显式开关：定义了 cron 不等于自动运行，打开才进调度队列 -->
-            <div class="mb-[10px] flex items-center justify-between gap-[10px] rounded-[var(--r-field)] border border-hairline px-[12px] py-[8px]">
+            <div class="mb-[var(--pad-panel-sm)] flex items-center justify-between gap-[var(--pad-panel-sm)] rounded-[var(--r-field)] border border-hairline px-[var(--pad-panel-md)] py-[8px]">
               <div class="min-w-0">
                 <p class="m-0 text-[12px] font-500 text-1">{{ t('project.inspector.scheduleEnable') }}</p>
-                <p class="m-0 mt-[2px] text-[10.5px] leading-[1.45] text-3">{{ t('project.inspector.scheduleEnableHint') }}</p>
+                <p class="m-0 mt-[2px] text-[11px] leading-[1.45] text-3">{{ t('project.inspector.scheduleEnableHint') }}</p>
               </div>
               <UiToggle
                 :model-value="scheduleEnabled"
@@ -713,7 +714,7 @@ const OUTPUT_EMPTY_CLASS =
               />
             </UiField>
 
-            <div class="my-[10px] flex flex-col gap-[6px]">
+            <div class="my-[var(--pad-panel-sm)] flex flex-col gap-[var(--pad-chip)]">
               <template v-if="preview?.valid">
                 <div class="grid grid-cols-[62px_minmax(0,1fr)] items-baseline gap-[8px] text-[11px]">
                   <span class="whitespace-nowrap text-3">{{ t('project.inspector.triggerDescLabel') }}</span>
@@ -728,7 +729,7 @@ const OUTPUT_EMPTY_CLASS =
               </template>
               <div
                 v-else-if="preview && !preview.valid"
-                class="flex w-full gap-[7px] border rounded-[var(--r-chip)] px-[9px] py-[8px] text-left text-[11px] leading-[1.45] !border-[var(--state-danger)] bg-[var(--state-danger-soft)] text-1 [font-family:inherit]"
+                class="flex w-full gap-[7px] border rounded-[var(--r-chip)] px-[9px] py-[8px] text-left text-[11px] leading-[1.45] !border-[var(--state-danger)] bg-[var(--state-danger-tint)] text-1 [font-family:inherit]"
               >
                 <UiIcon name="times-circle" />
                 <span class="min-w-0 break-words">{{ preview.error }}</span>
@@ -837,15 +838,15 @@ const OUTPUT_EMPTY_CLASS =
 
         <section :class="BLOCK_CLASS">
           <h4 :class="BLOCK_TITLE_CLASS">{{ t('project.inspector.checklistTitle') }}</h4>
-          <div v-if="store.issues.length" class="flex flex-col gap-[6px]">
+          <div v-if="store.issues.length" class="flex flex-col gap-[var(--pad-chip)]">
             <UiButton
               v-for="issue in store.issues"
               :key="issue.message"
               variant="bare"
               class="flex w-full cursor-pointer gap-[7px] border rounded-[var(--r-chip)] px-[9px] py-[8px] text-left text-[11px] leading-[1.45] hover:!border-[var(--text-tertiary)]"
               :class="issue.level === 'error'
-                ? '!border-[var(--state-danger)] bg-[var(--state-danger-soft)] text-1'
-                : '!border-[var(--state-warning)] bg-[var(--state-warning-soft)] text-1'"
+                ? '!border-[var(--state-danger)] bg-[var(--state-danger-tint)] text-1'
+                : '!border-[var(--state-warning)] bg-[var(--state-warning-tint)] text-1'"
               @click="issue.nodeKey && emit('select', issue.nodeKey)"
             >
               <UiIcon :name="issue.level === 'error' ? 'times-circle' : 'exclamation-triangle'" />

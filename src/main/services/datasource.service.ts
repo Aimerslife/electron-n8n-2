@@ -18,8 +18,10 @@ import type Database from 'better-sqlite3'
 import type { DataSource, DataSourceType } from '@shared/types'
 import type { DataSourcePreviewResult, DataSourceTestResult } from '@shared/api'
 import { dataSourceDao, type DataSourceRow } from '../store/dao/datasource.dao'
+import { workflowDao } from '../store/dao/workflow.dao'
 import { newId, nowIso } from '../utils/id'
 import { parseCsv } from './csv'
+import { parseTabularViaWorker } from './tabular-client'
 import { mainLog } from '../utils/logger'
 
 /* ------------------------------------------------------------------ */
@@ -79,9 +81,9 @@ function assertReadOnlyQuery(sql: string): void {
   }
 }
 
-/** 密码走 safeStorage secret 通道的数据源类型（SQL 类 + WebDAV） */
+/** 密码走 safeStorage secret 通道的数据源类型（SQL 类 + WebDAV + API 的 Token/密码） */
 function isPasswordType(type: string): boolean {
-  return type === 'mysql' || type === 'postgres' || type === 'webdav'
+  return type === 'mysql' || type === 'postgres' || type === 'webdav' || type === 'api'
 }
 
 /* ------------------------------------------------------------------ */
@@ -176,7 +178,11 @@ function readFilePayload(config: Record<string, unknown>, maxRows: number): Read
   )
 }
 
-async function readApiPayload(config: Record<string, unknown>, maxRows: number): Promise<ReadPayloadResult> {
+async function readApiPayload(
+  config: Record<string, unknown>,
+  password: string,
+  maxRows: number
+): Promise<ReadPayloadResult> {
   const url = str(config, 'url')
   if (!/^https?:\/\//i.test(url)) throw new Error('URL 必须以 http:// 或 https:// 开头')
 
@@ -186,6 +192,17 @@ async function readApiPayload(config: Record<string, unknown>, maxRows: number):
   for (const item of (config.headers as Array<{ key?: unknown; value?: unknown }> | undefined) ?? []) {
     const key = typeof item?.key === 'string' ? item.key.trim() : ''
     if (key) headers[key] = typeof item?.value === 'string' ? item.value : ''
+  }
+
+  // 认证：bearer/basic 的凭据来自 secret 通道（Token / 密码）。
+  // 调用方在 headers 里显式给了 Authorization 时以显式头为准（高级用法覆盖默认认证）。
+  const auth = str(config, 'auth')
+  if (!headers.Authorization) {
+    if (auth === 'bearer' && password) {
+      headers.Authorization = `Bearer ${password}`
+    } else if (auth === 'basic' && (str(config, 'user') || password)) {
+      headers.Authorization = `Basic ${Buffer.from(`${str(config, 'user')}:${password}`).toString('base64')}`
+    }
   }
 
   const response = await undiciRequest(url, { method, headers, headersTimeout: timeoutMs, bodyTimeout: timeoutMs })
@@ -382,7 +399,7 @@ export async function readPayload(options: ReadPayloadOptions): Promise<ReadPayl
     case 'file':
       return readFilePayload(options.config, maxRows)
     case 'api':
-      return readApiPayload(options.config, maxRows)
+      return readApiPayload(options.config, options.password ?? '', maxRows)
     case 'sqlite':
       return readSqlitePayload(options.config, maxRows)
     case 'mysql':
@@ -500,6 +517,10 @@ function toDataSource(row: DataSourceRow): DataSource {
     type: row.type as DataSourceType,
     config,
     hasPassword: Boolean(row.secret),
+    lastTestAt: row.lastTestAt,
+    lastTestOk: row.lastTestOk === null || row.lastTestOk === undefined ? null : row.lastTestOk === 1,
+    lastTestMessage: row.lastTestMessage,
+    lastTestLatencyMs: row.lastTestLatencyMs,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt
   }
@@ -527,6 +548,14 @@ export async function readDataSourceById(id: string, maxRows = 0): Promise<unkno
   if (!row) throw new Error(`数据源不存在：${id}`)
   const config = JSON.parse(row.configJson) as Record<string, unknown>
   const password = isPasswordType(row.type) ? decryptSecret(row.secret) : ''
+
+  // 表格类数据源走 worker 解析 + mtime 缓存：xlsx 引擎取数与看板共享同一次解析，
+  // 且主进程事件循环不再被 4~6 秒的同步解析阻塞（worker 不可用时回退同步读取）
+  if (row.type === 'file' || row.type === 'webdav') {
+    const viaWorker = await parseTabularViaWorker({ type: row.type, config, password, maxRows })
+    if (viaWorker) return viaWorker.value
+  }
+
   const result = await readPayload({ type: row.type as DataSourceType, config, password, maxRows })
   return result.value
 }
@@ -549,6 +578,10 @@ export function createDataSource(input: {
     type: input.type,
     configJson: JSON.stringify(config),
     secret,
+    lastTestAt: null,
+    lastTestOk: null,
+    lastTestMessage: null,
+    lastTestLatencyMs: null,
     createdAt: now,
     updatedAt: now
   }
@@ -594,6 +627,60 @@ export function removeDataSource(id: string): void {
   if (!existing) throw new Error(`数据源不存在：${id}`)
   stopPolling(id)
   dataSourceDao.remove(id)
+}
+
+/** 回写连接测试结果：列表卡片健康徽标的数据来源。updatedAt 不动——配置没变，不参与排序扰动 */
+export function reportDataSourceTest(input: {
+  id: string
+  ok: boolean
+  message: string
+  latencyMs: number
+}): DataSource {
+  const existing = dataSourceDao.get(input.id)
+  if (!existing) throw new Error(`数据源不存在：${input.id}`)
+  dataSourceDao.update(input.id, {
+    lastTestAt: nowIso(),
+    lastTestOk: input.ok,
+    lastTestMessage: input.message.slice(0, 500),
+    lastTestLatencyMs: Math.max(0, Math.round(input.latencyMs)),
+    updatedAt: existing.updatedAt
+  })
+  return toDataSource(dataSourceDao.get(input.id)!)
+}
+
+/* ------------------------------------------------------------------ */
+/* 引用检查：删除前找出哪些工作流的节点在用这个数据源                    */
+/* ------------------------------------------------------------------ */
+
+/** 深度遍历节点对象，找值恰好等于数据源 id 的字符串。
+ *  datasource.read / script 执行器都从节点 config.dataSourceId 取引用，
+ *  这里不做 schema 假设、整节点深搜——节点 id 是另一种 id，不会误报。 */
+function mentionsDataSourceId(value: unknown, id: string, depth = 0): boolean {
+  if (depth > 8) return false
+  if (typeof value === 'string') return value === id
+  if (Array.isArray(value)) return value.some((item) => mentionsDataSourceId(item, id, depth + 1))
+  if (value && typeof value === 'object') {
+    return Object.values(value).some((item) => mentionsDataSourceId(item, id, depth + 1))
+  }
+  return false
+}
+
+/** 引用检查只看草稿图（运行前必经的编辑态）；draft_json 解析失败按无引用处理 */
+export function findDataSourceReferences(id: string): Array<{ workflowId: string; workflowName: string }> {
+  const references = new Map<string, string>()
+  for (const row of workflowDao.all(true)) {
+    let draft: unknown
+    try {
+      draft = JSON.parse(row.draft_json)
+    } catch {
+      continue
+    }
+    const nodes = (draft as { nodes?: unknown[] }).nodes ?? []
+    if (nodes.some((node) => mentionsDataSourceId(node, id))) {
+      references.set(row.id, row.name)
+    }
+  }
+  return [...references].map(([workflowId, workflowName]) => ({ workflowId, workflowName }))
 }
 
 export async function testDataSource(input: {

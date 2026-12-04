@@ -69,6 +69,8 @@ export const useBrowserStore = defineStore('browser', () => {
   const mirrorRunId = ref<string | null>(null)
   /** 实际投屏的会话：同一次运行可能并行开多个浏览器，只锁第一个上屏的，避免画面互闪 */
   const mirrorSessionId = ref<string | null>(null)
+  /** 最近一次投屏过的运行会话：停止后本地会话尚未接管时，点拾取可直接转正 */
+  const lastRunSessionId = ref<string | null>(null)
 
   const connected = computed(() => sessionId.value !== null)
   const mirroring = computed(() => mirrorRunId.value !== null)
@@ -111,6 +113,7 @@ export const useBrowserStore = defineStore('browser', () => {
     if (isRun) {
       // 一次运行可能并行开若干浏览器：锁定第一个上屏的会话，其余丢弃，避免画面来回闪
       if (mirrorSessionId.value === null) mirrorSessionId.value = event.sessionId
+      lastRunSessionId.value = event.sessionId
       if (mirrorSessionId.value !== event.sessionId) return
       if (event.type === 'closed') {
         // 运行中会话被回收（页面崩溃 / 节点重开浏览器）：解锁，让新会话顶上来
@@ -179,6 +182,7 @@ export const useBrowserStore = defineStore('browser', () => {
   function attachRun(runId: string): void {
     mirrorRunId.value = runId
     mirrorSessionId.value = null
+    lastRunSessionId.value = null
     // 清掉预览残留帧，等运行浏览器出首帧；否则会先显示一张不相干的旧画面
     frame.value = null
     stopFpsMeter()
@@ -201,7 +205,27 @@ export const useBrowserStore = defineStore('browser', () => {
     mirrorSessionId.value = null
     sessionId.value = nextSessionId
     picking.value = false
+    lastRunSessionId.value = null
     startFpsMeter()
+  }
+
+  /**
+   * 把最近一次运行会话转成编辑器会话。
+   * 用户点停止后立刻点拾取时，run:end 可能还没到；此时编辑器还没有 sessionId，
+   * 但运行浏览器仍在，直接转正即可继续拾取，不必等终态事件。
+   */
+  async function adoptLastRunSession(): Promise<boolean> {
+    const target = lastRunSessionId.value
+    if (!target) return false
+    const ok = await api.browser.adopt(target).catch(() => false)
+    if (!ok) return false
+    mirrorRunId.value = null
+    mirrorSessionId.value = null
+    sessionId.value = target
+    picking.value = false
+    lastRunSessionId.value = null
+    startFpsMeter()
+    return true
   }
 
   async function open(input: {
@@ -225,6 +249,7 @@ export const useBrowserStore = defineStore('browser', () => {
       // 用户显式启动了预览：投屏让位，避免运行画面的帧盖掉可交互的预览画面
       mirrorRunId.value = null
       mirrorSessionId.value = null
+      lastRunSessionId.value = null
       popupLog.value = []
       treeFramePath.value = []
       treeFrameUrl.value = ''
@@ -248,6 +273,7 @@ export const useBrowserStore = defineStore('browser', () => {
     frame.value = null
     picked.value = null
     picking.value = false
+    lastRunSessionId.value = null
     popupLog.value = []
     treeFramePath.value = []
     treeFrameUrl.value = ''
@@ -472,6 +498,7 @@ export const useBrowserStore = defineStore('browser', () => {
     attachRun,
     detachRun,
     adoptSession,
+    adoptLastRunSession,
     navigate,
     goBack,
     reload,

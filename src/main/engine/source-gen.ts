@@ -4,6 +4,7 @@
  */
 import type { Workflow, WorkflowGraph, WorkflowNode } from '@shared/types'
 import { activeEnvVars } from '@shared/env'
+import { urlPathOf } from '../utils/url-path'
 
 function quote(value: unknown): string {
   return JSON.stringify(value ?? '')
@@ -28,16 +29,6 @@ function locatorExpr(node: WorkflowNode, selectorOverride?: string): string {
   const root = chain.reduce((expr, frameSelector) => `${expr}.frameLocator(${quote(frameSelector)})`, 'page')
   if (!selector) return `${root}.locator(/* 未设置选择器 */)`
   return `${root}.locator(${quote(selector)})`
-}
-
-/** 归一化 URL 路径（忽略 query / hash / 末尾斜杠）：与引擎里的登录页判定保持一致 */
-function urlPathOf(raw: string): string | null {
-  try {
-    const path = new URL(raw).pathname.replace(/\/+$/, '')
-    return path || '/'
-  } catch {
-    return null
-  }
 }
 
 function nodeToLines(node: WorkflowNode, index: number): string[] {
@@ -107,6 +98,10 @@ function nodeToLines(node: WorkflowNode, index: number): string[] {
         ]
       }
       return [label, `${variable} = await ${locatorExpr(node)}.isVisible().catch(() => false)`]
+    }
+    case 'browser.exists': {
+      const variable = `data.${sanitizeKey(node.name)}Exists`
+      return [label, `${variable} = await ${locatorExpr(node)}.count().then((n) => n > 0).catch(() => false)`]
     }
     case 'browser.extract': {
       const variable = `data.${sanitizeKey(node.name)}`

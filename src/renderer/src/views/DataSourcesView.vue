@@ -21,11 +21,17 @@ import UiButton from '@/ui/UiButton.vue'
 import UiBadge from '@/ui/UiBadge.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiIcon from '@/ui/UiIcon.vue'
-import { useConfirm } from 'primevue/useconfirm'
+import KeyValueEditor from '@/components/http/KeyValueEditor.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import type { KvRow } from '@shared/http-config'
 
 const { t } = useI18n()
 const ui = useUiStore()
-const confirmService = useConfirm()
+
+/** 删除确认（自建 ConfirmDialog，与全应用一致；此前这里独用 PrimeVue useConfirm） */
+const removeTarget = ref<DataSource | null>(null)
+const removeMessage = ref('')
+const removing = ref(false)
 
 /* ---------------- 列表 ---------------- */
 
@@ -101,6 +107,9 @@ interface DraftForm {
   timeoutMs: string
   poll: boolean
   pollIntervalSec: string
+  /** api 认证：凭据（Token/密码）走 secret 通道，不进 config */
+  auth: 'none' | 'bearer' | 'basic'
+  headers: KvRow[]
   /** sqlite */
   sqliteFile: string
   /** webdav（user/password/timeoutMs 与 api / SQL 类共用字段） */
@@ -135,6 +144,8 @@ const form = ref<DraftForm>({
   timeoutMs: '30000',
   poll: false,
   pollIntervalSec: '60',
+  auth: 'none',
+  headers: [],
   sqliteFile: '',
   host: '127.0.0.1',
   port: '3306',
@@ -153,9 +164,9 @@ const TYPE_OPTIONS = computed<Array<{ value: DataSourceType; label: string }>>((
   { value: 'webdav', label: t('datasource.typeOptions.webdav') }
 ])
 
-/** 密码走 secret 通道的类型（与主进程 isPasswordType 对齐） */
+/** 密码走 secret 通道的类型（与主进程 isPasswordType 对齐；api 的 Token 同通道） */
 const isSecretType = (type: DataSourceType): boolean =>
-  type === 'mysql' || type === 'postgres' || type === 'webdav'
+  type === 'mysql' || type === 'postgres' || type === 'webdav' || type === 'api'
 
 /** 切换类型：清空测试结果；SQL 类间切换时把端口换成本类型默认值（避免拿 3306 连 PG） */
 function onTypeChange(): void {
@@ -176,6 +187,16 @@ const METHOD_OPTIONS = [
   { value: 'POST', label: 'POST' }
 ]
 
+/** api 认证方式：凭据（Token/密码）不进 config，走 secret 通道 */
+const AUTH_OPTIONS = computed(() => [
+  { value: 'none', label: t('datasource.form.authNone') },
+  { value: 'bearer', label: t('datasource.form.authBearer') },
+  { value: 'basic', label: t('datasource.form.authBasic') }
+])
+
+/** 请求头键列常用候选（AutoComplete 下拉） */
+const HEADER_SUGGESTIONS = ['Authorization', 'Content-Type', 'Accept', 'User-Agent', 'X-Api-Key']
+
 function openCreate(): void {
   Object.assign(form.value, {
     id: null,
@@ -192,6 +213,8 @@ function openCreate(): void {
     timeoutMs: '30000',
     poll: false,
     pollIntervalSec: '60',
+    auth: 'none',
+    headers: [],
     sqliteFile: '',
     host: '127.0.0.1',
     port: '3306',
@@ -222,6 +245,13 @@ function openEdit(item: DataSource): void {
     timeoutMs: String(Number(config.timeoutMs) || 30000),
     poll: config.poll === true,
     pollIntervalSec: String(Number(config.pollIntervalSec) || 60),
+    auth: ['bearer', 'basic'].includes(text('auth')) ? (text('auth') as 'bearer' | 'basic') : 'none',
+    headers: Array.isArray(config.headers)
+      ? (config.headers as Array<{ key?: unknown; value?: unknown }>).map((row) => ({
+          key: typeof row?.key === 'string' ? row.key : '',
+          value: typeof row?.value === 'string' ? row.value : ''
+        }))
+      : [],
     sqliteFile: text('file'),
     host: text('host') || '127.0.0.1',
     port: String(Number(config.port) || (item.type === 'postgres' ? 5432 : 3306)),
@@ -244,6 +274,9 @@ function buildConfig(): Record<string, unknown> {
       return {
         url: form.value.url,
         method: form.value.method,
+        headers: form.value.headers.filter((row) => row.key.trim()),
+        auth: form.value.auth,
+        user: form.value.auth === 'basic' ? form.value.user : undefined,
         dataPath: form.value.dataPath,
         timeoutMs: Math.max(1000, Number(form.value.timeoutMs) || 30000),
         // 轮询间隔主进程有 30s 下限校验，这里也挡一道
@@ -342,11 +375,24 @@ async function testDraft(): Promise<void> {
   testing.value = true
   testResult.value = null
   try {
-    testResult.value = await api.datasource.test({
+    // 密码/Token 留空且是编辑既有数据源时传 undefined：主进程用已存密文测试，
+    // 不必重新输入密码；新建草稿传 null（无密可解）
+    const password = isSecretType(form.value.type)
+      ? form.value.password || (form.value.id ? undefined : null)
+      : null
+    const result = await api.datasource.test({
       type: form.value.type,
       config: buildConfig(),
-      password: isSecretType(form.value.type) ? form.value.password || null : null
+      password
     })
+    testResult.value = result
+    if (form.value.id) {
+      // 健康徽标：把这次测试结果回写到卡片（失败不打断表单流程）
+      void api.datasource
+        .reportTest({ id: form.value.id, ok: result.ok, message: result.message, latencyMs: result.latencyMs })
+        .then(() => refresh())
+        .catch(() => undefined)
+    }
   } catch (testError) {
     testResult.value = {
       ok: false,
@@ -387,23 +433,34 @@ const previewColumns = computed(() => preview.value?.columns ?? [])
 
 /* ---------------- 删除 ---------------- */
 
-const removing = ref(false)
-
-function askRemove(item: DataSource): void {
-  confirmService.require({
-    header: t('datasource.remove.title'),
-    message: t('datasource.remove.description', { name: item.name }),
-    acceptProps: { label: t('datasource.remove.confirm'), severity: 'danger' },
-    rejectProps: { label: t('common.cancel'), severity: 'secondary', variant: 'text' },
-    accept: () => void confirmRemove(item.id)
-  })
+async function askRemove(item: DataSource): Promise<void> {
+  // 删除前引用检查：仍被工作流引用时在确认框里追加提示（查询失败按无引用处理，不阻塞删除）
+  let references: Array<{ workflowId: string; workflowName: string }>
+  try {
+    references = await api.datasource.references(item.id)
+  } catch {
+    references = []
+  }
+  let message = t('datasource.remove.description', { name: item.name })
+  if (references.length) {
+    message +=
+      '\n' +
+      t('datasource.remove.references', { count: references.length }) +
+      '\n' +
+      references.map((ref) => `· ${ref.workflowName}`).join('\n')
+  }
+  removeTarget.value = item
+  removeMessage.value = message
 }
 
-async function confirmRemove(id: string): Promise<void> {
+async function confirmRemove(): Promise<void> {
+  const target = removeTarget.value
+  if (!target) return
   removing.value = true
   try {
-    await api.datasource.remove(id)
+    await api.datasource.remove(target.id)
     ui.toast(t('datasource.toast.deleted'), 'neutral')
+    removeTarget.value = null
     await refresh()
   } catch (error) {
     ui.toast(t('datasource.toast.removeFailed'), 'danger', error instanceof Error ? error.message : String(error))
@@ -448,27 +505,41 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
 
     <div class="flex-1 overflow-auto px-[24px] pb-[24px] pt-[4px] scroll-area">
       <section class="max-w-[1080px]">
-        <header class="mb-[12px] mt-[8px] flex items-baseline gap-[8px]">
+        <header class="mb-[var(--pad-panel-md)] mt-[8px] flex items-baseline gap-[8px]">
           <h2 class="m-0 text-[14px] font-600 text-1">{{ t('datasource.connectors') }}</h2>
           <span class="text-[11px] text-3">{{ items.length }}</span>
           <span class="text-[11px] text-3">{{ t('datasource.connectorsHint') }}</span>
         </header>
 
-        <div v-if="items.length" class="grid gap-[12px] grid-cols-[repeat(auto-fill,minmax(320px,1fr))]">
+        <div v-if="items.length" class="grid gap-[var(--pad-panel-md)] grid-cols-[repeat(auto-fill,minmax(320px,1fr))]">
           <article
             v-for="item in items"
             :key="item.id"
-            class="flex flex-col gap-[8px] rounded-[var(--r-card)] bg-subtle px-[16px] py-[14px]"
+            class="flex flex-col gap-[8px] rounded-[var(--r-card)] bg-subtle px-[16px] py-[var(--pad-row)]"
           >
             <div class="flex min-w-0 items-center gap-[8px]">
               <span class="inline-flex h-[28px] w-[28px] flex-none items-center justify-center rounded-[var(--r-field)] bg-recessed text-2"><UiIcon name="database" /></span>
-              <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-600 text-[var(--text-heading)]" :title="item.name">{{ item.name }}</span>
+              <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-600 text-[var(--text-primary)]" :title="item.name">{{ item.name }}</span>
               <UiBadge :tone="TYPE_META[item.type].tone" size="sm">{{ TYPE_META[item.type].label }}</UiBadge>
             </div>
             <p class="m-0 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] leading-[1.5] text-2">{{ summarize(item) }}</p>
             <p class="m-0 font-[var(--font-mono)] text-[11px] text-3">
               <span v-if="isSecretType(item.type) && item.hasPassword">{{ t('datasource.passwordSaved') }} · </span>
               {{ t('datasource.updatedAt', { time: item.updatedAt.slice(0, 16).replace('T', ' ') }) }}
+            </p>
+            <p
+              v-if="item.lastTestAt"
+              class="m-0 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] leading-[1.5]"
+              :class="item.lastTestOk ? 'text-[var(--state-success)]' : 'text-[var(--state-danger)]'"
+              :title="item.lastTestMessage ?? ''"
+            >
+              <span>{{ item.lastTestOk ? '✓' : '✕' }}</span>
+              {{
+                item.lastTestOk
+                  ? t('datasource.health.ok', { ms: item.lastTestLatencyMs ?? 0 })
+                  : item.lastTestMessage
+              }}
+              · {{ t('datasource.health.at', { time: item.lastTestAt.slice(0, 16).replace('T', ' ') }) }}
             </p>
             <div class="mt-[2px] flex gap-[8px]">
               <UiButton variant="secondary" size="sm" @click="openPreview(item)">{{ t('datasource.actions.preview') }}</UiButton>
@@ -500,7 +571,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
       @close="editorOpen = false"
     >
       <div class="flex flex-col gap-[4px]">
-        <div class="grid grid-cols-2 gap-[12px]">
+        <div class="grid grid-cols-2 gap-[var(--pad-panel-md)]">
           <UiField :label="t('datasource.form.name')" required>
             <UiInput v-model="form.name" block :placeholder="t('datasource.form.namePlaceholder')" />
           </UiField>
@@ -523,7 +594,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
               <UiButton variant="secondary" size="sm" @click="browseFile('data')">{{ t('datasource.form.browse') }}</UiButton>
             </div>
           </UiField>
-          <div class="grid grid-cols-2 gap-[12px]">
+          <div class="grid grid-cols-2 gap-[var(--pad-panel-md)]">
             <UiField :label="t('datasource.form.delimiter')" :hint="t('datasource.form.delimiterHint')">
               <UiSelect v-model="form.delimiter" block :options="DELIMITER_OPTIONS" />
             </UiField>
@@ -538,7 +609,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
 
         <!-- api -->
         <template v-else-if="form.type === 'api'">
-          <div class="grid grid-cols-2 gap-[12px]">
+          <div class="grid grid-cols-2 gap-[var(--pad-panel-md)]">
             <UiField :label="t('datasource.form.method')">
               <UiSelect v-model="form.method" block :options="METHOD_OPTIONS" />
             </UiField>
@@ -552,7 +623,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
           <UiField :label="t('datasource.form.dataPath')" :hint="t('datasource.form.dataPathHint')">
             <UiInput v-model="form.dataPath" block placeholder="$.data.items" />
           </UiField>
-          <div class="grid grid-cols-2 gap-[12px]">
+          <div class="grid grid-cols-2 gap-[var(--pad-panel-md)]">
             <UiField :label="t('datasource.form.poll')" :hint="t('datasource.form.pollHint')">
               <UiToggle v-model="form.poll" />
             </UiField>
@@ -560,6 +631,24 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
               <UiInput v-model="form.pollIntervalSec" block type="number" />
             </UiField>
           </div>
+          <div class="grid grid-cols-2 gap-[var(--pad-panel-md)]">
+            <UiField :label="t('datasource.form.auth')">
+              <UiSelect v-model="form.auth" block :options="AUTH_OPTIONS" />
+            </UiField>
+            <UiField v-if="form.auth === 'basic'" :label="t('datasource.form.authUser')">
+              <UiInput v-model="form.user" block placeholder="user" />
+            </UiField>
+          </div>
+          <UiField
+            v-if="form.auth !== 'none'"
+            :label="t('datasource.form.token')"
+            :hint="form.id ? t('datasource.form.passwordHintEdit') : t('datasource.form.passwordHintCreate')"
+          >
+            <UiInput v-model="form.password" block type="password" placeholder="••••••••" />
+          </UiField>
+          <UiField :label="t('datasource.form.headers')" :hint="t('datasource.form.headersHint')">
+            <KeyValueEditor v-model="form.headers" :key-suggestions="HEADER_SUGGESTIONS" />
+          </UiField>
         </template>
 
         <!-- webdav：GET 拉取远端文件，按扩展名解析（csv/tsv/txt/json/xlsx/xls） -->
@@ -567,7 +656,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
           <UiField :label="t('datasource.form.webdavUrl')" required :hint="t('datasource.form.webdavUrlHint')">
             <UiInput v-model="form.webdavUrl" block placeholder="https://dav.example.com/dav/reports/orders.csv" />
           </UiField>
-          <div class="grid grid-cols-2 gap-[12px]">
+          <div class="grid grid-cols-2 gap-[var(--pad-panel-md)]">
             <UiField :label="t('datasource.form.webdavUser')" :hint="t('datasource.form.webdavUserHint')">
               <UiInput v-model="form.user" block placeholder="anonymous" />
             </UiField>
@@ -598,7 +687,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
 
         <!-- mysql / postgres：连接字段完全同构，共用同一套表单 -->
         <template v-else>
-          <div class="grid grid-cols-2 gap-[12px]">
+          <div class="grid grid-cols-2 gap-[var(--pad-panel-md)]">
             <UiField :label="t('datasource.form.host')">
               <UiInput v-model="form.host" block placeholder="127.0.0.1" />
             </UiField>
@@ -606,7 +695,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
               <UiInput v-model="form.port" block type="number" />
             </UiField>
           </div>
-          <div class="grid grid-cols-2 gap-[12px]">
+          <div class="grid grid-cols-2 gap-[var(--pad-panel-md)]">
             <UiField :label="t('datasource.form.user')" required>
               <UiInput v-model="form.user" block placeholder="root" />
             </UiField>
@@ -628,7 +717,7 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
         <!-- 测试结果 -->
         <p
           v-if="testResult"
-          class="mt-[8px] rounded-[var(--r-field)] px-[10px] py-[8px] text-[11px] leading-[1.5]"
+          class="mt-[8px] rounded-[var(--r-field)] px-[var(--pad-panel-sm)] py-[8px] text-[11px] leading-[1.5]"
           :class="testResult.ok
             ? 'bg-[var(--state-success-tint)] text-[var(--state-success)]'
             : 'bg-[var(--state-danger-tint)] text-[var(--state-danger)]'"
@@ -678,6 +767,18 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
         <p v-if="!preview.rows.length" class="m-0 px-0 py-[16px] text-center text-[12px] text-3">{{ t('datasource.preview.empty') }}</p>
       </template>
     </UiDialog>
+
+    <!-- 删除确认（自建 ConfirmDialog，与全应用一致） -->
+    <ConfirmDialog
+      :open="removeTarget !== null"
+      :title="t('datasource.remove.title')"
+      :description="removeMessage"
+      :confirm-text="t('datasource.remove.confirm')"
+      danger
+      :busy="removing"
+      @confirm="confirmRemove"
+      @cancel="removeTarget = null"
+    />
 
   </div>
 </template>

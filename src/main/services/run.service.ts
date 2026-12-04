@@ -2,8 +2,9 @@
  * 运行服务：把「引擎」包装成可被 UI 控制的运行实例。
  * 职责：运行记录落库、事件流转发（含批量入库）、暂停/继续/停止、资源采样、实例广播。
  */
-import { BrowserWindow } from 'electron'
+import { broadcastToWindows } from '../utils/ipc-broadcast'
 import type {
+  LoopItemSelection,
   NodeStatus,
   PopupPolicy,
   ProjectFailurePolicy,
@@ -12,7 +13,6 @@ import type {
   RunEvent,
   RunInstance,
   RunInstanceMetric,
-  RunRecord,
   RunStatus,
   TriggerType,
   WorkflowGraph
@@ -104,6 +104,8 @@ interface ActiveRun {
   lastSelfCpu?: { at: number; user: number; system: number }
   /** 「执行到此为止」的原始目标节点（含循环体内部节点），传给引擎再裁体内子图 */
   stopAtNodeKey?: string
+  /** 循环体「单次运行」选择：只跑指定循环节点的一项（仅测试运行） */
+  loopItem?: LoopItemSelection
   /** 全局水位告警去重（同一次运行只记一次） */
   memoryWarned: boolean
   buffer: PendingEvent[]
@@ -119,10 +121,42 @@ const METRIC_INTERVAL_MS = 3000
 
 const activeRuns = new Map<string, ActiveRun>()
 
-function broadcast(channel: string, payload: unknown): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send(channel, payload)
+const broadcast = broadcastToWindows
+
+/**
+ * RunEvent 合批缓冲（2026-12-03）：节点事件按 EVENT_FLUSH_INTERVAL_MS 批量推给
+ * 渲染层（run:event:batch 数组通道），与 DB 落库的 200ms 合批同节拍 ——
+ * 长流程高频日志不再逐条 webContents.send 打满渲染进程消息泵。
+ * run:start / run:end 不进批：订阅方靠它们即时切换状态（防重入空窗）。
+ */
+const EVENT_FLUSH_INTERVAL_MS = 200
+let eventBuffer: RunEvent[] = []
+let eventFlushTimer: NodeJS.Timeout | null = null
+
+function flushEventBuffer(): void {
+  eventFlushTimer = null
+  if (!eventBuffer.length) return
+  const batch = eventBuffer
+  eventBuffer = []
+  broadcast(EVENT_CH.runEventBatch, batch)
+}
+
+function broadcastEvent(event: RunEvent, immediate: boolean): void {
+  if (immediate) {
+    broadcast(EVENT_CH.runEvent, event)
+    return
   }
+  eventBuffer.push(event)
+  if (!eventFlushTimer) eventFlushTimer = setInterval(flushEventBuffer, EVENT_FLUSH_INTERVAL_MS)
+}
+
+function stopEventFlush(): void {
+  if (eventFlushTimer) {
+    clearInterval(eventFlushTimer)
+    eventFlushTimer = null
+  }
+  // 关停前把剩余事件冲出去，避免丢尾部事件
+  flushEventBuffer()
 }
 
 function toPersistence(event: RunEvent): PendingEvent {
@@ -189,6 +223,27 @@ export const runService = {
 
     const plan = resolveRunPlan(payload, isTest)
 
+    /**
+     * 同项目防重入（正式项目运行）：只拒绝**仍在推进**的运行（running/queued/paused）。
+     * 已被停止（status='stopped'）但还在 activeRuns 里收尾的运行必须放行 ——
+     * 用户口径「停止即回到发布待命、可立即再启动」：停止受理的瞬间项目就该可启动，
+     * 旧运行收尾（浏览器会话回收等）与新运行启动互不干扰（新运行有自己的控制器与闸门）。
+     * 测试运行不占运行墙，不受此限。
+     */
+    if (plan.projectId && !isTest) {
+      for (const existing of activeRuns.values()) {
+        if (
+          existing.projectId === plan.projectId &&
+          !existing.isTest &&
+          (existing.status === 'running' ||
+            existing.status === 'queued' ||
+            existing.status === 'paused')
+        ) {
+          throw new Error(`项目「${plan.projectName}」已在运行中，请先停止上一轮。`)
+        }
+      }
+    }
+
     // 排期语义（用户定案）：定义了 cron ≠ 自动运行。只有显式启用排期
     // （检查器开关 / armSchedule）的项目才会被调度器按 cron 触发；
     // 正式运行不再隐式点亮 —— 手动跑一次不改变项目的调度状态。
@@ -254,6 +309,8 @@ export const runService = {
       env: plan.env,
       // 原样保留「执行到此」目标：顶层裁剪已退到所属循环节点，循环执行器还要再裁体内子图
       stopAtNodeKey: payload.stopAtNodeKey,
+      // 单次运行只服务调试：正式运行忽略，避免漏跑数据
+      loopItem: isTest ? payload.loopItem : undefined,
       overQuota: false,
       memoryWarned: false,
       buffer: [],
@@ -303,6 +360,11 @@ export const runService = {
     }
     run.controller.abort()
     run.gate.resume()
+    // 受理即改投影状态：abort 是异步生效的，长超时节点要等当前步骤响应中止才真正退出，
+    // 这期间 instances() 若继续报 running，实例管理弹窗与卡片墙会残留「运行中」幽灵行。
+    // 投影立即转 stopped（UI 各处的活动态过滤都不含它）；真实终态仍由 execute() 按
+    // runGraph 结果落库并随 run:end 广播。
+    run.status = 'stopped'
     // 停止正式实例 = 用户明确不想再自动跑：解除 cron 挂载（排期启用的关闭入口），
     // 否则实例已从运行区移除，调度器仍会继续按时触发。
     if (!run.isTest && run.projectId) {
@@ -717,7 +779,6 @@ async function execute(
   defaultTimeoutMs: number,
   pinnedOutputs?: Record<string, ResolvedPin>
 ): Promise<void> {
-  const settings = getSettings()
   const emit = (event: RunEvent): void => {
     if (event.nodeKey && event.status) {
       if (event.type === 'node:start') {
@@ -726,7 +787,8 @@ async function execute(
       }
     }
     run.buffer.push(toPersistence(event))
-    broadcast(EVENT_CH.runEvent, event)
+    // 终止事件即时送达（渲染层靠 run:end 摘状态记号），节点事件走 200ms 合批
+    broadcastEvent(event, event.type === 'run:start' || event.type === 'run:end')
   }
 
   try {
@@ -777,6 +839,8 @@ async function execute(
       topLevelCanvas: run.projectId !== null,
       // 「执行到此」目标继续下传：目标在循环体内部时由循环执行器再裁一层子图
       stopAtNodeKey: run.stopAtNodeKey,
+      // 循环体单次运行：只跑选中项，按 nodeKey 命中具体循环节点
+      loopItem: run.loopItem,
       // 钉住输出（方案 A，仅项目测试运行有值）：钉住节点虚拟执行成功、上游链剪枝
       pinnedOutputs,
       signal: run.controller.signal,
@@ -908,6 +972,8 @@ async function execute(
   }
 }
 
-export function findRunRecord(runId: string): RunRecord | null {
-  return runDao.get(runId)
+/** 应用退出：冲掉合批缓冲并停掉 flush 定时器（不冲会丢尾部事件） */
+export function shutdownRunEventBroadcast(): void {
+  stopEventFlush()
 }
+

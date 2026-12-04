@@ -145,6 +145,8 @@ export const workflowRefExecutor: NodeExecutor = {
       // 运行节奏属于「整次运行」：内层图保持同一节流（批次间/循环轮次间缓冲）
       nodeIntervalMs: ctx.nodeIntervalMs,
       loopIntervalMs: ctx.loopIntervalMs,
+      // 循环体单次运行：内层图里若有同 key 的循环节点，同样只跑选中项
+      loopItem: ctx.loopItem,
       /**
        * 子工作流的「工作流入参」= 全局数据（{{input.*}} 全局可见）：
        *  - 画布顶层节点：它收到的连线数据（完整上游输出优先——外层端口按

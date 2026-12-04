@@ -204,6 +204,27 @@ a {
   background: var(--surface-chip);
 }
 
+/* 键盘焦点环（Aura 唯一规格）：1px 描边转 --ring-border + 3px 柔和外环 --ring-color。
+   用法：可聚焦元素挂 .focus-ring，替代各自手写的 focus-visible 三件套 */
+.focus-ring:focus-visible {
+  outline: 1px solid var(--ring-border);
+  box-shadow: 0 0 0 3px var(--ring-color);
+}
+
+/* 全局兜底焦点环：未挂 .focus-ring 的原生交互元素（UiButton bare 分支的原生 <button>、
+   各视图散落的 button/a/input/[tabindex]…）也拿到同一规格的键盘焦点环。
+   Monaco / CodeMirror 内部输入自管焦点，排除；本规则特异性高于 outline-none 工具类，
+   所以「outline-none 却没有可见焦点」的输入框也会被点亮。 */
+:is(button, a, input, select, textarea, summary, [tabindex]):not(
+    .monaco-editor *,
+    .monaco-editor,
+    .cm-editor *,
+    .cm-editor
+  ):focus-visible {
+  outline: 1px solid var(--ring-border);
+  box-shadow: 0 0 0 3px var(--ring-color);
+}
+
 /* ---- 画布点阵背景 ---- */
 .dot-grid {
   background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
@@ -230,6 +251,18 @@ a {
     radial-gradient(58% 46% at 100% 0%, rgba(245, 158, 11, 0.1), transparent 72%),
     radial-gradient(62% 50% at 0% 100%, rgba(245, 158, 11, 0.08), transparent 72%);
   background-size: 46px 46px, 46px 46px, auto, auto;
+}
+
+/* 暗黑主题：灯光改「加色」混合并加浓 —— 暗底上低透明度橙的普通叠色几乎不可见
+   （这就是暗黑下看不到点亮效果的原因），screen 混合让橙色按亮度叠加出真正的
+   「开灯」观感：暗处被照亮、白字不被染色（screen 对白底无效果）。网格线与两团
+   角部光晕同步加浓约 2.5 倍；元素 opacity 仍由全局灯光强度驱动，渐亮渐暗不变。 */
+html[data-theme='dark'] .ig-grid {
+  mix-blend-mode: screen;
+  background-image: linear-gradient(to right, rgba(245, 158, 11, 0.11) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(245, 158, 11, 0.11) 1px, transparent 1px),
+    radial-gradient(58% 46% at 100% 0%, rgba(245, 158, 11, 0.3), transparent 72%),
+    radial-gradient(62% 50% at 0% 100%, rgba(245, 158, 11, 0.24), transparent 72%);
 }
 
 .ig-wrap {
@@ -425,6 +458,10 @@ html:not([data-theme='dark']) .vue-flow__nodesselection-rect.dragging {
 
 @media (prefers-reduced-motion: reduce) {
   .pulse {
+    animation: none;
+  }
+  /* Tailwind 内置呼吸动画（思考中圆点等）：与 .pulse 同语义，reduce 下一并停掉 */
+  .animate-pulse {
     animation: none;
   }
   .dom-flash {

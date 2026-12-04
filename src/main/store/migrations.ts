@@ -559,6 +559,78 @@ export const migrations: Migration[] = [
       // prune 按天清理的 started_at 范围扫描同样受益。纯新增索引，写入开销可忽略。
       db.exec(`CREATE INDEX IF NOT EXISTS idx_run_record_started ON run_record(started_at)`)
     }
+  },
+  {
+    version: 24,
+    name: 'datasource-last-test',
+    up(db) {
+      // 数据源健康徽标：最近一次连接测试结果（时间/成败/消息/延迟）。
+      // 放在 data_source 表上而非内存——列表页要跨启动展示「上次测试」状态。
+      db.exec(`
+        ALTER TABLE data_source ADD COLUMN last_test_at TEXT;
+        ALTER TABLE data_source ADD COLUMN last_test_ok INTEGER;
+        ALTER TABLE data_source ADD COLUMN last_test_message TEXT;
+        ALTER TABLE data_source ADD COLUMN last_test_latency_ms INTEGER;
+      `)
+    }
+  },
+  {
+    version: 25,
+    name: 'dashboard-table',
+    up(db) {
+      // M8 数据看板：看板 = 一份 layout_json（卡片数组 + 每卡取数/绑定/样式），
+      // 渲染器与配置器（含未来的 AI 配置器）都只读写这份契约。
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS dashboard (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          layout_json TEXT NOT NULL,      -- DashboardLayout：{ widgets: [...] }
+          refresh_sec INTEGER DEFAULT 0,  -- 自动刷新秒数；0 = 不刷新
+          created_at TEXT,
+          updated_at TEXT
+        );
+      `)
+    }
+  },
+  {
+    version: 26,
+    name: 'report-tables',
+    up(db) {
+      // M9 AI 数据分析报告：定义（配置态）+ 运行留档（每次生成一条，含 markdown 与推送结果）。
+      // 运行留档是核心资产：跨期对比（环比）、失败排查、推送审计全靠它。
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS report (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          sections_json TEXT NOT NULL,     -- ReportSection[]：与看板卡片同构的取数定义
+          narration TEXT DEFAULT 'insight',-- insight=AI 叙述 / template=固定句式
+          prompt_hint TEXT,
+          channels_json TEXT NOT NULL,     -- { webhookUrl?, email? }
+          cron_expr TEXT,
+          schedule_armed INTEGER DEFAULT 0,
+          next_run_at TEXT,
+          last_run_at TEXT,
+          created_at TEXT,
+          updated_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS report_run (
+          id TEXT PRIMARY KEY,
+          report_id TEXT NOT NULL,
+          report_name TEXT NOT NULL,
+          trigger_kind TEXT NOT NULL,      -- manual / cron
+          started_at TEXT NOT NULL,
+          status TEXT NOT NULL,            -- success / failed
+          narration_level TEXT NOT NULL,   -- insight / template（AI 失败降级后为 template）
+          insight_json TEXT,
+          sections_json TEXT NOT NULL,
+          markdown TEXT NOT NULL,
+          data_hash TEXT,
+          pushes_json TEXT,
+          error TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_report_run_report ON report_run(report_id, started_at DESC);
+      `)
+    }
   }
 ]
 

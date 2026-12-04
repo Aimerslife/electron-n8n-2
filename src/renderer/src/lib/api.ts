@@ -103,6 +103,16 @@ export const api = {
     closeChatWindow: () => invoke(CH.app.closeChatWindow),
     chatWindowState: () => invoke(CH.app.chatWindowState),
     revealMainWindow: (route: string) => invoke(CH.app.revealMainWindow, { route }),
+    /** 独立浏览器窗口：打开（单例）/ 静默同步会话 / 查询状态 / 拾取动作回传主窗口 */
+    openBrowserWindow: (payload: import('@shared/api').BrowserWindowSync) =>
+      invoke(CH.app.openBrowserWindow, payload),
+    syncBrowserWindow: (payload: import('@shared/api').BrowserWindowSync) =>
+      invoke(CH.app.syncBrowserWindow, payload),
+    browserWindowState: () => invoke(CH.app.browserWindowState),
+    relayBrowserPick: (payload: import('@shared/api').BrowserPickRelay) =>
+      invoke(CH.app.relayBrowserPick, payload),
+    /** 关闭确认结果：主进程据此放行或取消关闭 */
+    confirmClose: (confirm: boolean) => invoke(CH.app.closeConfirmResult, { confirm }),
     quit: () => invoke(CH.app.quit)
   },
   window: {
@@ -225,7 +235,38 @@ export const api = {
     remove: (id: string) => invoke(CH.datasource.remove, { id }),
     test: (payload: import('@shared/api').ApiMap['datasource:test']['req']) =>
       invoke(CH.datasource.test, payload),
-    preview: (id: string, limit?: number) => invoke(CH.datasource.preview, { id, limit })
+    preview: (id: string, limit?: number) => invoke(CH.datasource.preview, { id, limit }),
+    references: (id: string) => invoke(CH.datasource.references, { id }),
+    reportTest: (payload: import('@shared/api').ApiMap['datasource:reportTest']['req']) =>
+      invoke(CH.datasource.reportTest, payload)
+  },
+  dashboard: {
+    list: () => invoke(CH.dashboard.list),
+    create: (payload: import('@shared/api').ApiMap['dashboard:create']['req']) =>
+      invoke(CH.dashboard.create, payload),
+    update: (payload: import('@shared/api').ApiMap['dashboard:update']['req']) =>
+      invoke(CH.dashboard.update, payload),
+    remove: (id: string) => invoke(CH.dashboard.remove, { id }),
+    runQuery: (payload: import('@shared/api').ApiMap['dashboard:runQuery']['req']) =>
+      invoke(CH.dashboard.runQuery, payload),
+    exportPng: (name: string) => invoke(CH.dashboard.exportPng, { name })
+  },
+  report: {
+    list: () => invoke(CH.report.list),
+    create: (payload: import('@shared/api').ApiMap['report:create']['req']) =>
+      invoke(CH.report.create, payload),
+    update: (payload: import('@shared/api').ApiMap['report:update']['req']) =>
+      invoke(CH.report.update, payload),
+    remove: (id: string) => invoke(CH.report.remove, { id }),
+    /** 立即生成（可选触发标记；返回本次运行留档） */
+    generate: (id: string, trigger?: 'manual' | 'cron') =>
+      invoke(CH.report.generate, { id, trigger: trigger ?? 'manual' }),
+    /** 某报告的运行历史（最新的在前） */
+    runs: (reportId: string, limit?: number) => invoke(CH.report.runs, { reportId, limit }),
+    /** 重推一次历史运行（按报告定义里的渠道再发一遍） */
+    push: (runId: string) => invoke(CH.report.push, { runId }),
+    /** 测试飞书 webhook 连通性 */
+    testWebhook: (url: string) => invoke(CH.report.testWebhook, { url })
   },
   customNode: {
     list: () => invoke(CH.customNode.list),
@@ -235,6 +276,8 @@ export const api = {
   browser: {
     open: (payload: ApiMap['browser:open']['req']) => invoke(CH.browser.open, payload),
     close: (sessionId: string) => invoke(CH.browser.close, { sessionId }),
+    /** 接管运行浏览器会话（失败/停止后立即拾取用） */
+    adopt: (sessionId: string) => invoke(CH.browser.adopt, { sessionId }),
     navigate: (sessionId: string, url: string) => invoke(CH.browser.navigate, { sessionId, url }),
     goBack: (sessionId: string) => invoke(CH.browser.goBack, { sessionId }),
     reload: (sessionId: string) => invoke(CH.browser.reload, { sessionId }),
@@ -295,6 +338,10 @@ export const api = {
     /** 设置页「测试连接」：最小请求验证配置，成功回显服务端真实模型名 */
     testConnection: (payload: import('@shared/api').AiTestConnectionPayload) =>
       invoke(CH.ai.testConnection, payload),
+    /** 数据分析 Agent：围绕用户引用的数据源做只读分析（主进程已算好产物与权限校验） */
+    dataAgent: (payload: import('@shared/api').AiDataAgentPayload) => invoke(CH.ai.dataAgent, payload),
+    /** 中止一次进行中的数据分析 Agent 调用（按 requestId 归属） */
+    stopDataAgent: (requestId: string) => invoke(CH.ai.stopDataAgent, { requestId }),
     /** 聊天会话 SQLite 持久化：列表（瘦列）/ 单会话 / 整会话 upsert / 删除 */
     chatSession: {
       list: () => invoke(CH.ai.chatSessionList),

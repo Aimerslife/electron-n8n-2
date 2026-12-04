@@ -12,6 +12,7 @@ import { resolveTemplate, unresolvedTemplates } from '../template'
 import { browserPool } from '../../playwright/pool'
 import { frameChainOf } from '../../playwright/frame-chain'
 import { selectorVariants } from '../../playwright/selector-gen'
+import { urlPathOf } from '../../utils/url-path'
 import {
   diagnosePopups,
   dismissPopups,
@@ -452,6 +453,11 @@ async function firstVisibleSelector(
  * 3. `selectorVariants(selector)`——配置的选择器全失效时按相似变体自愈
  *    （去兄弟序 → 收窄类名 → 放宽父级 → 只看叶子）。
  *
+ * `exact: true`（布尔判断类节点 browser.exists 专用）跳过 2/3：只认主选择器。
+ * 备用候选与相似变体都是「拾取那一刻这个元素」的静态路径，动作节点降级过去是容错，
+ * 但「存在吗」是对页面提问——降级命中常驻容器（如 #layout）会把「不存在」
+ * 误报成「存在」，流程被静默引上错误分支，比「找不到元素」严重得多。
+ *
  * 全部落空时交回主 locator，让动作按自己的 timeout 抛「找不到元素」——
  * 报错信息里的选择器必须仍是用户配置的那一个，否则排查方向会被误导。
  */
@@ -459,7 +465,7 @@ async function resolveLocator(
   page: Page,
   config: Record<string, unknown>,
   selector: string,
-  options: { timeoutMs?: number; state?: ProbeState; nth?: number } = {}
+  options: { timeoutMs?: number; state?: ProbeState; nth?: number; exact?: boolean } = {}
 ): Promise<ResolvedTarget> {
   const nth = options.nth
   const applyNth = (locator: Locator): Locator =>
@@ -477,7 +483,8 @@ async function resolveLocator(
    * 另一行（另一条订单），属于静默点错单 —— 比直接报「找不到元素」严重得多。
    */
   const dynamic = `${config.selector ?? ''}${config.checkSelector ?? ''}`.includes('{{')
-  const chain = dynamic ? [selector] : locatorChain(config, selector)
+  // exact（布尔判断）：不降级不自愈，判「存在」必须来自用户配置的选择器本身
+  const chain = dynamic || options.exact ? [selector] : locatorChain(config, selector)
   for (let index = 0; index < chain.length; index++) {
     const candidate = chain[index].trim()
     if (!candidate) continue
@@ -492,7 +499,7 @@ async function resolveLocator(
     }
   }
 
-  if (!dynamic) {
+  if (!dynamic && !options.exact) {
     for (const variant of selectorVariants(selector)) {
       if (await probeSelector(root, variant, probeMs, state, nth)) {
         return { locator: applyNth(root.locator(variant)), selector: variant, degraded: true, healed: true }
@@ -626,14 +633,6 @@ async function settleUrl(page: Page, timeoutMs: number, signal?: AbortSignal): P
  * 用于「访问登录页后是否被重定向走」的判断：登录页常见的 `?redirect=xxx`
  * 与 `#/login` 都不该影响「是否还停在登录路径上」这个结论。
  */
-function urlPathOf(raw: string): string | null {
-  try {
-    const path = new URL(raw).pathname.replace(/\/+$/, '')
-    return path || '/'
-  } catch {
-    return null
-  }
-}
 
 export const browserGotoExecutor: NodeExecutor = {
   type: 'browser.goto',
@@ -852,6 +851,56 @@ export const browserCheckExecutor: NodeExecutor = {
 
     ctx.logger(`检测${ok ? '满足' : '不满足'}：${detail}`, { mode, selector, value })
     return { ok, detail }
+  }
+}
+
+/**
+ * 元素存在判断：把「有没有这个元素」直接变成「存在 / 不存在」两个控制流出口。
+ *
+ * 与 browser.check 的区别：check 只给布尔值，还要再配一个 flow.branch；
+ * 本节点直接走 __active，未命中的分支由引擎剪掉，适合拾取元素后做页面分流。
+ * 元素不存在是正常现场，不算运行失败。
+ */
+export const browserExistsExecutor: NodeExecutor = {
+  type: 'browser.exists',
+  validate: (node) => (String(node.config.selector ?? '').trim() ? [] : ['选择器不能为空']),
+  async run(ctx, node) {
+    throwIfAborted(ctx)
+    const page = await acquirePage(ctx)
+    const selector = selectorOf(ctx, node.config.selector).trim()
+    const timeout = numeric(node.config.timeoutMs, 3000)
+    let exists = false
+    let detail: string
+    let hitSelector = selector
+    const startedAt = Date.now()
+    try {
+      const target = await resolveLocator(page, node.config, selector, {
+        state: 'attached',
+        timeoutMs: timeout,
+        nth: nthOf(ctx, node.config),
+        // 只认主选择器：备用候选/相似变体是「拾取那一刻」的静态路径，对
+        // 「存在吗」这种页面提问会命中常驻容器（如 #layout）误报存在
+        exact: true
+      })
+      exists = (await target.locator.count()) > 0
+      hitSelector = target.selector
+      detail = exists ? '元素存在' : '元素不存在'
+    } catch (error) {
+      // 运行中止不是「不存在」：吞掉会把停止中的节点记成 success，界面与运行状态打架
+      if (ctx.signal.aborted) throw error
+      exists = false
+      detail = error instanceof Error ? error.message : String(error)
+    }
+    const elapsed = Date.now() - startedAt
+    ctx.logger(`元素${exists ? '存在' : '不存在'}（${elapsed}ms）：${detail}`, {
+      selector: hitSelector
+    })
+    const payload = { exists, detail, selector: hitSelector }
+    const upstream = ctx.inputFallbacks?.input ?? ctx.inputs.input ?? null
+    // 与 flow.branch / browser.auth 同构：__active 决定命中出口，__upstream 让下游拿到完整上游数据
+    return exists
+      ? { yes: payload, __active: ['yes'], __upstream: upstream }
+      : { no: payload, __active: ['no'], __upstream: upstream }
   }
 }
 
@@ -1313,6 +1362,7 @@ export const browserExecutors: NodeExecutor[] = [
   browserHoverExecutor,
   browserWaitExecutor,
   browserCheckExecutor,
+  browserExistsExecutor,
   browserAuthExecutor,
   browserExtractExecutor,
   browserScreenshotExecutor,
@@ -1320,6 +1370,3 @@ export const browserExecutors: NodeExecutor[] = [
   browserUploadExecutor
 ]
 
-export function getBrowserSession(sessionId: string): BrowserSession | undefined {
-  return browserPool.get(sessionId)
-}

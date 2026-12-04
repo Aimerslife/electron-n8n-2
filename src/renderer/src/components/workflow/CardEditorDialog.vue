@@ -30,7 +30,7 @@ function emptySpec(): WorkflowCardSpec {
   return { version: 1, goal: '', steps: [], docs: [] }
 }
 
-const draft = reactive<WorkflowCardSpec>(emptySpec())
+const draft = reactive<WorkflowCardSpec & { docs: Array<{ name: string; content: string; _key?: string }> }>(emptySpec())
 
 watch(
   () => props.open,
@@ -40,7 +40,7 @@ watch(
     draft.version = 1
     draft.goal = source.goal
     draft.steps = source.steps.map((s) => ({ ...s }))
-    draft.docs = source.docs.map((d) => ({ ...d }))
+    draft.docs = source.docs.map((d) => ({ ...d, _key: `doc-${++docKeySeq}` }))
     draft.syncedAt = source.syncedAt
   },
   { immediate: true }
@@ -64,8 +64,11 @@ function moveStep(index: number, delta: -1 | 1) {
 }
 
 function addDoc() {
-  draft.docs.push({ name: '', content: '' })
+  // 行带稳定 key（编辑中不因插入/删除整段重建 DOM）；保存时剥掉
+  draft.docs.push({ name: '', content: '', _key: `doc-${++docKeySeq}` })
 }
+
+let docKeySeq = 0
 
 function removeDoc(index: number) {
   draft.docs.splice(index, 1)
@@ -86,7 +89,9 @@ function onSave() {
         title: s.title.trim(),
         ...(s.detail?.trim() ? { detail: s.detail.trim() } : {})
       })),
-    docs: draft.docs.filter((d) => d.content.trim()).map((d) => ({ name: d.name.trim() || t('aiCard.docDefaultName'), content: d.content })),
+    docs: draft.docs
+      .filter((d) => d.content.trim())
+      .map((d) => ({ name: d.name.trim() || t('aiCard.docDefaultName'), content: d.content })),
     syncedAt: draft.syncedAt
   })
 }
@@ -100,17 +105,17 @@ function onSave() {
     :width="640"
     @close="emit('close')"
   >
-    <div class="flex flex-col gap-[14px]">
+    <div class="flex flex-col gap-[var(--pad-row)]">
       <UiField :label="t('aiCard.goal')" required>
         <UiInput v-model="draft.goal" :placeholder="t('aiCard.goalPlaceholder')" fill />
       </UiField>
 
       <UiField :label="t('aiCard.steps')" :hint="t('aiCard.stepsHint', { n: stepCount })">
-        <div class="flex flex-col gap-[6px]">
+        <div class="flex flex-col gap-[var(--pad-chip)]">
           <div
             v-for="(step, index) in draft.steps"
             :key="step.id"
-            class="card-step flex items-start gap-[6px]"
+            class="card-step flex items-start gap-[var(--pad-chip)]"
           >
             <span class="step-no">{{ index + 1 }}</span>
             <div class="flex min-w-0 flex-1 flex-col gap-[4px]">
@@ -152,9 +157,9 @@ function onSave() {
       </UiField>
 
       <UiField :label="t('aiCard.docs')" :hint="t('aiCard.docsHint')">
-        <div class="flex flex-col gap-[6px]">
-          <div v-for="(doc, index) in draft.docs" :key="index" class="card-doc flex flex-col gap-[4px]">
-            <div class="flex items-center gap-[6px]">
+        <div class="flex flex-col gap-[var(--pad-chip)]">
+          <div v-for="(doc, index) in draft.docs" :key="doc._key" class="card-doc flex flex-col gap-[4px]">
+            <div class="flex items-center gap-[var(--pad-chip)]">
               <UiInput v-model="doc.name" :placeholder="t('aiCard.docNamePlaceholder')" class="min-w-0 flex-1" />
               <UiIconButton
                 icon="trash"

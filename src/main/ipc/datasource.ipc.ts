@@ -2,6 +2,7 @@ import { CH } from '@shared/channels'
 import {
   zDataSourceCreate,
   zDataSourcePreview,
+  zDataSourceReportTest,
   zDataSourceTest,
   zDataSourceUpdate,
   zIdPayload
@@ -9,9 +10,11 @@ import {
 import { handle } from './handle'
 import {
   createDataSource,
+  findDataSourceReferences,
   listDataSources,
   previewDataSource,
   removeDataSource,
+  reportDataSourceTest,
   testDataSource,
   updateDataSource
 } from '../services/datasource.service'
@@ -23,6 +26,8 @@ export function registerDataSourceIpc(): void {
   handle(CH.datasource.update, (payload) => updateDataSource(payload), zDataSourceUpdate)
   handle(CH.datasource.remove, ({ id }) => removeDataSource(id), zIdPayload)
   handle(CH.datasource.test, (payload) => testDataSource(payload), zDataSourceTest)
+  handle(CH.datasource.reportTest, (payload) => reportDataSourceTest(payload), zDataSourceReportTest)
+  handle(CH.datasource.references, ({ id }) => findDataSourceReferences(id), zIdPayload)
   handle(
     CH.datasource.preview,
     ({ id, limit }) => previewDataSource(id, limit ?? 50),

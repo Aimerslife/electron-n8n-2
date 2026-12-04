@@ -29,6 +29,18 @@ import type { PopupDismissalRecord } from '@shared/browser'
  * 不受本项目的 tsconfig target 影响；用 let/const 或可选链在旧内核里会直接语法报错，
  * 一个 frame 报错就会让整页脚本失效。
  */
+/**
+ * 前置注入片段：把「清扫开关 + 自定义选择器」写到 globalThis，供守卫脚本读取。
+ * addInitScript（新 frame 自动带）与 ensurePopupGuard（已加载 frame 手动补装）
+ * 共用同一前缀——改全局变量名只改这一处（2026-12-03 收敛，原先两处手拼会漂移）。
+ */
+export function popupGuardBootstrap(selectors: string[], paused: boolean): string {
+  return (
+    `globalThis.__flowpilotPopupSelectors = ${JSON.stringify(selectors)};\n` +
+    `globalThis.__flowpilotPopupPause = ${paused ? 'true' : 'false'};\n`
+  )
+}
+
 export const POPUP_GUARD_SCRIPT = String.raw`
 (() => {
   if (window.__flowpilotPopupGuard) return

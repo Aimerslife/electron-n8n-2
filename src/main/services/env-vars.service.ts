@@ -10,7 +10,7 @@
  * 刻意不放进 AppSettings：设置导出/导入天然不携带密文；重置设置时由调用方单独清空本文件。
  */
 import { app, safeStorage } from 'electron'
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { mainLog } from '../utils/logger'
 
@@ -39,9 +39,27 @@ function readFile(): SecureEnvFile {
 function writeFile(content: SecureEnvFile): void {
   const target = secureEnvPath()
   const tmp = `${target}.tmp`
-  writeFileSync(tmp, JSON.stringify(content, null, 2), 'utf8')
-  renameSync(tmp, target)
+  try {
+    writeFileSync(tmp, JSON.stringify(content, null, 2), 'utf8')
+    renameSync(tmp, target)
+  } catch (error) {
+    // rename 前抛错会留下 .tmp 残留：清掉，下次写入不被旧临时文件干扰
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      // 清理失败不影响主流程（旧 .tmp 会在下次成功写入时被覆盖）
+    }
+    throw error
+  }
+  varsCache = null
 }
+
+/**
+ * 明文变量缓存：热路径（嵌套工作流每个 flow.workflow 节点、每次运行注入都调
+ * globalEnvVars）不再重复 readFileSync + safeStorage 解密。唯一写入口是本文件的
+ * set/rename/clear（写后置 null 失效），外部不会改这个文件。
+ */
+let varsCache: Record<string, string> | null = null
 
 function encryptVars(vars: Record<string, string>): string {
   if (!safeStorage.isEncryptionAvailable()) {
@@ -70,7 +88,9 @@ function decryptVars(cipher: string): Record<string, string> {
 
 /** 当前全部全局变量（明文）。仅主进程内部使用：运行时注入与 AI 提示的键名清单 */
 export function globalEnvVars(): Record<string, string> {
-  return decryptVars(readFile().varsEnc)
+  if (!varsCache) varsCache = decryptVars(readFile().varsEnc)
+  // 浅拷贝防调用方原地修改污染缓存（表通常几十键，拷贝开销远小于 IO+解密）
+  return { ...varsCache }
 }
 
 /** 变量名清单（排序，不含值）——渲染层唯一可见的内容 */

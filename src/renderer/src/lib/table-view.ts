@@ -4,6 +4,7 @@
  * 日志详情、上游数据面板、项目输出面板、表格弹窗共用同一套规则，
  * 避免各处各写一份「取哪个数组、取哪些列、单元格怎么显示」，结果不一致。
  */
+import { formatBytes } from './format'
 
 export interface TableSource {
   /** 数据来源路径：根数组为 `$`，对象字段为 `result.imgList` 这样的点路径 */
@@ -26,7 +27,7 @@ const SIDECAR_PREFIX = '__'
  * 一段数组能否摊成表格。
  * 元素是对象的按列展开；原始值数组折成单列 `value`，这样 `['a','b']` 也能看。
  */
-export function toTableRows(value: unknown): { rows: Array<Record<string, unknown>>; total: number } | null {
+function toTableRows(value: unknown): { rows: Array<Record<string, unknown>>; total: number } | null {
   if (!Array.isArray(value) || !value.length) return null
   const objects = value.filter(
     (item) => item !== null && typeof item === 'object' && !Array.isArray(item)
@@ -86,12 +87,6 @@ export function columnsOf(rows: Array<Record<string, unknown>>): string[] {
     }
   }
   return columns
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
 /**

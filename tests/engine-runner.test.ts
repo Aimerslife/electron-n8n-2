@@ -450,6 +450,44 @@ await test('执行到此：目标是循环体内部节点时，体内后续节�
   assert.ok(!started.includes('b2'), '目标后面的体内节点不执行')
 })
 
+await test('执行到此：目标在循环体内时只跑第一个迭代项，不循环全部数据', async () => {
+  const b1 = { id: 'b1', type: 'test.echo', name: '体内1', position: { x: 0, y: 0 }, config: {} } as WorkflowNode
+  const loop = node('flow.loop', '循环')
+  loop.config = { items: 'run', body: { nodes: [b1], edges: [] } }
+  const { opts } = baseOpts([loop], [])
+  const result = await runGraph({ ...opts, stopAtNodeKey: 'b1' })
+  assert.equal(result.status, 'success', result.error?.message)
+  assert.equal(attempts.get('test.echo'), 1, '循环体只执行一轮（调试语义），不再逐项跑完全部 items')
+  const done = (
+    result.nodeOutputs[loop.id] as { done?: { count: number; items: Array<{ index?: number }> } }
+  ).done
+  assert.equal(done?.count, 1)
+  assert.equal(done?.items[0]?.index, 0, '保留原始轮次序号')
+})
+
+await test('执行到此：循环目标后面的节点不执行，循环只跑第一项', async () => {
+  const up = node('test.echo', 'UP')
+  const b1 = { id: 'b1', type: 'test.echo', name: '体内1', position: { x: 0, y: 0 }, config: {} } as WorkflowNode
+  const loop = node('flow.loop', '循环')
+  loop.config = { items: 'run', body: { nodes: [b1], edges: [] } }
+  const after = node('test.echo', 'AFTER')
+  const { opts } = baseOpts([up, loop, after], [edge(up, loop), edge(loop, after, 'done')])
+  // 对照组：不带 stopAtNodeKey，完整跑一遍（此前用例的计数也计入基线）
+  const baselineBefore = attempts.get('test.echo') ?? 0
+  await runGraph(opts)
+  assert.equal(
+    (attempts.get('test.echo') ?? 0) - baselineBefore,
+    5,
+    '无执行到此：上游 1 次 + 循环体 3 轮 + 下游 AFTER 1 次'
+  )
+  // 「执行到此」= 循环节点：生产路径会先顶层裁剪到「上游 + 循环」，AFTER 不会出现在图里
+  const baseline = attempts.get('test.echo') ?? 0
+  const result = await runGraph({ ...opts, graph: pruneGraphToAncestors(opts.graph, loop.id), stopAtNodeKey: loop.id })
+  assert.equal(result.status, 'success', result.error?.message)
+  const total = (attempts.get('test.echo') ?? 0) - baseline
+  assert.equal(total, 2, `执行到此循环节点：上游 1 次 + 循环体仅 1 轮（实际 ${total}）`)
+})
+
 await test('执行到此：嵌套循环各自裁剪，内层目标后面的节点不执行', async () => {
   const bb1 = { id: 'bb1', type: 'test.echo', name: '内1', position: { x: 0, y: 0 }, config: {} } as WorkflowNode
   const bb2 = { id: 'bb2', type: 'test.echo', name: '内2', position: { x: 0, y: 0 }, config: {} } as WorkflowNode
@@ -723,6 +761,26 @@ await test('暂停门：运行中暂停不打断在途节点，跑完后停在�
   assert.equal(attempts.get('test.echo'), 1, 'resume 后从边界继续')
 })
 
+await test('暂停门：单节点测试运行暂停后停在收尾处，resume 后才落终态', async () => {
+  const a = node('test.slow', 'A') // 编辑器「执行到此」裁剪后只剩目标节点
+  const gate = new PauseGate()
+  const { opts } = baseOpts([a], [])
+  let settled = false
+  const pending = runGraph({ ...opts, pauseGate: gate }).then((result) => {
+    settled = true
+    return result
+  })
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  gate.pause() // 唯一节点正在执行：没有「下一个节点」可以挂起
+  await new Promise((resolve) => setTimeout(resolve, 180))
+  assert.equal(attempts.get('test.slow'), 1, '在途节点应完整跑完，不做半步打断')
+  assert.equal(settled, false, '暂停期间不得落终态（否则编辑器直接显示成功）')
+  gate.resume()
+  const result = await pending
+  assert.equal(settled, true)
+  assert.equal(result.status, 'success', 'resume 后正常收尾')
+})
+
 /* ---------------- 分支与循环编排 ---------------- */
 
 await test('分支：命中「满足」出口，未命中分支整体剪掉，汇合点只收命中数据', async () => {
@@ -792,6 +850,40 @@ await test('循环：对数组逐项执行循环体，完成出口输出汇总',
   assert.equal(loopOut.done?.failures, 0)
   assert.equal(result.nodeStatuses[body.id], 'success', '循环体节点对外呈现最后一次迭代状态')
   assert.equal(result.nodeStatuses[after.id], 'success')
+})
+
+await test('循环单次运行：只跑指定索引，且 $index 保持原序号', async () => {
+  registerMock('test.loopProbe', {
+    output: (ctx) => ({ index: ctx.itemIndex ?? -1, item: ctx.item ?? null })
+  })
+  const loop = node('flow.loop', 'LOOP')
+  const body = node('test.loopProbe', 'BODY')
+  loop.config = { items: 'run', body: { nodes: [body], edges: [] } }
+  const { opts } = baseOpts([loop], [])
+  const result = await runGraph({ ...opts, loopItem: { nodeKey: loop.id, index: 1 } })
+  assert.equal(result.status, 'success', result.error?.message)
+  assert.equal(attempts.get('test.loopProbe'), 1, '只执行一次循环体')
+  const done = (
+    result.nodeOutputs[loop.id] as {
+      done?: { count: number; items: Array<{ index?: number; output?: { index?: number } }> }
+    }
+  ).done
+  assert.equal(done?.count, 1)
+  assert.equal(done?.items[0]?.index, 1, 'done 汇总保留原始轮次')
+  assert.equal(done?.items[0]?.output?.index, 1, '$index 取到的是原始轮次')
+})
+
+await test('循环单次运行：未命中的循环节点照常逐项执行', async () => {
+  const loop = node('flow.loop', 'LOOP')
+  const body = node('test.echo', 'BODY')
+  loop.config = { items: 'run', body: { nodes: [body], edges: [] } }
+  const { opts } = baseOpts([loop], [])
+  const result = await runGraph({
+    ...opts,
+    loopItem: { nodeKey: '其它循环节点', index: 1 }
+  })
+  assert.equal(result.status, 'success', result.error?.message)
+  assert.equal(attempts.get('test.echo'), 3, '不相关的循环不受单次运行影响')
 })
 
 /* ---------------- 循环体引用语义（v2：input 全局 / run 最近 / $item 单条） ---------------- */

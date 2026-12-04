@@ -23,6 +23,15 @@ export type TriggerType = 'manual' | 'cron' | 'upstream'
 
 export type RunStatus = 'queued' | 'running' | 'paused' | 'success' | 'failed' | 'stopped'
 
+/**
+ * 循环体「单次运行」：只跑指定循环节点的某一项（0 基索引，与编辑器预览序号一致）。
+ * 只用于测试运行；正式运行不携带，所有循环照常逐项执行。
+ */
+export interface LoopItemSelection {
+  nodeKey: string
+  index: number
+}
+
 export type NodeStatus = 'pending' | 'running' | 'success' | 'failed' | 'skipped' | 'paused'
 
 export type RunEventType = 'run:start' | 'run:end' | 'node:start' | 'node:waiting' | 'node:success' | 'node:failed' | 'log'
@@ -558,6 +567,10 @@ export interface DataSourceApiConfig {
   /** JSONPath：从响应 JSON 提取数据集，如 $.data.items；空 = 整个响应体 */
   dataPath?: string
   timeoutMs?: number
+  /** 认证方式：none = 不带认证；bearer = Authorization: Bearer <token>；basic = Basic user:password */
+  auth?: 'none' | 'bearer' | 'basic'
+  /** basic 认证用户名（bearer 不需要） */
+  user?: string
 }
 
 /** sqlite 类型配置：只读打开外部库文件 */
@@ -602,8 +615,258 @@ export interface DataSource {
   config: Record<string, unknown>
   /** mysql 是否已设置密码（密码本身不回传渲染层） */
   hasPassword: boolean
+  /** 最近一次连接测试结果（卡片健康徽标）；null/undefined = 从未测过 */
+  lastTestAt?: string | null
+  lastTestOk?: boolean | null
+  lastTestMessage?: string | null
+  lastTestLatencyMs?: number | null
   createdAt: string
   updatedAt: string
+}
+
+/* ------------------------------------------------------------------ */
+/* 数据看板（M8）                                                       */
+/* ------------------------------------------------------------------ */
+
+/** 卡片类型：数据卡（kpi/chart/table）+ 叙事卡（text/image/progress/kpiGrid/iframe） */
+export type WidgetType = 'kpi' | 'chart' | 'table' | 'text' | 'image' | 'progress' | 'kpiGrid' | 'iframe'
+
+/** 图表形态（ECharts 系列映射） */
+export type ChartKind =
+  | 'line'
+  | 'bar'
+  | 'pie'
+  | 'area'
+  | 'scatter'
+  | 'funnel'
+  | 'gauge'
+  | 'radar'
+  | 'heatmap'
+  | 'waterfall'
+  | 'treemap'
+  | 'combo'
+
+/** 图表调色板预设（theme = 应用主题色系） */
+export type ChartPalette = 'theme' | 'tableau10' | 'tableau20' | 'monochrome' | 'warm' | 'cool'
+
+/** 卡片取数：kind=datasource 走数据连接器；inline 直接贴静态行集 */
+export interface WidgetQuery {
+  kind: 'datasource' | 'inline'
+  /** kind=datasource：数据源 id */
+  dataSourceId?: string
+  /** 数据源读取上限（0 = 不限），复用 readPayload 的 maxRows 语义 */
+  maxRows?: number
+  /** JSONPath：从 API/JSON 结果里提取行数组（如 $.data.list） */
+  dataPath?: string
+  /** kind=inline：静态行集 */
+  rows?: Array<Record<string, unknown>>
+}
+
+/** 卡片数据绑定：哪个字段当维度、哪个当指标 */
+export interface WidgetBind {
+  /** 维度字段（X 轴 / 分组 / 饼图名称） */
+  category?: string
+  /** 指标字段（Y 轴 / 值 / 饼图数值）；chart 可多个 = 多系列 */
+  value?: string[]
+  /** 按维度列拆分系列（Tableau Color 语义）：该列的每个值生成一条系列线 */
+  seriesBy?: string
+  /** 聚合方式：行集按 category 分组后对 value 应用（none = 不聚合直取） */
+  agg?: 'sum' | 'avg' | 'max' | 'min' | 'count' | 'none'
+  /** 维度取前 N 项（按指标降序），0 = 不截断 */
+  topN?: number
+  /** 行过滤：简单包含匹配（key 子串 value）；多条件 AND */
+  filters?: Array<{ key: string; value: string }>
+}
+
+/** 卡片样式 */
+export interface WidgetStyle {
+  /** KPI：单位后缀；chart：Y 轴名 */
+  unit?: string
+  /** 数值小数位 */
+  decimals?: number
+  /** 千分位分隔（KPI/表格/图表轴；缺省 true） */
+  thousands?: boolean
+  /** 百分比语义：值按 0~1 小数解释，显示为 ×100 + % 后缀 */
+  percent?: boolean
+  /** 日期列显示格式（dayjs token，如 YYYY-MM-DD；空 = 原样显示） */
+  dateFormat?: string
+  /** 折线是否平滑 */
+  smooth?: boolean
+  /** 柱状是否堆叠 */
+  stack?: boolean
+  /** 饼图半径占比（环形图用，0 = 实心） */
+  donut?: number
+  /** KPI 阈值：占比超 warn 显示黄、超 danger 显示红 */
+  threshold?: { warn?: number; danger?: number }
+  /** 图表调色板预设（缺省 theme = 应用主题色系） */
+  palette?: ChartPalette
+  /** 按系列覆盖颜色（下标对应系列/扇区顺序）；未指定的位置回退调色板 */
+  seriesColors?: string[]
+  /** 直角坐标图（线/柱/面积/散点/组合）底部缩放滑块（dataZoom），大维度量时使用 */
+  dataZoom?: boolean
+}
+
+/**
+ * 卡片外观（仿 Tableau 格式窗格）：全部可选 ——
+ * 解析链 widget.appearance → 板级 defaults.appearance → 主题默认，
+ * 颜色缺省走主题 CSS 变量，暗色主题自动适配；旧看板无此字段照常渲染。
+ */
+export interface WidgetAppearance {
+  /* —— 背景 —— */
+  /** theme = 跟随主题面板色；transparent = 全透明（露板底） */
+  bgMode?: 'theme' | 'solid' | 'gradient' | 'transparent'
+  bgColor?: string
+  /** 渐变两端色（bgMode=gradient） */
+  bgGradient?: [string, string]
+  /* —— 边框 —— */
+  borderWidth?: number
+  borderColor?: string
+  borderStyle?: 'solid' | 'dashed' | 'dotted'
+  /* —— 圆角 / 内距 / 阴影 —— */
+  radius?: number
+  padding?: number
+  shadow?: 'none' | 'sm' | 'md' | 'lg'
+  /* —— 标题区 —— */
+  titleShow?: boolean
+  titleAlign?: 'left' | 'center' | 'right'
+  titleSize?: number
+  titleColor?: string
+  titleWeight?: 'normal' | 'medium' | 'semibold' | 'bold'
+  /** 副标题（弱化色，显示在标题下） */
+  subtitle?: string
+  /** 标题下分隔线 */
+  titleDivider?: boolean
+}
+
+export interface BoardWidget {
+  id: string
+  type: WidgetType
+  /** type=chart 时的图表形态（折线/柱状/饼图） */
+  chartKind?: ChartKind
+  title: string
+  /** 12 列网格坐标（grid-layout-plus {x,y,w,h}，单位=列/行） */
+  grid: { x: number; y: number; w: number; h: number }
+  query: WidgetQuery
+  bind: WidgetBind
+  style: WidgetStyle
+  /** 卡片外观（背景/边框/标题区…），缺省回落板级 defaults 再回落主题 */
+  appearance?: WidgetAppearance | null
+  /** 深度定制逃生门：整段 ECharts option 覆盖（模板变量 {{data}} {{bind}} 注入） */
+  optionOverride?: Record<string, unknown> | null
+  /* —— 非数据卡专用字段 —— */
+  /** type=text：Markdown/纯文本内容 */
+  text?: string
+  /** type=image：图片地址（URL 或 data:） */
+  src?: string
+  /** type=image：适配方式 */
+  imageFit?: 'contain' | 'cover' | 'fill'
+  /** type=progress：目标值（默认 100） */
+  target?: number
+  /** type=kpiGrid：一卡多指标（复用 value 字段名 + 独立单位） */
+  items?: Array<{ label: string; field?: string; unit?: string }>
+  /** type=iframe：嵌入网页地址 */
+  url?: string
+}
+
+/** 看板完整配置：渲染器与配置器的唯一契约 */
+export interface DashboardLayout {
+  widgets: BoardWidget[]
+  /** 板级默认：卡片外观/调色板/板底色（Tableau「工作簿格式」分层） */
+  defaults?: {
+    appearance?: WidgetAppearance
+    palette?: ChartPalette
+    background?: string
+  }
+}
+
+export interface Dashboard {
+  id: string
+  name: string
+  layout: DashboardLayout
+  /** 自动刷新秒数（0 = 不刷新） */
+  refreshSec: number
+  createdAt: string
+  updatedAt: string
+}
+
+/** 看板取数请求：主进程统一入口，带行数上限 */
+export interface BoardQueryRequest {
+  widgetId: string
+  query: WidgetQuery
+  bind: WidgetBind
+}
+
+/* ------------------------------------------------------------------ */
+/* AI 数据分析报告（M9）                                                */
+/* ------------------------------------------------------------------ */
+
+/** 报告数据段：一段 = 一次看板同款取数（复用 query/bind 契约，AI 只看聚合后的小表） */
+export interface ReportSection {
+  /** 段落标题（如「月度营收趋势」「渠道占比」） */
+  title: string
+  /** 取数定义：datasource 或 inline，与看板卡片同构 */
+  query: WidgetQuery
+  /** 绑定与聚合：与看板卡片同构 */
+  bind: WidgetBind
+}
+
+/** 报告定义（用户配置态）：数据段 + AI 叙述 + 推送渠道 + 调度节奏 */
+export interface ReportDefinition {
+  id: string
+  name: string
+  /** 数据段列表（≤10 段） */
+  sections: ReportSection[]
+  /** 叙述深度：insight = L1 单次结构化洞察；template = L0 固定句式（无 AI） */
+  narration: 'insight' | 'template'
+  /** 叙述要求附加语（业务口径说明，拼进 system prompt） */
+  promptHint?: string
+  /** 推送渠道：webhook（飞书群机器人）与 email 至少配一个 */
+  channels: {
+    /** 飞书群机器人 webhook 完整地址；空 = 不推飞书 */
+    webhookUrl?: string
+    /** 邮件收件人（逗号分隔）；空 = 不推邮件（P0 仅落 push 记录标记 unsupported） */
+    email?: string
+  }
+  /** 调度：cronExpr 空 = 不排期（仅手动生成）；armed = 点亮 */
+  cronExpr?: string
+  scheduleArmed?: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+/** 报告运行实例（每次生成/推送的留档） */
+export interface ReportRun {
+  id: string
+  reportId: string
+  reportName: string
+  /** 触发方式 */
+  trigger: 'manual' | 'cron'
+  startedAt: string
+  status: 'success' | 'failed'
+  /** narration 实际生效级别：insight（AI 成功）/ template（模板或 AI 失败降级） */
+  narrationLevel: 'insight' | 'template'
+  /** L1 结构化叙述（narrationLevel=insight 时存在） */
+  insight?: {
+    headline: string
+    highlights: string[]
+    anomalies: string[]
+    suggestions: string[]
+  }
+  /** 各段聚合结果（与 sections 一一对应；推送正文由此渲染） */
+  sections: Array<{
+    title: string
+    columns: string[]
+    rows: Array<Record<string, unknown>>
+    /** 本段模板叙述（两级别都生成，AI 失败时唯一叙述来源） */
+    summary: string
+  }>
+  /** 最终推送正文（Markdown） */
+  markdown: string
+  /** 数据指纹（各段行集 hash）；同周期判重 */
+  dataHash: string
+  /** 推送结果明细 */
+  pushes: Array<{ channel: 'webhook' | 'email'; ok: boolean; message: string; at: string }>
+  error?: string
 }
 
 /* ------------------------------------------------------------------ */
@@ -652,6 +915,19 @@ export interface McpStatus {
   error: string | null
   /** stdio 桥脚本绝对路径（stdio-only 客户端的连接指引用） */
   bridgePath: string
+}
+
+/**
+ * 数据分析 Agent 的数据源权限（设置页配置）。
+ *
+ * 默认拒绝：allowAll=false 且 dataSourceIds 为空时，Agent 一个数据源也读不到。
+ * Agent 实际可访问的数据源 = 设置授权 ∩ 用户在本轮会话里显式引用 —— 两道闸门都过才算。
+ */
+export interface DataAgentSettings {
+  /** 允许 Agent 访问全部数据源（关闭时只认 dataSourceIds 白名单） */
+  allowAll: boolean
+  /** 白名单：允许 Agent 访问的数据源 id 清单 */
+  dataSourceIds: string[]
 }
 
 export interface AppSettings {
@@ -704,6 +980,8 @@ export interface AppSettings {
   ai: AiSettings
   /** MCP 服务器（把工作流暴露为外部 AI 客户端可调用的工具） */
   mcp: McpSettings
+  /** 数据分析 Agent 的数据源访问权限（默认拒绝，见 DataAgentSettings） */
+  dataAgent: DataAgentSettings
 }
 
 /** 「检查更新」结果：主进程只做「取版本号 + 比较」，不负责下载安装 */

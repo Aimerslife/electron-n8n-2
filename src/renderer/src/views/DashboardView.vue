@@ -18,6 +18,7 @@ import UiDialog from '@/ui/UiDialog.vue'
 import UiLaunchButton from '@/ui/UiLaunchButton.vue'
 import UiToggle from '@/ui/UiToggle.vue'
 import UiMeter from '@/ui/UiMeter.vue'
+import UiLoading from '@/ui/UiLoading.vue'
 import { useI18n } from 'vue-i18n'
 import { useRunStore } from '@/stores/run'
 import { useLogStore } from '@/stores/log'
@@ -25,7 +26,9 @@ import { useUiStore } from '@/stores/ui'
 import { api } from '@/lib/api'
 import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
-import { formatDuration, formatRelative, formatTime } from '@/lib/format'
+import { formatDuration, formatRelative } from '@/lib/format'
+import { cnCron } from '@/lib/cron'
+import dayjs from 'dayjs'
 import type { Project, RunInstance, RunRecord, WorkspaceStats } from '@shared/types'
 
 const router = useRouter()
@@ -161,16 +164,25 @@ async function stopSchedule(project: Project): Promise<void> {
   }
 }
 
-/** 下次计划时间只显示到分钟：一行放不下完整时间戳 */
-function nextRunText(project: Project): string {
-  return project.nextRunAt
-    ? ` · ${t('dashboard.standbyNext', { time: formatTime(project.nextRunAt).slice(5, 16) })}`
-    : ''
-}
+/**
+ * 统一卡片墙条目：实例卡在前、排期卡在后（同一种 RunCard，状态不同而已）。
+ * key 前缀区分两类来源，避免 runId 与项目 id 撞键。
+ */
+const unifiedCards = computed<Array<{ key: string; instance?: RunInstance; project?: Project }>>(
+  () => [
+    ...activeInstances.value.map((instance) => ({ key: `run:${instance.runId}`, instance })),
+    ...scheduledProjects.value.map((row) => ({ key: `sched:${row.project.id}`, project: row.project }))
+  ]
+)
 
 /** 第二列：发布区只列未启用排期的项目，配了 cron 也要明说不会自动跑 */
 function scheduleText(project: Project): string {
   if (!project.cronExpr) return t('dashboard.standbyManual')
+  // 排期已启用：如实显示排期状态与下次触发时刻（调度器持续重算 nextRunAt），
+  // 否则 armed 项目在实例管理弹窗里会误标「排期未启用，不会自动运行」
+  if (project.scheduleArmed && project.nextRunAt) {
+    return `${cnCron(project.cronExpr)} · ${t('dashboard.standbyNext', { time: dayjs(project.nextRunAt).format('HH:mm') })}`
+  }
   return `${project.cronExpr}${t('dashboard.scheduleOffHint')}`
 }
 
@@ -200,9 +212,11 @@ const launchingName = computed(() => {
   return projects.value.find((project) => project.id === startingId.value)?.name ?? ''
 })
 
-// 运行开始/结束会改变 lastRunAt / nextRunAt 与卡片归属，实例数组一变就刷新项目列表
+// 运行开始/结束会改变 lastRunAt / nextRunAt 与卡片归属，实例数组一变就刷新项目列表。
+// 深度 watching：数量不变的状态翻转（暂停/继续、停一个同时定时起一个）同样改变
+// 「实例占用 vs 待命」的归属，只盯 length 会漏掉这些项目行刷新。
 watch(
-  () => run.instances.length,
+  () => run.instances.map((item) => `${item.runId}:${item.status}`).join('|'),
   () => void refreshProjects()
 )
 
@@ -214,7 +228,7 @@ const applying = ref(false)
 const progress = reactive({ done: 0, total: 0, current: '' })
 /** 两个启动动作之间的间隔：给系统留出消化时间，绝不同时点燃一堆实例抢内存 CPU */
 const START_STAGGER_MS = 800
-/** 实例行期望状态：true = 继续运行（或继续暂停的实例），false = 停止 */
+/** 项目行期望状态：true = 运行（活动实例继续跑 / 排期保持点亮），false = 停止 */
 const desiredInstance = reactive<Record<string, boolean>>({})
 /** 待命项目行期望状态：true = 启动新一轮正式运行 */
 const desiredProject = reactive<Record<string, boolean>>({})
@@ -232,9 +246,26 @@ const controlProjects = computed(() =>
   projects.value.filter((project) => project.status === 'published' && !run.isProjectBusy(project.id))
 )
 
+/**
+ * 排期启用的项目也属于「运行」状态：它会按 cron 自动触发，用户口径里这就是运行中的实例。
+ * 单列出来（不与「待命」行混合）：开关默认开 = 保持自动运行；关掉 = 停止排期（回待命）。
+ */
+const scheduledControlRows = computed(() =>
+  controlProjects.value.filter((project) => project.scheduleArmed)
+)
+
+/** 纯待命项目（排期未启用）：开关默认关，打开 = 应用时启动一轮 */
+const standbyControlRows = computed(() =>
+  controlProjects.value.filter((project) => !project.scheduleArmed)
+)
+
 function openControl(): void {
   for (const key of Object.keys(desiredInstance)) delete desiredInstance[key]
   for (const key of Object.keys(desiredProject)) delete desiredProject[key]
+  // 打开即拉最新数据：实例投影按采样节拍广播、项目台账只在挂载/激活/应用收口刷新，
+  // 直接开窗会列出打开瞬间的陈旧行（跨页面改过发布/排期后尤其明显）
+  void run.refresh()
+  void refreshProjects()
   controlOpen.value = true
 }
 
@@ -242,9 +273,7 @@ function openControl(): void {
 function setAllDesired(value: boolean): void {
   for (const instance of controlInstances.value) desiredInstance[instance.runId] = value
   for (const project of controlProjects.value) desiredProject[project.id] = value
-}
-
-function sleep(ms: number): Promise<void> {
+}function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms))
 }
 
@@ -256,7 +285,9 @@ function closeControl(): void {
 /**
  * 应用选择：先停后启。
  *  1. 被关闭的实例逐个停止（主进程返回已结束 = 静默跳过，不算失败）；
- *  2. 启动类动作（继续暂停的实例 → 启动待命项目）严格串行、逐个点火，
+ *  2. 排期项目行：开关关 = 停止当前实例 + 熄灭排期（回发布待命）；
+ *     开关开 = 确保排期点亮（已在跑的实例不动，保持自动运行）；
+ *  3. 启动类动作（继续暂停的实例 → 启动待命项目）严格串行、逐个点火，
  *     每个之间留出间隔，弹窗里用进度条实时反馈进度。
  * 执行前对实例/项目列表做快照：停止与启动会实时改变两个 computed，
  * 迭代实时数组会漏项，快照保证「用户点应用那一刻看到什么就执行什么」。
@@ -271,6 +302,7 @@ async function applyControl(): Promise<void> {
   try {
     const instanceSnapshot = [...controlInstances.value]
     const projectSnapshot = [...controlProjects.value]
+    const scheduledSnapshot = [...scheduledControlRows.value]
 
     // 第一段：停止被关闭的实例（先停后启，给启动腾资源）
     for (const instance of instanceSnapshot) {
@@ -282,11 +314,33 @@ async function applyControl(): Promise<void> {
       }
     }
 
-    // 第二段：逐个启动——先继续暂停的实例，再启动待命项目，绝不并发点火
+    // 第二段：排期项目行——关 = 停止排期（项目回待命）；开 = 保持/点亮排期。
+    // 排期熄灭入口收敛到 armSchedule(false)：它内部会 syncProject 清掉 nextRunAt，
+    // 调度器不会再触发；当前正跑的实例也一并停掉（用户语义「停止」= 完全停下）。
+    for (const project of scheduledSnapshot) {
+      const keep = desiredProject[project.id] ?? true
+      try {
+        if (!keep) {
+          const running = run.instances.find(
+            (item) => item.projectId === project.id && !item.isTest &&
+              (item.status === 'running' || item.status === 'queued' || item.status === 'paused')
+          )
+          if (running) await run.stop(running.runId)
+          await api.project.armSchedule(project.id, false)
+        }
+        // keep = true 且排期已点亮：什么都不做（保持自动运行）
+      } catch {
+        failed += 1
+      }
+    }
+
+    // 第三段：逐个启动——先继续暂停的实例，再启动待命项目，绝不并发点火
     const resumes = instanceSnapshot.filter(
       (instance) => instance.status === 'paused' && (desiredInstance[instance.runId] ?? true)
     )
-    const starts = projectSnapshot.filter((project) => desiredProject[project.id])
+    const starts = projectSnapshot.filter(
+      (project) => desiredProject[project.id] && !project.scheduleArmed
+    )
     const launches: Array<{ name: string; execute: () => Promise<void> }> = [
       ...resumes.map((instance) => ({
         name: instance.projectName || instance.workflowName || instance.runId,
@@ -437,17 +491,10 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
       @contextmenu.stop @wheel.stop @touchstart.stop @touchmove.stop />
     <!-- 单实例启动锁：立即运行受理期间整页模糊 + 挡指针，中央 spinner + 项目名；
          启动应答返回（成功或失败）即消失，覆盖层不拦截实例管理按钮入口 -->
-    <div v-if="startingId" class="absolute inset-0 z-40 flex items-center justify-center bg-[var(--surface-scrim)] backdrop-blur-[3px]"
-      role="status" aria-live="polite" @click.stop @mousedown.stop @mouseup.stop @keydown.stop
-      @contextmenu.stop @wheel.stop @touchstart.stop @touchmove.stop>
-      <div class="flex items-center gap-[10px] rounded-[var(--r-card)] border border-hairline bg-surface px-[18px] py-[12px] shadow-[var(--shadow-float)]">
-        <UiIcon name="spinner" size="16" class="animate-spin text-1 flex-none" />
-        <span class="text-[13px] font-500 text-1">
-          {{ t('dashboard.launchOverlayTitle') }}<template v-if="launchingName"> · {{ launchingName }}</template>
-        </span>
-        <span class="text-[11px] text-3">{{ t('dashboard.launchOverlayHint') }}</span>
-      </div>
-    </div>
+    <UiLoading v-if="startingId" overlay>
+      {{ t('dashboard.launchOverlayTitle') }}<template v-if="launchingName"> · {{ launchingName }}</template>
+      <template #hint>{{ t('dashboard.launchOverlayHint') }}</template>
+    </UiLoading>
     <ContextBar :title="t('dashboard.title')">
       <!-- 状态灯：灰/绿/红三态，随运行实例与资源告警实时变化 -->
       <template #status>
@@ -482,8 +529,8 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
         class="mb-[24px] border border-hairline rounded-[var(--r-card)] bg-surface px-[22px] py-[20px]">
         <h2 class="mb-[4px] text-[16px] font-600 text-1">{{ t('dashboard.welcome.title') }}</h2>
         <p class="mb-[16px] text-[12px] text-3">{{ t('dashboard.welcome.subtitle') }}</p>
-        <div class="grid gap-[12px] grid-cols-[repeat(auto-fit,minmax(220px,1fr))]">
-          <div class="flex flex-col gap-[8px] border border-hairline rounded-[var(--r-card)] bg-subtle p-[14px]">
+        <div class="grid gap-[var(--pad-panel-md)] grid-cols-[repeat(auto-fit,minmax(220px,1fr))]">
+          <div class="flex flex-col gap-[8px] border border-hairline rounded-[var(--r-card)] bg-subtle p-[var(--pad-row)]">
             <span class="inline-flex h-[22px] w-[22px] items-center justify-center rounded-full bg-[var(--surface-inverse)] text-[11px] font-700 text-[var(--text-inverse)]">1</span>
             <span class="text-[13px] font-600 text-1">{{ t('dashboard.welcome.step1Title') }}</span>
             <p class="mb-0 mt-0 text-[11px] leading-[1.6] text-3">{{ t('dashboard.welcome.step1Desc') }}</p>
@@ -492,13 +539,13 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
               {{ t('dashboard.welcome.step1Action') }}
             </UiButton>
           </div>
-          <div class="flex flex-col gap-[8px] border border-hairline rounded-[var(--r-card)] bg-subtle p-[14px]">
+          <div class="flex flex-col gap-[8px] border border-hairline rounded-[var(--r-card)] bg-subtle p-[var(--pad-row)]">
             <span class="inline-flex h-[22px] w-[22px] items-center justify-center rounded-full bg-subtle text-[11px] font-700 text-2">2</span>
             <span class="text-[13px] font-600 text-1">{{ t('dashboard.welcome.step2Title') }}</span>
             <p class="mb-0 mt-0 text-[11px] leading-[1.6] text-3">{{ t('dashboard.welcome.step2Desc') }}</p>
             <span class="mt-auto text-[11px] text-3">{{ t('dashboard.welcome.step2Auto') }}</span>
           </div>
-          <div class="flex flex-col gap-[8px] border border-hairline rounded-[var(--r-card)] bg-subtle p-[14px]">
+          <div class="flex flex-col gap-[8px] border border-hairline rounded-[var(--r-card)] bg-subtle p-[var(--pad-row)]">
             <span class="inline-flex h-[22px] w-[22px] items-center justify-center rounded-full bg-subtle text-[11px] font-700 text-2">3</span>
             <span class="text-[13px] font-600 text-1">{{ t('dashboard.welcome.step3Title') }}</span>
             <p class="mb-0 mt-0 text-[11px] leading-[1.6] text-3">{{ t('dashboard.welcome.step3Desc') }}</p>
@@ -512,7 +559,7 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
 
       <!-- 运行实例：运行中 + 成功后常驻的卡片 -->
       <section v-if="scope === 'running'">
-        <header class="mb-[10px] flex items-center gap-[8px]">
+        <header class="mb-[var(--pad-panel-sm)] flex items-center gap-[8px]">
           <h2 class="text-[16px] font-600 text-1">{{ t('dashboard.runningInstances') }}</h2>
           <span class="font-[var(--font-mono)] text-[11px] text-3">{{ activeInstances.length + scheduledProjects.length }}</span>
           <span v-if="formalFinished.length" class="text-[11px] text-3">
@@ -520,51 +567,29 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
           </span>
         </header>
 
-        <div v-if="activeInstances.length" class="grid gap-[12px] grid-cols-[repeat(auto-fill,minmax(280px,1fr))]">
-          <RunCard v-for="instance in activeInstances" :key="instance.runId" :instance="instance"
-            @pause="pause(instance.runId)" @resume="resume(instance.runId)" @stop="stop(instance.runId)"
-            @respond="respond(instance.runId, $event)"
-            @ai-fix="router.push({ path: '/chat', query: { aiFixRun: instance.runId } })"
-            @logs="router.push({ path: '/logs', query: { runId: instance.runId } })" />
-        </div>
-
-        <!-- 排期中的项目（scheduleArmed）：运行期间由实时卡片占墙接手，此处显示空闲排期 -->
-        <div v-if="scheduledProjects.length"
-          class="grid gap-[12px] grid-cols-[repeat(auto-fill,minmax(280px,1fr))] mt-[12px]">
-          <div v-for="row in scheduledProjects" :key="row.project.id"
-            class="flex flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[14px]">
-            <div class="flex items-center gap-[8px]">
-              <UiStatusDot :status="row.instance ? 'paused' : 'success'" :size="6" />
-              <span class="overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-500 text-1">
-                {{ row.project.name }}
-              </span>
-              <UiBadge :tone="row.instance ? 'warning' : 'success'" size="sm">
-                {{ row.instance ? t('dashboard.status.paused') : t('dashboard.scheduleArmedBadge') }}
-              </UiBadge>
-              <span class="flex-1" />
-              <UiIconButton v-if="row.instance" icon="play" size="md" :title="t('dashboard.resume')"
-                @click="resume(row.instance.runId)" />
-              <UiIconButton icon="power-off" size="md" :title="t('dashboard.scheduleStopTitle')"
-                @click="stopSchedule(row.project)" />
-            </div>
-            <span class="overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-2">
-              {{ row.instance
-                ? t('dashboard.cardElapsed', { time: formatDuration(row.instance.elapsedMs) })
-                : `${row.project.cronExpr ?? ''}${nextRunText(row.project)}` }}
-            </span>
-            <div class="flex items-center justify-between gap-[8px]">
-              <span class="overflow-hidden text-ellipsis whitespace-nowrap text-[11px] text-3">
-                {{ row.project.lastRunAt ? formatRelative(row.project.lastRunAt) : t('dashboard.standbyNeverRun') }}
-              </span>
-              <UiIconButton icon="align-left" size="md" :title="t('dashboard.viewLogs')"
-                @click="router.push({ path: '/logs', query: {} })" />
-            </div>
-          </div>
+        <!-- 统一卡片墙：运行实例卡与排期卡同一张 RunCard，只是状态徽标与信息行不同；
+             两种卡都有停止按钮（实例 = 停止运行，排期 = 停止排期回落待命区） -->
+        <div v-if="activeInstances.length || scheduledProjects.length"
+          class="grid gap-[var(--pad-panel-md)] grid-cols-[repeat(auto-fill,minmax(280px,1fr))]">
+          <template v-for="row in unifiedCards" :key="row.key">
+            <RunCard
+              v-if="row.instance" :instance="row.instance"
+              @pause="pause(row.instance.runId)" @resume="resume(row.instance.runId)"
+              @stop="stop(row.instance.runId)" @respond="respond(row.instance.runId, $event)"
+              @ai-fix="router.push({ path: '/chat', query: { aiFixRun: row.instance.runId } })"
+              @logs="router.push({ path: '/logs', query: { runId: row.instance.runId } })"
+            />
+            <RunCard
+              v-else-if="row.project" :schedule="row.project"
+              @stop="stopSchedule(row.project)"
+              @logs="router.push({ path: '/logs', query: {} })"
+            />
+          </template>
         </div>
 
         <UiEmpty v-else-if="!publishedRows.length" icon="wave-pulse" :title="t('dashboard.emptyRunningTitle')"
           :description="t('dashboard.emptyRunningDesc')">
-          <div class="flex flex-col items-center gap-[10px]">
+          <div class="flex flex-col items-center gap-[var(--pad-panel-sm)]">
             <UiButton variant="primary" icon="sparkles" @click="router.push('/chat')">
               {{ t('dashboard.aiBuildAction') }}
             </UiButton>
@@ -582,14 +607,14 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
 
       <!-- 发布的实例：运行 tab 常驻展示；没有已发布项目时空状态，不整块消失 -->
       <section v-if="scope === 'running'" class="mt-[20px]">
-        <header class="mb-[10px] flex items-center gap-[8px]">
+        <header class="mb-[var(--pad-panel-sm)] flex items-center gap-[8px]">
           <h2 class="text-[16px] font-600 text-1">{{ t('dashboard.publishedProjects') }}</h2>
           <span class="font-[var(--font-mono)] text-[11px] text-3">{{ publishedRows.length }}</span>
         </header>
 
         <div v-if="publishedRows.length" class="overflow-hidden border border-hairline rounded-[var(--r-card)] bg-surface">
           <div v-for="row in publishedRows" :key="row.project.id"
-            class="grid grid-cols-[minmax(0,1fr)_210px_150px_92px] items-center gap-[12px] h-[44px] border-b px-[14px] text-[12px] transition-colors duration-[var(--t-fast)] [border-bottom-color:var(--border-subtle)] last:border-b-0 hover:bg-subtle">
+            class="grid grid-cols-[minmax(0,1fr)_210px_150px_92px] items-center gap-[var(--pad-panel-md)] h-[44px] border-b px-[var(--pad-row)] text-[12px] transition-colors duration-[var(--t-fast)] [border-bottom-color:var(--border-subtle)] last:border-b-0 hover:bg-subtle">
             <div class="flex min-w-0 items-center gap-[8px]">
               <UiStatusDot :status="row.instance ? 'paused' : 'idle'" :size="6" />
               <span class="overflow-hidden text-ellipsis whitespace-nowrap text-1">{{ row.project.name }}</span>
@@ -631,7 +656,7 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
 
       <!-- 最近运行：只在「最近运行」tab 展示（不能挂在前一个 v-if 上，否则运行 tab 没有已发布项目时会串页） -->
       <section v-if="scope === 'recent'" class="mt-[24px]">
-        <header class="mb-[10px] flex items-center gap-[8px]">
+        <header class="mb-[var(--pad-panel-sm)] flex items-center gap-[8px]">
           <h2 class="text-[16px] font-600 text-1">{{ t('dashboard.recentRuns') }}</h2>
           <span class="font-[var(--font-mono)] text-[11px] text-3">{{ t('dashboard.sortHint') }}</span>
         </header>
@@ -639,13 +664,13 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
         <!-- 用 PrimeVue DataTable 承载：列头、行 hover、空态都由组件负责 -->
         <DataTable :value="recent" size="small" scrollable row-hover table-style="min-width: 40rem" class="overflow-hidden 
           [&_.p-datatable-header-cell]:!py-[8px] [&_.p-datatable-header-cell]:!text-left
-          [&_.p-datatable-header-cell]:!text-[9px]
+          [&_.p-datatable-header-cell]:!text-[11px]
           [&_.p-datatable-column-title]:!text-[11px] [&_.p-datatable-column-title]:!font-700
           [&_.p-datatable-column-title]:!leading-none
           [&_.p-datatable-header-cell]:!text-[var(--text-secondary)]
           [&_.p-datatable-tbody>tr]:cursor-pointer
           [&_.p-datatable-tbody>tr>td]:!border-b [&_.p-datatable-tbody>tr>td]:!border-hairline
-          [&_.p-datatable-tbody>tr>td]:!px-[14px] [&_.p-datatable-tbody>tr>td]:!py-[9px]
+          [&_.p-datatable-tbody>tr>td]:!px-[var(--pad-row)] [&_.p-datatable-tbody>tr>td]:!py-[9px]
           [&_.p-datatable-tbody>tr>td]:!text-[12px]" @row-click="openRecord">
           <Column :header="t('logs.table.status')" style="width: 96px">
             <template #body="{ data }">
@@ -656,7 +681,7 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
           </Column>
           <Column :header="t('logs.table.name')">
             <template #body="{ data }">
-              <div class="flex min-w-0 items-center gap-[6px]">
+              <div class="flex min-w-0 items-center gap-[var(--pad-chip)]">
                 <span class="overflow-hidden text-ellipsis whitespace-nowrap text-1">
                   {{ data.projectName ?? data.workflowName ?? '—' }}
                 </span>
@@ -719,8 +744,8 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
       @close="closeControl"
     >
       <template v-if="controlInstances.length || controlProjects.length">
-        <div class="flex flex-col gap-[6px]">
-          <div class="flex items-center gap-[6px]">
+        <div class="flex flex-col gap-[var(--pad-chip)]">
+          <div class="flex items-center gap-[var(--pad-chip)]">
             <span class="text-[11px] text-3">{{ t('dashboard.controlHint') }}</span>
             <span class="flex-1" />
             <UiButton variant="ghost" size="x-sm" :disabled="applying" @click="setAllDesired(true)">
@@ -731,12 +756,12 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
             </UiButton>
           </div>
 
-          <div class="flex max-h-[420px] flex-col gap-[6px] overflow-y-auto scroll-area">
+          <div class="flex max-h-[420px] flex-col gap-[var(--pad-chip)] overflow-y-auto scroll-area">
             <!-- 实例行：运行/排队/暂停的正式实例 -->
             <div
               v-for="row in controlInstances"
               :key="row.runId"
-              class="flex items-center justify-between gap-[12px] border border-hairline rounded-[var(--r-card)] px-[12px] py-[9px]"
+              class="flex items-center justify-between gap-[var(--pad-panel-md)] border border-hairline rounded-[var(--r-card)] px-[var(--pad-panel-md)] py-[9px]"
             >
               <div class="flex min-w-0 items-center gap-[8px]">
                 <UiStatusDot :status="row.status" :size="6" />
@@ -764,11 +789,45 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
               </div>
             </div>
 
-            <!-- 待命项目行：已发布且没有实例在跑的项目，开关打开 = 应用时启动 -->
+            <!-- 排期项目行：排期启用 = 「运行」状态（按 cron 自动触发），开关默认开；
+                 关掉 + 应用 = 停止实例并熄灭排期，项目回发布待命 -->
             <div
-              v-for="project in controlProjects"
+              v-for="project in scheduledControlRows"
               :key="project.id"
-              class="flex items-center justify-between gap-[12px] border border-hairline rounded-[var(--r-card)] px-[12px] py-[9px]"
+              class="flex items-center justify-between gap-[var(--pad-panel-md)] border border-hairline rounded-[var(--r-card)] px-[var(--pad-panel-md)] py-[9px]"
+            >
+              <div class="flex min-w-0 items-center gap-[8px]">
+                <UiStatusDot status="success" :size="6" />
+                <span class="overflow-hidden text-ellipsis whitespace-nowrap text-[12.5px] font-500 text-1">
+                  {{ project.name }}
+                </span>
+                <UiBadge tone="success" size="sm">
+                  <UiStatusDot status="success" :size="6" />
+                  {{ t('dashboard.controlRun') }}
+                </UiBadge>
+                <span class="shrink-0 whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
+                  {{ scheduleText(project) }}
+                </span>
+              </div>
+
+              <div class="flex flex-none items-center gap-[8px]">
+                <span class="whitespace-nowrap text-[11px] text-3">
+                  {{ desiredProject[project.id] ?? true ? t('dashboard.controlRun') : t('dashboard.controlStop') }}
+                </span>
+                <UiToggle
+                  :model-value="desiredProject[project.id] ?? true"
+                  :disabled="applying"
+                  :label="t('dashboard.controlInstanceToggle')"
+                  @update:model-value="desiredProject[project.id] = $event"
+                />
+              </div>
+            </div>
+
+            <!-- 待命项目行：排期未启用且没有实例在跑，开关打开 = 应用时启动一轮 -->
+            <div
+              v-for="project in standbyControlRows"
+              :key="project.id"
+              class="flex items-center justify-between gap-[var(--pad-panel-md)] border border-hairline rounded-[var(--r-card)] px-[var(--pad-panel-md)] py-[9px]"
             >
               <div class="flex min-w-0 items-center gap-[8px]">
                 <UiStatusDot status="idle" :size="6" />

@@ -20,10 +20,15 @@ import { updaterService } from '../services/updater.service'
 import { clearGlobalEnvVars, listGlobalEnvVars, renameGlobalEnvVar, setGlobalEnvVar } from '../services/env-vars.service'
 import { mcpService } from '../services/mcp.service'
 import {
+  browserWindowState,
   chatWindowOpen,
   closeChatWindow,
   navigateMainWindow,
-  openChatWindow
+  respondCloseConfirm,
+  openBrowserWindow,
+  openChatWindow,
+  relayBrowserPickAction,
+  syncBrowserWindow
 } from '../window'
 import { nowIso } from '../utils/id'
 import type { AppSettings } from '@shared/types'
@@ -141,6 +146,10 @@ export function registerAppIpc(): void {
   handle(CH.app.quit, () => {
     app.quit()
   })
+  // 应用内关闭确认的结果回传：confirm=false 时主窗口保持打开
+  handle(CH.app.closeConfirmResult, ({ confirm }) => {
+    respondCloseConfirm(confirm)
+  })
 
   // 独立 AI 聊天窗口：打开/关闭/查询 + 独立窗口请求主窗口导航。
   // 打开与否会通过 EVENT_CH.chatWindowChanged 广播（窗口 ready-to-show 与 closed 两个时机），
@@ -155,6 +164,19 @@ export function registerAppIpc(): void {
   handle(CH.app.chatWindowState, () => ({ open: chatWindowOpen() }))
   handle(CH.app.revealMainWindow, ({ route }) => {
     navigateMainWindow(route)
+  })
+
+  // 独立浏览器窗口：打开（单例，聚焦+补推会话快照）/ 静默同步 / 查询状态 / 拾取动作回传主窗口。
+  // 会话推送走 EVENT_CH.browserWindowSync（did-finish-load 补推 + 每次 sync），渲染层状态以此为准。
+  handle(CH.app.openBrowserWindow, (payload) => {
+    openBrowserWindow(payload)
+  })
+  handle(CH.app.syncBrowserWindow, (payload) => {
+    syncBrowserWindow(payload)
+  })
+  handle(CH.app.browserWindowState, () => browserWindowState())
+  handle(CH.app.relayBrowserPick, (payload) => {
+    relayBrowserPickAction(payload)
   })
 
   handle(CH.window.minimize, () => {

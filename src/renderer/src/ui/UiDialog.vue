@@ -35,7 +35,7 @@ const emit = defineEmits<{ close: [] }>()
     :style="{ width: `${width}px` }"
     @update:visible="(value: boolean) => !value && emit('close')"
   >
-    <p v-if="description" class="m-0 mb-[12px] text-[12px] leading-[1.5] text-2">{{ description }}</p>
+    <p v-if="description" class="m-0 mb-[var(--pad-panel-md)] text-[12px] leading-[1.5] text-2">{{ description }}</p>
     <slot />
 
     <template v-if="$slots.footer" #footer>

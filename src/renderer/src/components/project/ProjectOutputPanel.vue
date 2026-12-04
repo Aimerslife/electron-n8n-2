@@ -231,7 +231,7 @@ async function reveal(path: string): Promise<void> {
 
 <template>
   <section class="flex h-full min-h-0 flex-col bg-surface">
-    <header class="flex h-[34px] flex-none items-center gap-[10px] border-b border-hairline px-[10px]">
+    <header class="flex h-[34px] flex-none items-center gap-[var(--pad-panel-sm)] border-b border-hairline px-[var(--pad-panel-sm)]">
       <span class="section-label">{{ t('project.output.title') }}</span>
       <UiBadge size="sm" :tone="RUN_TONE[runStatus]">
         <UiStatusDot :status="runStatus" :size="6" />
@@ -259,7 +259,7 @@ async function reveal(path: string): Promise<void> {
           v-for="step in steps"
           :key="step.nodeKey"
           variant="bare"
-          class="flex w-full cursor-pointer flex-col gap-[2px] border-b px-[10px] py-[8px] text-left transition-colors duration-[var(--t-fast)] [border-bottom-color:var(--border-subtle)] hover:bg-subtle"
+          class="flex w-full cursor-pointer flex-col gap-[2px] border-b px-[var(--pad-panel-sm)] py-[8px] text-left transition-colors duration-[var(--t-fast)] [border-bottom-color:var(--border-subtle)] hover:bg-subtle"
           :class="step.nodeKey === selectedKey && 'bg-subtle [box-shadow:inset_2px_0_0_var(--surface-inverse)]'"
           @click="selectStep(step.nodeKey)"
         >
@@ -279,11 +279,11 @@ async function reveal(path: string): Promise<void> {
       </div>
 
       <!-- 环节详情 -->
-      <div class="flex-1 min-w-0 overflow-auto px-[12px] py-[10px]">
+      <div class="flex-1 min-w-0 overflow-auto px-[var(--pad-panel-md)] py-[var(--pad-panel-sm)]">
         <UiInlineError v-if="error" :detail="error" />
 
         <template v-if="selected">
-          <div class="mb-[10px] flex items-center gap-[8px]">
+          <div class="mb-[var(--pad-panel-sm)] flex items-center gap-[8px]">
             <span class="min-w-0 truncate text-[12px] font-600 text-1" :title="selected.name">{{ selected.name }}</span>
             <UiBadge size="sm" :tone="NODE_TONE[selected.status]">
               {{ STATUS_LABEL[selected.status] }}
@@ -308,8 +308,8 @@ async function reveal(path: string): Promise<void> {
           </div>
 
           <!-- 工作流内部步骤：编排节点内部到底发生了什么 -->
-          <div v-if="innerSteps.length" class="mb-[10px] overflow-hidden border border-hairline rounded-[var(--r-card)]">
-            <div class="border-b bg-subtle px-[10px] py-[6px] text-[11px] font-600 text-2 [border-bottom-color:var(--border-subtle)]">{{ t('project.output.innerSteps') }}</div>
+          <div v-if="innerSteps.length" class="mb-[var(--pad-panel-sm)] overflow-hidden border border-hairline rounded-[var(--r-card)]">
+            <div class="border-b bg-subtle px-[var(--pad-panel-sm)] py-[var(--pad-chip)] text-[11px] font-600 text-2 [border-bottom-color:var(--border-subtle)]">{{ t('project.output.innerSteps') }}</div>
             <div
               v-for="inner in innerSteps"
               :key="String(inner.key)"
@@ -317,7 +317,7 @@ async function reveal(path: string): Promise<void> {
             >
               <UiButton
                 variant="bare"
-                class="flex w-full cursor-pointer items-center gap-[7px] px-[10px] py-[6px] text-left hover:bg-subtle"
+                class="flex w-full cursor-pointer items-center gap-[7px] px-[var(--pad-panel-sm)] py-[var(--pad-chip)] text-left hover:bg-subtle"
                 @click="expandedStep = expandedStep === inner.key ? null : String(inner.key)"
               >
                 <UiStatusDot :status="statusOfInner(inner)" :size="6" />
@@ -331,27 +331,27 @@ async function reveal(path: string): Promise<void> {
                   class="text-[11px] text-3"
                 />
               </UiButton>
-              <div v-if="expandedStep === inner.key" class="max-h-[220px] overflow-auto bg-[var(--surface-sunken)] px-[10px] pb-[10px] pt-[6px]">
+              <div v-if="expandedStep === inner.key" class="max-h-[220px] overflow-auto bg-[var(--surface-sunken)] px-[var(--pad-panel-sm)] pb-[var(--pad-panel-sm)] pt-[var(--pad-chip)]">
                 <JsonTree :data="unwrapJsonForDisplay(inner.output)" :expand-depth="2" />
               </div>
             </div>
           </div>
 
           <div>
-            <div v-if="mode === 'json'" class="max-h-[320px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[10px]">
+            <div v-if="mode === 'json'" class="max-h-[320px] overflow-auto border border-hairline rounded-[var(--r-card)] bg-[var(--surface-sunken)] p-[var(--pad-panel-sm)]">
               <JsonTree v-if="output !== null" :data="displayOutput" :expand-depth="2" />
               <p v-else class="m-0 text-[11px] text-3">{{ t('project.output.noOutput') }}</p>
             </div>
 
             <div v-else-if="mode === 'table'" class="overflow-hidden border border-hairline rounded-[var(--r-card)]">
-              <p class="m-0 border-b bg-subtle px-[10px] py-[5px] text-[11px] text-3 [border-bottom-color:var(--border-subtle)]">{{ t('project.output.tableHint') }}</p>
+              <p class="m-0 border-b bg-subtle px-[var(--pad-panel-sm)] py-[5px] text-[11px] text-3 [border-bottom-color:var(--border-subtle)]">{{ t('project.output.tableHint') }}</p>
               <DataTable
                 :value="tableRows ?? []"
                 :expanded-rows="expandedRows"
                 size="small"
                 scrollable
                 scroll-height="260px"
-                class="!border-0 [&_.p-datatable-header-cell]:!border-b [&_.p-datatable-header-cell]:!border-hairline [&_.p-datatable-header-cell]:!bg-subtle [&_.p-datatable-header-cell]:!px-[10px] [&_.p-datatable-header-cell]:!py-[7px] [&_.p-datatable-header-cell]:!text-left [&_.p-datatable-header-cell]:!text-[11px] [&_.p-datatable-header-cell]:!font-600 [&_.p-datatable-header-cell]:!text-[var(--text-secondary)] [&_.p-datatable-tbody>tr]:cursor-pointer [&_.p-datatable-tbody>tr:hover]:!bg-subtle [&_.p-datatable-tbody>tr>td]:!border-b [&_.p-datatable-tbody>tr>td]:!border-hairline [&_.p-datatable-tbody>tr>td]:!px-[10px] [&_.p-datatable-tbody>tr>td]:!py-[7px] [&_.p-datatable-tbody>tr>td]:!text-[11px] [&_.p-datatable-tbody>tr>td]:!text-[var(--text-secondary)] [&_.p-datatable-row-expansion>td]:!p-0"
+                class="!border-0 [&_.p-datatable-header-cell]:!border-b [&_.p-datatable-header-cell]:!border-hairline [&_.p-datatable-header-cell]:!bg-subtle [&_.p-datatable-header-cell]:!px-[var(--pad-panel-sm)] [&_.p-datatable-header-cell]:!py-[7px] [&_.p-datatable-header-cell]:!text-left [&_.p-datatable-header-cell]:!text-[11px] [&_.p-datatable-header-cell]:!font-600 [&_.p-datatable-header-cell]:!text-[var(--text-secondary)] [&_.p-datatable-tbody>tr]:cursor-pointer [&_.p-datatable-tbody>tr:hover]:!bg-subtle [&_.p-datatable-tbody>tr>td]:!border-b [&_.p-datatable-tbody>tr>td]:!border-hairline [&_.p-datatable-tbody>tr>td]:!px-[var(--pad-panel-sm)] [&_.p-datatable-tbody>tr>td]:!py-[7px] [&_.p-datatable-tbody>tr>td]:!text-[11px] [&_.p-datatable-tbody>tr>td]:!text-[var(--text-secondary)] [&_.p-datatable-row-expansion>td]:!p-0"
                 @row-click="toggleTableRow"
               >
                 <Column v-for="column in tableColumns" :key="column" :field="column" :header="column">
@@ -371,7 +371,7 @@ async function reveal(path: string): Promise<void> {
                   </template>
                 </Column>
                 <template #expansion="{ data }">
-                  <div class="max-h-[220px] overflow-auto bg-[var(--surface-sunken)] px-[10px] py-[8px]">
+                  <div class="max-h-[220px] overflow-auto bg-[var(--surface-sunken)] px-[var(--pad-panel-sm)] py-[8px]">
                     <JsonTree :data="data" :expand-depth="2" />
                   </div>
                 </template>
@@ -379,7 +379,7 @@ async function reveal(path: string): Promise<void> {
             </div>
 
             <div v-else class="flex flex-col gap-[8px]">
-              <div v-for="file in filePaths" :key="file.key" class="flex items-center gap-[10px] border border-hairline rounded-[var(--r-card)] p-[10px]">
+              <div v-for="file in filePaths" :key="file.key" class="flex items-center gap-[var(--pad-panel-sm)] border border-hairline rounded-[var(--r-card)] p-[var(--pad-panel-sm)]">
                 <UiIcon name="file" />
                 <div class="flex min-w-0 flex-1 flex-col gap-[2px]">
                   <span class="truncate text-[11px] font-600 text-1" :title="file.key">{{ file.key }}</span>

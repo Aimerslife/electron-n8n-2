@@ -40,8 +40,8 @@ import type {
   WorkflowNode,
   WorkflowType
 } from '@shared/types'
-import { BrowserWindow } from 'electron'
 import { EVENT_CH } from '@shared/channels'
+import { broadcastToWindows } from '../utils/ipc-broadcast'
 import { runDao } from '../store/dao/run.dao'
 import { projectDao } from '../store/dao/project.dao'
 import { workflowDao } from '../store/dao/workflow.dao'
@@ -78,9 +78,7 @@ type NormalizeResult = { ok: true; value: AiWorkflowResult } | { ok: false; erro
 const activeChats = new Map<string, AbortController>()
 
 function broadcastAiDelta(payload: unknown): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send(EVENT_CH.aiChatDelta, payload)
-  }
+  broadcastToWindows(EVENT_CH.aiChatDelta, payload)
 }
 
 /** 停止按钮入口：中止对应生成。false = 该调用不存在或已结束 */
@@ -523,12 +521,14 @@ export async function generateWorkflowFromChat(payload: AiGenerateWorkflowPayloa
   let completionTokens = 0
   let cachedTokens = 0
   try {
-    // 工具协议段追加在 system 尾部：仅在探测场景注入（全新生成用不上，省 token）。
-    // 两段都是稳定文本，各自场景的前缀缓存不受影响。
+    // 工具协议段固定追加在 system 尾部（不论是否探测）：
+    // ①探测轮与非探测轮的 system 前缀逐字节一致，前缀缓存跨轮命中（此前探测轮多拼一段，
+    //   生成轮整个 prompt 缓存 miss，恰在大 prompt 场景把首 token 延迟与成本推高）；
+    // ②是否真调工具由 shouldProbeTools 决定——非探测场景不进入探测循环，模型不会用到这段协议。
     const lastUserQuestion = [...payload.history].reverse().find((turn) => turn.role === 'user')?.content ?? ''
     const useTools = shouldProbeTools({ ...payload, question: lastUserQuestion })
     const messages: ChatMessage[] = [
-      { role: 'system', content: useTools ? SYSTEM_PROMPT + '\n\n' + TOOLS_PROMPT : SYSTEM_PROMPT }
+      { role: 'system', content: SYSTEM_PROMPT + '\n\n' + TOOLS_PROMPT }
     ]
     // 历史紧跟 system：OpenAI 兼容服务的前缀缓存按请求序列逐字节匹配，
     // 稳定内容（提示词 + 历史）必须排在最前，动态注入才能不截断命中。
@@ -577,16 +577,24 @@ export async function generateWorkflowFromChat(payload: AiGenerateWorkflowPayloa
     let lastErrors: string[] = []
 
     // ---- P0 工具探测阶段：模型可先调只读工具收集信息再生成 ----
-    // 探测阶段不带 onDelta（静默）：模型这里输出的要么是工具决策 JSON、
-    // 要么就是最终答案——前者不该当正文流式刷给用户，后者由生成循环的
-    // 校验重试接管后自然进入流式。若模型在探测阶段就直接给出了最终答案
-    // （工作流 JSON / 直答），就地处理返回，避免重复生成一遍浪费 tokens。
+    // 探测轮走流式：思考增量实时广播进聊天页的思考面板——思考型模型探测轮动辄 30-90s，
+    // 静默黑屏会诱发用户点「停止生成」（日志实测 2 次）；正文增量不回调（探测正文是
+    // 工具决策 JSON，不该当回答流给用户，故 onDelta 只透传 reasoning）。
+    // 探测轮同时关闭深度思考（GLM thinking 参数）：工具决策是个 ~30 token 的小 JSON，
+    // 思考 token 动辄几千、占单轮等待九成（实测 54s 轮里 5100+ 思考 token）。
     if (useTools) {
+      const probeOnDelta = requestId
+        ? (delta: ChatDelta) => {
+            if (delta.reasoning) broadcastAiDelta({ requestId, reasoning: delta.reasoning })
+          }
+        : undefined
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         const { content, usage } = await chatCompletion(messages, {
           temperature: 0.2,
           timeoutMs: CHAT_TIMEOUT_MS,
           signal: controller?.signal,
+          disableThinking: true,
+          ...(probeOnDelta ? { onDelta: probeOnDelta } : {}),
           ...(payload.model ? { model: payload.model } : {})
         })
         if (usage) {
@@ -837,6 +845,8 @@ export async function enhancePrompt(payload: AiEnhancePayload): Promise<string> 
     {
       temperature: 0.4,
       timeoutMs: CHAT_TIMEOUT_MS,
+      // 纯文本扩写：思考价值低，关掉省大头等待
+      disableThinking: true,
       ...(payload.model ? { model: payload.model } : {})
     }
   )
@@ -918,6 +928,8 @@ export async function summarizeHistory(payload: AiSummarizeHistoryPayload): Prom
     {
       temperature: 0.2,
       timeoutMs: CHAT_TIMEOUT_MS,
+      // 纯文本要点压缩：关思考
+      disableThinking: true,
       // 跟随聊天页所选模型；缺省回落设置默认
       ...(payload.model?.trim() ? { model: payload.model.trim() } : {})
     }
@@ -1153,6 +1165,8 @@ export async function repairWorkflow(payload: AiRepairPayload): Promise<AiWorkfl
     const { content } = await chatCompletion(messages, {
       temperature: 0.2,
       timeoutMs: CHAT_TIMEOUT_MS,
+      // 结构化修复输出（校验重试反馈循环）：关思考，等待时间大头在此
+      disableThinking: true,
       // 跟随聊天页所选模型；缺省回落设置默认
       ...(payload.model?.trim() ? { model: payload.model.trim() } : {})
     })
@@ -1610,6 +1624,8 @@ export async function modifyProjectCanvas(payload: AiModifyCanvasPayload): Promi
     const { content } = await chatCompletion(messages, {
       temperature: 0.2,
       timeoutMs: CHAT_TIMEOUT_MS,
+      // 结构化编排输出（校验重试反馈循环）：关思考
+      disableThinking: true,
       // 跟随聊天页所选模型；缺省回落设置默认
       ...(payload.model?.trim() ? { model: payload.model.trim() } : {})
     })

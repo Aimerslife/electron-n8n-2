@@ -38,15 +38,15 @@ const memoryText = computed(() => {
 <template>
   <footer class="flex flex-none items-center justify-between h-[var(--h-statusbar)] border-t border-hairline bg-rail px-[16px] text-[11px] text-2">
     <div class="flex min-w-0 items-center gap-[16px]">
-      <span class="inline-flex items-center gap-[6px] whitespace-nowrap">
+      <span class="inline-flex items-center gap-[var(--pad-chip)] whitespace-nowrap">
         <UiStatusDot :status="engineStatus" :size="7" />
         <span class="font-500 text-body">{{ engineText }}</span>
       </span>
-      <span v-if="run.instances.length" class="inline-flex items-center gap-[6px] whitespace-nowrap">
+      <span v-if="run.instances.length" class="inline-flex items-center gap-[var(--pad-chip)] whitespace-nowrap">
         <UiIcon name="server" />
         <span class="tabular">{{ memoryText }}</span>
       </span>
-      <span v-if="run.browserCount > 0" class="inline-flex items-center gap-[6px] whitespace-nowrap">
+      <span v-if="run.browserCount > 0" class="inline-flex items-center gap-[var(--pad-chip)] whitespace-nowrap">
         <UiIcon name="globe" />
         <span class="tabular">{{ t('status.browsers', { count: run.browserCount }) }}</span>
       </span>
@@ -55,16 +55,16 @@ const memoryText = computed(() => {
     <div class="flex min-w-0 items-center gap-[16px]">
       <span
         v-if="settings.settings && !settings.appInfo?.encryptionAvailable"
-        class="inline-flex items-center gap-[6px] whitespace-nowrap text-[var(--state-warning-text)]"
+        class="inline-flex items-center gap-[var(--pad-chip)] whitespace-nowrap text-[var(--state-warning-text)]"
       >
         <UiIcon name="shield" />
         <span>{{ t('status.noKeychain') }}</span>
       </span>
-      <span class="inline-flex items-center gap-[6px] whitespace-nowrap">
+      <span class="inline-flex items-center gap-[var(--pad-chip)] whitespace-nowrap">
         <UiIcon name="microchip" />
         <span class="tabular">Electron {{ settings.appInfo?.electronVersion ?? '—' }}</span>
       </span>
-      <span class="inline-flex items-center gap-[6px] whitespace-nowrap tabular">
+      <span class="inline-flex items-center gap-[var(--pad-chip)] whitespace-nowrap tabular">
         Playwright {{ settings.appInfo?.playwrightVersion ?? '—' }}
       </span>
     </div>

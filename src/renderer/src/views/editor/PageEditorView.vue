@@ -50,7 +50,7 @@ import { useRunStore } from '@/stores/run'
 import { useWorkflowStore } from '@/stores/workflow'
 import { useUiStore } from '@/stores/ui'
 import { useI18n } from 'vue-i18n'
-import { api } from '@/lib/api'
+import { api, ev, onEvent } from '@/lib/api'
 import { deepClone } from '@/lib/clone'
 import { formatDuration, formatRelative } from '@/lib/format'
 import { findWorkflowContext, loadInputPort } from '@/lib/upstream-refs'
@@ -403,20 +403,48 @@ function nextPosition(anchor?: { x: number; y: number }): { x: number; y: number
 }
 
 /* ---------------- 撤销（画布结构操作） ---------------- */
-const undoStack = ref<WorkflowGraph[]>([])
+/** 快照存 JSON 字符串而不是克隆对象：压栈少一次 parse，撤销时才 parse */
+const undoStack = ref<string[]>([])
 const UNDO_LIMIT = 50
+/** 栈内快照总字节预算：大脚本/控制体的图单份可到数百 KB，50 份不设预算会常驻数十 MB。
+ * 超预算从最旧开始丢，但至少保留 10 步（撤销深度优先于内存）。 */
+const UNDO_MIN_KEEP = 10
+const UNDO_BYTES = 4 * 1024 * 1024
+let undoBytes = 0
+/** 最近一次入栈快照：拖拽后原位放下等「无变化」动作不再产生空撤销步 */
+let lastSnapshot = ''
+
+function trackSnapshotBytes(snap: string): void {
+  undoBytes += snap.length * 2
+}
+
+function evictOverBudget(): void {
+  while (
+    undoStack.value.length > UNDO_LIMIT ||
+    (undoStack.value.length > UNDO_MIN_KEEP && undoBytes > UNDO_BYTES)
+  ) {
+    const dropped = undoStack.value.shift()
+    if (!dropped) break
+    undoBytes -= dropped.length * 2
+  }
+}
 
 /** 任何结构变更（增删节点/连线、拖拽、整理）前记一次快照 */
 function pushUndo(): void {
-  undoStack.value.push(deepClone(graph.value))
-  if (undoStack.value.length > UNDO_LIMIT) undoStack.value.shift()
+  const snap = JSON.stringify(graph.value)
+  if (snap === lastSnapshot) return
+  lastSnapshot = snap
+  undoStack.value.push(snap)
+  trackSnapshotBytes(snap)
+  evictOverBudget()
 }
 
 /** Ctrl+Z：恢复上一个快照；选中的节点若已随撤销消失则回落到首节点 */
 function undo(): void {
-  const snapshot = undoStack.value.pop()
-  if (!snapshot) return
-  graph.value = snapshot
+  const snap = undoStack.value.pop()
+  if (!snap) return
+  lastSnapshot = snap
+  graph.value = JSON.parse(snap) as WorkflowGraph
   // 快照整体替换后，循环体节点（或它在子图里的选中项）可能已不存在
   if (loopNodeId.value && !graph.value.nodes.some((node) => node.id === loopNodeId.value)) {
     loopNodeId.value = null
@@ -605,7 +633,8 @@ const ACTION_TO_NODE: Record<string, string> = {
   fill: 'browser.fill',
   extract: 'browser.extract',
   hover: 'browser.hover',
-  wait: 'browser.wait'
+  wait: 'browser.wait',
+  exists: 'browser.exists'
 }
 
 function actionLabel(kind: string, picked: PickedElement): string {
@@ -619,6 +648,8 @@ function actionLabel(kind: string, picked: PickedElement): string {
       return t('editor.page.pick.extract', { target: short })
     case 'hover':
       return t('editor.page.pick.hover', { target: short })
+    case 'exists':
+      return t('editor.page.pick.exists', { target: short })
     default:
       return t('editor.page.pick.wait', { target: short })
   }
@@ -633,11 +664,53 @@ function onCanvasAction(payload: { kind: string; element: PickedElement }): void
   })
 }
 
+/* ---------------- 独立浏览器窗口 ----------------
+ * 进入循环体编辑后内嵌画布被 v-show 隐藏，独立窗口让「看画面 / 拾取」在
+ * 任何编辑层级都可用。会话零复制：预览会话与投屏运行的 id 推给独立窗口，
+ * 它的 store 镜像同会话（帧流按 id 过滤自动跟上）；拾取动作回传本窗口，
+ * 生成逻辑完全复用 onCanvasAction —— 落点就是当前选中节点（含循环体内节点）。
+ */
+
+/** 当前该给独立窗口的画面：投屏运行优先（只读镜像），否则跟随预览会话（可交互拾取） */
+function currentBrowserSync(): { sessionId: string | null; runId: string | null } {
+  return {
+    sessionId: browser.mirroring ? null : browser.sessionId,
+    runId: browser.mirroring ? browser.mirrorRunId : null
+  }
+}
+
+/** 打开独立浏览器窗口（单例；已存在则聚焦并同步当前会话） */
+async function openDetachedBrowser(): Promise<void> {
+  try {
+    await api.app.openBrowserWindow(currentBrowserSync())
+  } catch (error) {
+    ui.toast(t('editor.page.openDetachedFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  }
+}
+
+// 预览会话 / 投屏运行变化时静默同步独立窗口（未开窗口时主进程只记录快照，下次打开带上）
+watch([() => browser.sessionId, () => browser.mirrorRunId], () => {
+  void api.app.syncBrowserWindow(currentBrowserSync()).catch(() => undefined)
+})
+
+/** 独立窗口的画布动作回传：拾取生成到当前选中节点，非拾取点击反查节点 */
+let offPickRelay: (() => void) | null = null
+onMounted(() => {
+  offPickRelay = onEvent(ev.browserPickAction, (payload) => {
+    if (payload.type === 'action') onCanvasAction(payload)
+    else void onCanvasLocate({ x: payload.x, y: payload.y })
+  })
+})
+onBeforeUnmount(() => {
+  offPickRelay?.()
+  offPickRelay = null
+})
+
 /** 结构树点选 → 生成节点 */
 async function onTreePick(payload: {
   cssPath: string
   describe: string
-  kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'
+  kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait' | 'exists'
 }): Promise<void> {
   let selector = payload.cssPath
   let list: SelectorCandidate[] = []
@@ -679,6 +752,7 @@ function applyPicked(
   if (nodeType === 'browser.fill') baseConfig.value = ''
   if (nodeType === 'browser.extract') baseConfig.mode = 'text'
   if (nodeType === 'browser.wait') baseConfig.mode = 'selector'
+  if (nodeType === 'browser.exists') baseConfig.timeoutMs = 3000
 
   const targetId = options.targetNodeId ?? pickingForNodeId.value
   const existing = targetId ? graph.value.nodes.find((node) => node.id === targetId) : null
@@ -1114,6 +1188,10 @@ async function clearLoginState(): Promise<void> {
 /* ---------------- 测试运行 ---------------- */
 const activeRunId = ref<string | null>(null)
 const running = ref(false)
+/** run:end 里已完成浏览器交接的 run：避免重复接管与重复提示 */
+let browserHandledRunId: string | null = null
+/** 停止请求进行中：避免重复点击，按钮显示“正在停止…” */
+const stopping = ref(false)
 const runStatus = ref<'idle' | 'running' | 'paused' | 'success' | 'failed' | 'stopped'>('idle')
 const runError = ref<string | null>(null)
 const runDuration = ref<number | null>(null)
@@ -1152,6 +1230,25 @@ const nodeStatuses = computed<Record<string, NodeStatus>>(() => {
   return map
 })
 
+/**
+ * 本次运行各判断节点实际命中的出口。
+ * 画布据此着色：存在一个出口命中 → 绿；不存在出口命中 → 红；未执行 → 灰。
+ */
+const nodeBranches = computed<Record<string, string | null>>(() => {
+  const map: Record<string, string | null> = {}
+  const runId = activeRunId.value
+  if (!runId) return map
+  const branchKeys = ['yes', 'no', 'authed', 'guest', 'true', 'false']
+  for (const event of run.timeline) {
+    if (event.runId !== runId || event.type !== 'node:success' || !event.nodeKey) continue
+    const payload = event.payload
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) continue
+    const hit = branchKeys.find((key) => key in (payload as Record<string, unknown>))
+    if (hit) map[event.nodeKey] = hit
+  }
+  return map
+})
+
 /** 正在执行的节点名：投屏状态条上「画面 + 在做什么」能对上（含循环体内部节点） */
 const runningNodeName = computed<string | null>(() => {
   if (!activeRunId.value) return null
@@ -1180,6 +1277,16 @@ function latestEventOf(runId: string): TimelineEvent | undefined {
   return undefined
 }
 
+/** 运行失败节点：失败 / 停止后把拾取目标直接落到出问题的那个节点上 */
+function failedNodeIdOf(runId: string | null): string | null {
+  if (!runId) return null
+  for (let i = run.timeline.length - 1; i >= 0; i--) {
+    const event = run.timeline[i]
+    if (event.runId === runId && event.type === 'node:failed' && event.nodeKey) return event.nodeKey
+  }
+  return null
+}
+
 /** 运行终态归位（时间线与回查记录共用） */
 function settleRunEnd(last: {
   status?: string
@@ -1187,31 +1294,49 @@ function settleRunEnd(last: {
   message?: string
   browserSessionId?: string | null
 }): void {
-  running.value = false
-  runDuration.value = last.durationMs ?? null
-  runStatus.value =
+  const status =
     last.status === 'success' || last.status === 'failed' || last.status === 'stopped'
       ? last.status
       : 'stopped'
+  running.value = false
+  runDuration.value = last.durationMs ?? null
+  runStatus.value = status
   if (last.message) runError.value = last.message
-  // 测试运行留下的浏览器会话直接接管为可交互预览（画面停在最后一个节点）；
-  // 失败 / 停止 / 正式运行则解除镜像，保留最后一帧供回看
-  if (typeof last.browserSessionId === 'string' && last.browserSessionId) {
-    browser.adoptSession(last.browserSessionId)
-  } else {
-    browser.detachRun()
+
+  // 测试运行留下的浏览器会话直接接管：成功停在最后一个节点可继续看；
+  // 失败 / 停止则立刻进入拾取态，让用户在失败现场重新拾取元素，而不是停在运行镜像里。
+  const runId = activeRunId.value
+  if (!runId || browserHandledRunId !== runId) {
+    if (typeof last.browserSessionId === 'string' && last.browserSessionId) {
+      if (runId) browserHandledRunId = runId
+      browser.adoptSession(last.browserSessionId)
+      if (status === 'failed' || status === 'stopped') {
+        const failedNodeId = failedNodeIdOf(runId)
+        if (failedNodeId && graph.value.nodes.some((node) => node.id === failedNodeId)) {
+          activeNodeId.value = failedNodeId
+          pickingForNodeId.value = failedNodeId
+        }
+        void browser.setPicking(true)
+        ui.toast(t('editor.page.pickAfterFailure'), 'neutral', t('editor.page.pickAfterFailureDetail'))
+      }
+    } else {
+      browser.detachRun()
+    }
   }
 }
 
 /**
  * run:end 可能早于 activeRunId 赋值（start 还没返回事件就到了），
  * 所以同时监听 activeRunId —— 只 watch timeline 会永久错过终态。
+ * 用户点停止会先把本地 running 置 false，但浏览器会话交接必须等 run:end，
+ * 这里不能因为“本地已归位”就丢掉交接。
  */
 watch([() => run.timeline.length, activeRunId], () => {
   const runId = activeRunId.value
-  if (!runId || !running.value) return
+  if (!runId) return
   const last = latestEventOf(runId)
-  if (last?.type === 'run:end') settleRunEnd(last)
+  if (last?.type !== 'run:end') return
+  if (running.value || browserHandledRunId !== runId) settleRunEnd(last)
 })
 
 /**
@@ -1224,6 +1349,18 @@ watch(
     const runId = activeRunId.value
     if (alive || !runId || !running.value) return
     void settleFromRecord(runId)
+  }
+)
+
+/** 外部入口（运行卡 / MCP）停止本次运行时，立即解除编辑器运行锁 */
+watch(
+  () => {
+    const id = activeRunId.value
+    if (!id) return null
+    return run.instances.find((item) => item.runId === id)?.status ?? null
+  },
+  (status) => {
+    if (status === 'stopped' && running.value) settleRunEnd({ status: 'stopped' })
   }
 )
 
@@ -1271,6 +1408,7 @@ async function testRun(stopAtNodeKey?: string): Promise<void> {
   await save()
   runError.value = null
   runDuration.value = null
+  browserHandledRunId = null
   runStatus.value = 'running'
   running.value = true
   try {
@@ -1332,6 +1470,29 @@ async function resumeRun(): Promise<void> {
     runStatus.value = 'running'
   } catch (error) {
     ui.toast(t('editor.common.resumeFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  }
+}
+
+/**
+ * 停止当前测试运行。主进程受理即归位，不等引擎在当前步骤里慢慢收尾，
+ * 否则顶部按钮会一直转圈，用户无法判断流程是否真的停了。
+ */
+async function stopRun(): Promise<void> {
+  const runId = activeRunId.value
+  if (!runId || stopping.value) return
+  stopping.value = true
+  try {
+    const ok = await run.stop(runId)
+    settleRunEnd({ status: 'stopped' })
+    ui.toast(
+      ok ? t('editor.common.stopRequested') : t('dashboard.alreadyFinished'),
+      ok ? 'neutral' : 'warning',
+      ok ? t('editor.common.stopRequestedDetail') : undefined
+    )
+  } catch (error) {
+    ui.toast(t('editor.common.stopFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    stopping.value = false
   }
 }
 
@@ -1434,7 +1595,7 @@ const nodeCtxKey = computed(() => {
         <UiIconButton icon="sparkles" :title="t('aiWorkflow.entry')" @click="aiOpen = true" />
         <!-- 必须带括号调用：裸引用会把 MouseEvent 传进 stopAtNodeKey，zod 入口直接拒绝 -->
         <div
-          class="mr-[6px] inline-flex select-none items-center gap-[6px] whitespace-nowrap text-[11px] text-2"
+          class="mr-[var(--pad-chip)] inline-flex select-none items-center gap-[var(--pad-chip)] whitespace-nowrap text-[11px] text-2"
           :title="t('editor.common.browserWindowHint')"
         >
           <UiToggle :model-value="!runHeadless" @update:model-value="runHeadless = !$event" />
@@ -1443,8 +1604,10 @@ const nodeCtxKey = computed(() => {
         <!-- 测试运行中可暂停：当前节点跑完即在边界挂起；暂停后变「继续」 -->
         <UiIconButton v-if="running && !runPaused" icon="pause" :title="t('runCard.pause')" @click="pauseRun" />
         <UiIconButton v-if="runPaused" icon="play" :title="t('runCard.resume')" @click="resumeRun" />
-        <UiButton variant="primary" size="sm" icon="play" :loading="running" @click="testRun()">
-          {{ t('editor.common.testRun') }}
+        <UiButton variant="primary" size="sm" :icon="running ? 'stop' : 'play'" :loading="stopping"
+          :disabled="stopping" :title="running ? t('editor.common.stopRunHint') : t('editor.script.testRunHint')"
+          @click="running ? stopRun() : testRun()">
+          {{ running ? (stopping ? t('editor.common.stopping') : t('editor.common.stopRun')) : t('editor.common.testRun') }}
         </UiButton>
       </template>
     </ContextBar>
@@ -1596,6 +1759,9 @@ const nodeCtxKey = computed(() => {
             <UiButton variant="secondary" block icon="list-tree" @click="refreshTree">
               {{ t('editor.page.context.fetchDom') }}
             </UiButton>
+            <UiButton variant="secondary" block icon="external-link" @click="openDetachedBrowser">
+              {{ t('editor.page.context.detachedWindow') }}
+            </UiButton>
             <UiButton variant="ghost" block icon="power-off" @click="browser.close()">
               {{ t('editor.page.context.closeBrowser') }}
             </UiButton>
@@ -1646,7 +1812,7 @@ const nodeCtxKey = computed(() => {
             <span class="loop-hint">{{ t('editor.page.loop.bodyHint') }}</span>
           </header>
           <div class="loop-canvas">
-            <FlowPanel ref="loopPanel" :nodes="loopGraph.nodes" :edges="loopGraph.edges" :statuses="nodeStatuses"
+            <FlowPanel ref="loopPanel" :nodes="loopGraph.nodes" :edges="loopGraph.edges" :statuses="nodeStatuses" :branches="nodeBranches"
               :selected-id="activeNodeId" workflow-type="page" editable
               @connect="onConnect" @select="activeNodeId = $event; activePanel = 'config'"
               @add-node="addNode" @remove-node="removeNode" @remove-edge="removeEdge" @before-change="pushUndo"
@@ -1659,7 +1825,7 @@ const nodeCtxKey = computed(() => {
           <!-- 面板停靠在下方：向上拖才是「变高」，与右停靠面板同理，必须 reverse -->
           <SplitHandle v-model="bottomFlowHeight" orientation="horizontal" :min="160" :max="460" reverse />
           <div class="bottom-flow" :style="{ height: `${bottomFlowHeight}px` }">
-            <FlowPanel :nodes="graph.nodes" :edges="graph.edges" :statuses="nodeStatuses" :selected-id="activeNodeId"
+            <FlowPanel :nodes="graph.nodes" :edges="graph.edges" :statuses="nodeStatuses" :branches="nodeBranches" :selected-id="activeNodeId"
               workflow-type="page" editable @connect="onConnect" @select="activeNodeId = $event; activePanel = 'config'"
               @add-node="addNode" @remove-node="removeNode" @remove-edge="removeEdge" @before-change="pushUndo"
               @copied="onNodeCopied" @paste-node="pasteNode"
@@ -1849,12 +2015,12 @@ const nodeCtxKey = computed(() => {
 
 .credential-switch-label {
   font-size: 12.5px;
-  color: var(--text);
+  color: var(--text-body);
 }
 
 .credential-switch-hint {
   font-size: 11.5px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   line-height: 1.45;
 }
 
@@ -1973,7 +2139,7 @@ const nodeCtxKey = computed(() => {
   min-width: 0;
   overflow: hidden;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--text-body);
   text-overflow: ellipsis;
@@ -1982,7 +2148,7 @@ const nodeCtxKey = computed(() => {
 
 .monitor-time {
   flex: none;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 
@@ -1994,7 +2160,7 @@ const nodeCtxKey = computed(() => {
 }
 
 .monitor-rule {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-tertiary);
 }
 

@@ -19,6 +19,8 @@ export const CH = {
     pickFile: 'app:pickFile',
     revealPath: 'app:revealPath',
     quit: 'app:quit',
+    /** 应用内关闭确认：渲染层把用户选择回传主进程（主进程据此放行/取消关闭） */
+    closeConfirmResult: 'app:closeConfirmResult',
     /** 打开独立 AI 聊天窗口（单例；已存在则聚焦）。状态变化走 EVENT_CH.chatWindowChanged */
     openChatWindow: 'app:openChatWindow',
     /** 关闭独立 AI 聊天窗口（独立窗口内「回到主窗口」按钮） */
@@ -26,7 +28,15 @@ export const CH = {
     /** 查询独立聊天窗口是否开着（渲染层 reload 后恢复图标隐藏态） */
     chatWindowState: 'app:chatWindowState',
     /** 独立窗口请求主窗口导航（如去设置页）：聚焦主窗口并推送 EVENT_CH.appNavigate */
-    revealMainWindow: 'app:revealMainWindow'
+    revealMainWindow: 'app:revealMainWindow',
+    /** 打开独立浏览器窗口（单例；已存在则聚焦并同步会话）。会话推送走 EVENT_CH.browserWindowSync */
+    openBrowserWindow: 'app:openBrowserWindow',
+    /** 会话状态同步给独立浏览器窗口（静默：窗口未开时仅由主进程记录，下次打开时带上最新） */
+    syncBrowserWindow: 'app:syncBrowserWindow',
+    /** 查询独立浏览器窗口开关状态与最近一次会话快照（独立窗口挂载时拉初始态） */
+    browserWindowState: 'app:browserWindowState',
+    /** 独立窗口的画布动作回传主窗口（拾取生成节点 / 点击反查节点），主进程转发给主窗口 */
+    relayBrowserPick: 'app:relayBrowserPick'
   },
   window: {
     minimize: 'window:minimize',
@@ -119,7 +129,33 @@ export const CH = {
     update: 'datasource:update',
     remove: 'datasource:remove',
     test: 'datasource:test',
-    preview: 'datasource:preview'
+    preview: 'datasource:preview',
+    references: 'datasource:references',
+    reportTest: 'datasource:reportTest'
+  },
+  dashboard: {
+    list: 'dashboard:list',
+    create: 'dashboard:create',
+    update: 'dashboard:update',
+    remove: 'dashboard:remove',
+    /** 卡片取数统一入口（主进程执行，带行数上限与超时） */
+    runQuery: 'dashboard:runQuery',
+    /** 整板截图导出 PNG（主进程 capturePage + 另存对话框） */
+    exportPng: 'dashboard:exportPng'
+  },
+  report: {
+    list: 'report:list',
+    create: 'report:create',
+    update: 'report:update',
+    remove: 'report:remove',
+    /** 立即生成一份报告（含推送；trigger=manual） */
+    generate: 'report:generate',
+    /** 运行历史 */
+    runs: 'report:runs',
+    /** 只推不生成：重推历史 run 的 markdown */
+    push: 'report:push',
+    /** webhook 连通性测试 */
+    testWebhook: 'report:testWebhook'
   },
   customNode: {
     list: 'custom-node:list',
@@ -151,6 +187,10 @@ export const CH = {
     modifyCanvas: 'ai:modifyCanvas',
     /** 设置页「测试连接」：最小请求验证 baseUrl+key+model，回显服务端真实模型名 */
     testConnection: 'ai:testConnection',
+    /** 数据分析 Agent：围绕用户引用的数据源做只读分析（工具循环 + 聚合/采样小结果） */
+    dataAgent: 'ai:dataAgent',
+    /** 中止一次进行中的数据分析 Agent 调用（requestId 对应 dataAgent 调用） */
+    stopDataAgent: 'ai:stopDataAgent',
     /** AI 聊天会话持久化（SQLite）：列表（瘦列）/ 单会话 / 整会话 upsert / 删除 */
     chatSessionList: 'ai:chatSessionList',
     chatSessionGet: 'ai:chatSessionGet',
@@ -164,6 +204,8 @@ export const CH = {
     goBack: 'browser:goBack',
     reload: 'browser:reload',
     resize: 'browser:resize',
+    /** 测试运行失败/停止后，把运行浏览器会话直接转为编辑器可拾取会话 */
+    adopt: 'browser:adopt',
     setPicking: 'browser:setPicking',
     /** 浮层策略热更新（自动关闭开关 + 自定义选择器） */
     setPopupPolicy: 'browser:setPopupPolicy',
@@ -186,10 +228,18 @@ export const CH = {
 /** 主进程 → 渲染进程的推送通道 */
 export const EVENT_CH = {
   runEvent: 'run:event',
+  /**
+   * RunEvent 合批通道（2026-12-03）：节点事件按 200ms 批量推送（与 DB 落库同节拍），
+   * 长流程高频日志不再逐条打满渲染进程消息泵。单条通道保留给 start/end 这类
+   * 必须即时送达的终止事件与回放读取。
+   */
+  runEventBatch: 'run:event:batch',
   runInstances: 'run:instances',
   /** 节点过程快照：体积大、不落库，单独一条通道 */
   runShot: 'run:shot',
   windowState: 'window:state',
+  /** 关闭确认请求：主进程把本地化文案与影响清单交给渲染层，用项目对话框展示 */
+  closeConfirm: 'app:close-confirm',
   settingChanged: 'setting:changed',
   browserEvent: 'browser:event',
   workflowChanged: 'workflow:changed',
@@ -206,7 +256,11 @@ export const EVENT_CH = {
   /** 独立 AI 聊天窗口开关状态变化：主窗口据此隐藏/恢复 AppRail 的聊天入口 */
   chatWindowChanged: 'chat-window:changed',
   /** 主窗口导航请求：独立窗口里点「去设置」等跨页动作时，让主窗口跳路由并聚焦 */
-  appNavigate: 'app:navigate'
+  appNavigate: 'app:navigate',
+  /** 独立浏览器窗口的会话状态推送：主窗口把当前预览会话 / 投屏运行推给独立窗口 */
+  browserWindowSync: 'browser-window:sync',
+  /** 独立浏览器窗口的拾取动作回传：主窗口 PageEditorView 据此生成/定位节点 */
+  browserPickAction: 'browser-window:pick-action'
 } as const
 
 /**

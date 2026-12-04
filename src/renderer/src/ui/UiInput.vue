@@ -93,7 +93,7 @@ const chromePt = {
 
 <template>
   <div
-    class="text-[12px] inline-flex items-center gap-[6px] min-w-0 border border-hairline rounded-[var(--r-input)] bg-surface py-[5px] px-[7px] transition-[border-color,box-shadow] duration-[var(--t-fast)] focus-within:border-[var(--ring-border)] focus-within:[box-shadow:0_0_0_3px_var(--ring-color)]"
+    class="text-[12px] inline-flex items-center gap-[var(--pad-chip)] min-w-0 border border-hairline rounded-[var(--r-input)] bg-surface py-[5px] px-[7px] transition-[border-color,box-shadow] duration-[var(--t-fast)] focus-within:border-[var(--ring-border)] focus-within:[box-shadow:0_0_0_3px_var(--ring-color)]"
     :class="[
       heightClass,
       block && 'flex w-full',
@@ -102,7 +102,7 @@ const chromePt = {
       multiline && 'items-stretch'
     ]"
   >
-    <UiIcon v-if="prefixIcon" :name="prefixIcon" class="flex-none text-[var(--icon-sm)] text-3" />
+    <UiIcon v-if="prefixIcon" :name="prefixIcon" class="flex-none text-[var(--icon-xs)] text-3" />
     <Textarea
       v-if="multiline"
       v-model="model"
@@ -139,6 +139,6 @@ const chromePt = {
       class="flex-none"
       @click="model = ''"
     />
-    <UiIcon v-if="suffixIcon" :name="suffixIcon" class="flex-none text-[var(--icon-sm)] text-3" />
+    <UiIcon v-if="suffixIcon" :name="suffixIcon" class="flex-none text-[var(--icon-xs)] text-3" />
   </div>
 </template>

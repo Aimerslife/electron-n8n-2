@@ -37,7 +37,7 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>()
         >
           <h3 class="text-[15px] font-600 text-1">{{ title }}</h3>
           <p v-if="description" class="mt-[8px] text-[12px] leading-[1.6] text-2">{{ description }}</p>
-          <div v-if="$slots.default" class="mt-[12px]"><slot /></div>
+          <div v-if="$slots.default" class="mt-[var(--pad-panel-md)]"><slot /></div>
           <div class="mt-[20px] flex justify-end gap-[8px]">
             <UiButton variant="secondary" :disabled="busy" @click="emit('cancel')">
               {{ cancelLabel }}

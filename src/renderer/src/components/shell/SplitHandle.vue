@@ -47,6 +47,12 @@ function onPointerUp(): void {
   window.removeEventListener('pointerup', onPointerUp)
   emit('drag-end')
 }
+
+// 拖拽中组件被卸载（路由切走/面板关闭）：window 级监听必须兜底移除，否则残留泄漏
+onBeforeUnmount(() => {
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('pointerup', onPointerUp)
+})
 </script>
 
 <template>

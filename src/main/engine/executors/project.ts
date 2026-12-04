@@ -99,9 +99,11 @@ export const projectRefExecutor: NodeExecutor = {
         env: {},
         concurrency: 1,
         // 运行节奏属于「整次运行」：内层图保持同一节流（批次间/循环轮次间缓冲）
-        nodeIntervalMs: ctx.nodeIntervalMs,
-        loopIntervalMs: ctx.loopIntervalMs,
-        initialInput: ctx.inputs.input,
+      nodeIntervalMs: ctx.nodeIntervalMs,
+      loopIntervalMs: ctx.loopIntervalMs,
+      // 循环体单次运行：子项目里的同 key 循环节点也只跑选中项
+      loopItem: ctx.loopItem,
+      initialInput: ctx.inputs.input,
         /**
          * 子项目的「工作流入参」= 外层喂给它的数据（与 initialInput 同源）。
          * 完整上游输出优先：画布连线按 sourceHandle 收窄端口，而体内写

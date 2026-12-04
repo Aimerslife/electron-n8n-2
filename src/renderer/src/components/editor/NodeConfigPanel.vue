@@ -275,7 +275,7 @@ function resetAdvanced(): void {
 
 <template>
   <div v-if="node && spec" class="flex h-full min-h-0 flex-col scroll-area">
-    <header class="flex flex-none items-center gap-[8px] border-b border-hairline p-[10px]">
+    <header class="flex flex-none items-center gap-[8px] border-b border-hairline p-[var(--pad-panel-sm)]">
       <UiIcon :name="spec.icon" class="text-[15px] text-2" />
       <div class="flex min-w-0 flex-1 flex-col">
         <span class="text-[12px] font-500 text-1">{{ node.name }}</span>
@@ -295,7 +295,7 @@ function resetAdvanced(): void {
       </UiButton>
     </header>
 
-    <div class="flex flex-col gap-[14px] px-[10px] pb-[24px] pt-[12px]">
+    <div class="flex flex-col gap-[var(--pad-row)] px-[var(--pad-panel-sm)] pb-[24px] pt-[var(--pad-panel-md)]">
       <!-- 自定义节点：脚本体属于节点定义（所有同类实例共享、params 之外的计算逻辑都在这），就地展示并允许修改 -->
       <UiField
         v-if="customDef"
@@ -327,7 +327,7 @@ function resetAdvanced(): void {
         />
         <div class="mt-[8px] flex items-center gap-[8px]">
           <UiButton size="sm" :disabled="!customScriptDirty || savingCustomScript" @click="saveCustomScript">
-            <span class="text-[9px] mx-[8px]">{{ savingCustomScript ? t('editor.config.customScriptSaving') : t('editor.config.customScriptSave') }}</span>
+            <span class="text-[11px] mx-[8px]">{{ savingCustomScript ? t('editor.config.customScriptSaving') : t('editor.config.customScriptSave') }}</span>
           </UiButton>
           <span class="text-[11px] leading-[1.5] text-3">{{ t('editor.config.customScriptScope') }}</span>
         </div>
@@ -336,7 +336,7 @@ function resetAdvanced(): void {
       <template v-for="field in fields" :key="field.key">
         <!-- 选择器：附候选列表与置信度 -->
         <UiField v-if="field.kind === 'selector'" :label="field.label" :hint="field.hint">
-          <div class="flex items-center gap-[6px]">
+          <div class="flex items-center gap-[var(--pad-chip)]">
             <UiInput
               :model-value="asString(field)"
               mono
@@ -352,7 +352,7 @@ function resetAdvanced(): void {
             >
               <div class="flex items-center gap-[2px] mx-[4px]">
                 <UiIcon name="bullseye" />
-                <span class="text-[10px]">{{ t('editor.config.pick') }}</span>
+                <span class="text-[11px]">{{ t('editor.config.pick') }}</span>
               </div>
             </UiButton>
             <UiButton
@@ -363,7 +363,7 @@ function resetAdvanced(): void {
             >
               <div class="flex items-center gap-[2px] mx-[4px]">
                 <UiIcon name="search-plus" />
-                <span class="text-[10px]">{{ t('editor.config.fix') }}</span>
+                <span class="text-[11px]">{{ t('editor.config.fix') }}</span>
               </div>
             </UiButton>
           </div>
@@ -395,7 +395,7 @@ function resetAdvanced(): void {
 
         <!-- 本地文件：路径 + 系统文件对话框 -->
         <UiField v-else-if="field.kind === 'file'" :label="field.label" :hint="field.hint">
-          <div class="flex items-center gap-[6px]">
+          <div class="flex items-center gap-[var(--pad-chip)]">
             <UiInput
               :model-value="asString(field)"
               mono
@@ -479,12 +479,12 @@ function resetAdvanced(): void {
 
       <!-- 选择器候选 -->
       <section v-if="candidates.length" class="flex flex-col gap-[4px]">
-        <h4 class="mb-[6px] text-[11px] font-500 text-3">{{ t('editor.config.candidatesTitle') }}</h4>
+        <h4 class="mb-[var(--pad-chip)] text-[11px] font-500 text-3">{{ t('editor.config.candidatesTitle') }}</h4>
         <UiButton
           v-for="(candidate, index) in candidates"
           :key="candidate.selector"
           variant="bare"
-          class="flex cursor-pointer items-center gap-[8px] border rounded-[var(--r-btn)] bg-surface px-[8px] py-[6px] text-left transition-colors duration-[var(--t-fast)] [border-color:var(--border-subtle)] hover:border-[var(--text-tertiary)]"
+          class="flex cursor-pointer items-center gap-[8px] border rounded-[var(--r-btn)] bg-surface px-[8px] py-[var(--pad-chip)] text-left transition-colors duration-[var(--t-fast)] [border-color:var(--border-subtle)] hover:border-[var(--text-tertiary)]"
           :class="candidate.selector === node.config.selector && '!border-[var(--border-strong)] bg-subtle'"
           @click="applyCandidate(candidate)"
         >
@@ -514,14 +514,14 @@ function resetAdvanced(): void {
       <section class="border-t pt-[4px] [border-top-color:var(--border-subtle)]">
         <UiButton
           variant="bare"
-          class="flex w-full cursor-pointer items-center gap-[6px] px-0 py-[2px] text-[11px] font-600 text-2 hover:text-[var(--text-heading)]"
+          class="flex w-full cursor-pointer items-center gap-[var(--pad-chip)] px-0 py-[2px] text-[11px] font-600 text-2 hover:text-[var(--text-primary)]"
           @click="advancedOpen = !advancedOpen"
         >
           <span class="inline-block text-[11px] text-3 transition-transform duration-150" :class="advancedOpen && 'rotate-90'">▸</span>
           {{ t('editor.config.advancedTitle') }}
           <UiBadge v-if="advancedSummary" size="sm" tone="neutral">{{ advancedSummary }}</UiBadge>
         </UiButton>
-        <div v-if="advancedOpen" class="flex flex-col gap-[10px] px-0 pb-[4px] pt-[8px]">
+        <div v-if="advancedOpen" class="flex flex-col gap-[var(--pad-panel-sm)] px-0 pb-[4px] pt-[8px]">
           <UiField :label="t('editor.config.timeoutLabel')" :hint="t('editor.config.timeoutHint')">
             <UiInput
               type="number"
@@ -530,7 +530,7 @@ function resetAdvanced(): void {
               @update:model-value="setTimeoutMs($event)"
             />
           </UiField>
-          <div class="grid grid-cols-2 gap-[12px]">
+          <div class="grid grid-cols-2 gap-[var(--pad-panel-md)]">
             <UiField :label="t('editor.config.retryCountLabel')" :hint="t('editor.config.retryCountHint')">
               <UiInput
                 type="number"
@@ -549,7 +549,7 @@ function resetAdvanced(): void {
               />
             </UiField>
           </div>
-          <div class="flex items-start justify-between gap-[12px]">
+          <div class="flex items-start justify-between gap-[var(--pad-panel-md)]">
             <p class="m-0 mt-[4px] flex-1 text-[11px] leading-[1.6] text-3">
               {{ t('editor.config.engineNote') }}
             </p>

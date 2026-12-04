@@ -33,10 +33,10 @@ withDefaults(
   <header
     class="flex flex-none justify-between gap-[24px]"
     :class="compact
-      ? 'h-[var(--h-toolbar)] items-center border-b border-hairline px-[14px]'
+      ? 'h-[var(--h-toolbar)] items-center border-b border-hairline px-[var(--pad-row)]'
       : 'items-end px-[var(--pad-page)] pt-[20px] pb-[16px]'"
   >
-    <div class="flex min-w-0 items-center gap-[12px]">
+    <div class="flex min-w-0 items-center gap-[var(--pad-panel-md)]">
       <!-- 二级页的「返回」就是面包屑的父级：compact 下压成一行，左侧不再占一个箭头按钮，也不加分割线 -->
       <UiBreadcrumb
         v-if="compact && breadcrumb?.length"
@@ -48,7 +48,7 @@ withDefaults(
       <div class="flex min-w-0" :class="compact ? 'flex-row items-center gap-[8px]' : 'flex-col'">
         <div
           v-if="!compact && (eyebrow || breadcrumb?.length || $slots.status)"
-          class="mb-[6px] flex min-w-0 items-center gap-[8px]"
+          class="mb-[var(--pad-chip)] flex min-w-0 items-center gap-[8px]"
         >
           <span v-if="eyebrow" class="whitespace-nowrap text-[12px] font-500 text-2">{{ eyebrow }}</span>
           <UiBreadcrumb v-if="breadcrumb?.length" :items="breadcrumb" class="min-w-0" />
@@ -76,7 +76,7 @@ withDefaults(
 
     <div class="flex flex-none items-center gap-[8px] pb-[2px]">
       <slot />
-      <div v-if="$slots.actions" class="ml-[4px] flex items-center gap-[8px] border-l border-hairline pl-[12px]">
+      <div v-if="$slots.actions" class="ml-[4px] flex items-center gap-[8px] border-l border-hairline pl-[var(--pad-panel-md)]">
         <slot name="actions" />
       </div>
     </div>

@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { writeFileSync } from 'node:fs'
 import { EVENT_CH } from '@shared/channels'
 import { isSafeExternalUrl } from '@shared/http-config'
-import type { WindowState } from '@shared/api'
+import type { BrowserPickRelay, BrowserWindowSync, CloseConfirmPayload, WindowState } from '@shared/api'
+import { projectDao } from './store/dao/project.dao'
 import { mainLog } from './utils/logger'
 import { bootMark } from './utils/boot'
 
@@ -27,6 +28,95 @@ function openExternalSafely(url: string): void {
     return
   }
   void shell.openExternal(url)
+}
+
+/* ---- 关闭确认：有运行中/排期中的实例时先问用户 ----
+ * 用户点 X（close 事件）先于 before-quit；而 app.quit()/托盘退出会先触发
+ * before-quit 再关窗口 —— 用 quitRequested 区分两条路径，退出流程不被二次拦截。
+ */
+let quitRequested = false
+let closeAllowed = false
+/** 已发出、等待渲染层回答的关闭确认；重复点 X 不会重复弹框 */
+let closeConfirmPending: BrowserWindow | null = null
+
+app.on('before-quit', () => {
+  quitRequested = true
+})
+
+/**
+ * 渲染层的确认结果回传（app:closeConfirmResult）。
+ * 取消时什么都不做，窗口保持原样；确认时置放行标记并重新 close。
+ */
+export function respondCloseConfirm(confirm: boolean): void {
+  const win = closeConfirmPending
+  closeConfirmPending = null
+  if (!confirm || !win || win.isDestroyed()) return
+  closeAllowed = true
+  win.close()
+}
+
+/** 运行中的实例（含排队/暂停）；stopped 只是在收尾的旧运行，不算busy */
+async function busyRunCount(): Promise<number> {
+  // 动态 import：run.service → run-notify → window 已有环，顶层静态导入会放大循环依赖
+  const { runService } = await import('./services/run.service')
+  return runService
+    .instances()
+    .filter((inst) => inst.status === 'running' || inst.status === 'queued' || inst.status === 'paused')
+    .length
+}
+
+/** 排期点亮且已发布的项目（调度口径与 schedulerService 一致：draft+armed 不会自动跑） */
+function armedProjects(): Array<{ name: string; nextRunAt: string | null }> {
+  return projectDao
+    .listScheduleFields()
+    .filter((p) => p.scheduleArmed && p.status === 'published')
+    .map((p) => ({ name: p.name, nextRunAt: p.nextRunAt }))
+}
+
+async function confirmCloseWithBusy(win: BrowserWindow): Promise<void> {
+  // 先占位再查状态：异步等待期间重复点 X 不会连发多次确认请求
+  closeConfirmPending = win
+  const runningCount = await busyRunCount()
+  const armed = armedProjects()
+  if (closeConfirmPending !== win || win.isDestroyed()) return
+
+  // 无运行中实例且无排期项目：直接关闭
+  if (runningCount === 0 && armed.length === 0) {
+    closeConfirmPending = null
+    closeAllowed = true
+    win.close()
+    return
+  }
+
+  const zh = app.getLocale().toLowerCase().startsWith('zh')
+  const lines: string[] = []
+  if (runningCount > 0) {
+    lines.push(zh ? `· ${runningCount} 个运行中的实例（关闭会被中断）` : `· ${runningCount} running instance(s) will be interrupted`)
+  }
+  if (armed.length > 0) {
+    lines.push(
+      zh
+        ? `· ${armed.length} 个排期中的项目：${armed.map((p) => p.name).join('、')}`
+        : `· ${armed.length} scheduled project(s): ${armed.map((p) => p.name).join(', ')}`
+    )
+  }
+
+  /**
+   * 交给渲染层用应用内对话框展示：原生 showMessageBox 是系统控件，无法跟随主题，
+   * 和项目自绘窗口的视觉断层很明显。文案仍由主进程按系统语言生成，
+   * 用户的选择经 app:closeConfirmResult 回传，上面 respondCloseConfirm 决定是否放行。
+   */
+  const payload: CloseConfirmPayload = {
+    title: zh ? '退出 FlowPilot' : 'Exit FlowPilot',
+    message: zh ? '还有实例正在运行或排期中，确定要退出吗？' : 'Instances are still running or scheduled. Exit anyway?',
+    details: [zh ? '退出后：' : 'On exit:'].concat(lines),
+    footnote: zh
+      ? '已启用排期的项目在下次启动后会继续按计划运行。'
+      : 'Scheduled projects resume automatically after relaunch.',
+    cancelText: zh ? '取消' : 'Cancel',
+    confirmText: zh ? '仍然退出' : 'Exit anyway'
+  }
+  win.webContents.send(EVENT_CH.closeConfirm, payload)
 }
 
 /**
@@ -98,6 +188,22 @@ export function createMainWindow(): BrowserWindow {
   mainWindow = win
   win.once('closed', () => {
     if (mainWindow === win) mainWindow = null
+    if (closeConfirmPending === win) closeConfirmPending = null
+  })
+
+  // 关闭确认：有运行中/排期中的实例先弹窗问用户，否则直接关。
+  // app.quit 退出路径已把 quitRequested 置位，不再拦截。
+  win.on('close', (event) => {
+    if (quitRequested || closeAllowed) return
+    event.preventDefault()
+    // 确认框已弹出时忽略重复点击，避免连发多次事件
+    if (closeConfirmPending === win) return
+    void confirmCloseWithBusy(win).catch((error) => {
+      // 确认流程本身出错（如 DAO 异常）不能把窗口卡死：放行关闭
+      mainLog.error('关闭确认流程失败，放行关闭', error)
+      closeAllowed = true
+      win.close()
+    })
   })
 
   win.once('ready-to-show', () => {
@@ -284,4 +390,113 @@ export function openChatWindow(): void {
 /** 关闭独立聊天窗口（独立窗口内「回到主窗口」）。没有窗口时是幂等 no-op */
 export function closeChatWindow(): void {
   if (chatWindowAlive(chatWindow)) chatWindow.close()
+}
+
+/* ---- 独立浏览器窗口 ----
+ * 把页面编辑器的内嵌浏览器「摘出来」单独成窗：进入循环体编辑后画布被 v-show 隐藏，
+ * 拾取与观看运行就没有落点了 —— 独立窗口让这两件事在哪个编辑层级都可用。
+ * 会话零复制：主进程会话池的事件广播本来就遍历所有窗口（pool.broadcast），
+ * 独立窗口的渲染层按 sessionId 过滤帧流即可；headless 截流不依赖可见性，无需放开无头。
+ */
+
+let browserWindow: BrowserWindow | null = null
+/** 最近一次会话快照：窗口晚开/重开时补推，避免渲染层订阅前的推送丢失 */
+let lastBrowserSync: BrowserWindowSync = { sessionId: null, runId: null }
+
+function browserWindowAlive(win: BrowserWindow | null): win is BrowserWindow {
+  return win !== null && !win.isDestroyed()
+}
+
+/** 把会话快照推给独立浏览器窗口（未打开时静默跳过） */
+function pushBrowserSync(): void {
+  if (!browserWindowAlive(browserWindow)) return
+  browserWindow.webContents.send(EVENT_CH.browserWindowSync, lastBrowserSync)
+}
+
+/** 会话状态同步（静默）：主窗口的预览会话 / 投屏运行变化时调用 */
+export function syncBrowserWindow(sync: BrowserWindowSync): void {
+  lastBrowserSync = sync
+  pushBrowserSync()
+}
+
+export function browserWindowOpen(): boolean {
+  return browserWindowAlive(browserWindow)
+}
+
+export function browserWindowState(): { open: boolean; sync: BrowserWindowSync } {
+  return { open: browserWindowAlive(browserWindow), sync: lastBrowserSync }
+}
+
+/** 独立窗口的画布动作回传主窗口：拾取生成节点 / 点击反查节点 */
+export function relayBrowserPickAction(payload: BrowserPickRelay): void {
+  if (!chatWindowAlive(mainWindow)) return
+  mainWindow.webContents.send(EVENT_CH.browserPickAction, payload)
+}
+
+/** 打开独立浏览器窗口（单例：已存在则聚焦并推送最新会话快照） */
+export function openBrowserWindow(sync: BrowserWindowSync): void {
+  lastBrowserSync = sync
+  if (browserWindowAlive(browserWindow)) {
+    if (!browserWindow.isVisible()) browserWindow.show()
+    if (browserWindow.isMinimized()) browserWindow.restore()
+    browserWindow.focus()
+    pushBrowserSync()
+    return
+  }
+
+  const win = new BrowserWindow({
+    // 预览视口 1440×900 起：画面按会话视口等比铺开，窗口太小会把页面挤进滚动区
+    width: 1280,
+    height: 860,
+    minWidth: 720,
+    minHeight: 520,
+    show: false,
+    // App.vue 对 ?detached=1 自绘精简标题栏（拖拽区 + 窗口控制），必须无边框
+    frame: false,
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+    trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 12 } : undefined,
+    autoHideMenuBar: true,
+    backgroundColor: '#000000',
+    webPreferences: {
+      preload: join(import.meta.dirname, '../preload/index.cjs'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      spellcheck: false,
+      devTools: isDev
+    }
+  })
+  browserWindow = win
+
+  win.once('ready-to-show', () => {
+    win.show()
+    mainLog.info('独立浏览器窗口已显示')
+  })
+
+  // 挂载即补推一次：渲染层 onEvent 订阅可能晚于首帧推送，快照兜底防「白屏等不到会话」
+  win.webContents.once('did-finish-load', () => pushBrowserSync())
+
+  win.once('closed', () => {
+    if (browserWindow === win) browserWindow = null
+  })
+
+  // 与主窗口一致：外链交系统浏览器且只放行 http(s)，绝不在应用内开新窗口
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openExternalSafely(url)
+    return { action: 'deny' }
+  })
+
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    mainLog.error('独立浏览器窗口加载失败', { errorCode, errorDescription, validatedURL })
+  })
+
+  if (isDev) {
+    void win.loadURL(`${process.env.ELECTRON_RENDERER_URL as string}/#/browser?detached=1`)
+  } else {
+    // loadFile 的 hash 参数落在 file:// 的 #：vue-router hash 模式解析出 /browser + query.detached
+    void win.loadFile(join(import.meta.dirname, '../renderer/index.html'), {
+      hash: '/browser?detached=1'
+    })
+  }
 }

@@ -103,6 +103,8 @@ const commands = computed<Command[]>(() => [
   { id: 'nav.workspace', group: 'navigate', title: t('nav.workspace'), keywords: 'workspace 空间 工作流列表', icon: 'sparkles', run: () => navTo('/workspace') },
   { id: 'nav.logs', group: 'navigate', title: t('nav.logs'), keywords: 'logs 日志 历史', icon: 'clipboard', run: () => navTo('/logs') },
   { id: 'nav.datasources', group: 'navigate', title: t('nav.datasources'), keywords: 'datasource 数据源 database', icon: 'database', run: () => navTo('/datasources') },
+  { id: 'nav.board', group: 'navigate', title: t('nav.board'), keywords: 'board dashboard 看板 数据 展示', icon: 'chart-line', run: () => navTo('/board') },
+  { id: 'nav.report', group: 'navigate', title: t('nav.report'), keywords: 'report analysis 报告 分析 推送', icon: 'file', run: () => navTo('/report') },
   { id: 'nav.settings', group: 'navigate', title: t('nav.settings'), keywords: 'settings 设置 偏好', icon: 'cog', run: () => navTo('/settings') },
   { id: 'nav.lab', group: 'navigate', title: t('commandPalette.lab'), keywords: 'lab test 测试页 实验', icon: 'ethereum', run: () => navTo('/lab') },
 
@@ -182,14 +184,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey, true))
 </script>
 
 <template>
-  <div v-if="open" class="fixed inset-0 z-[90] flex items-start justify-center pt-[14vh]">
+  <div v-if="open" class="fixed inset-0 z-[var(--z-modal)] flex items-start justify-center pt-[14vh]">
     <!-- 遮罩：点击空白关闭 -->
-    <div class="absolute inset-0 bg-black/25" @click="close" />
+    <div class="absolute inset-0 bg-[var(--surface-scrim)]" @click="close" />
 
     <div
-      class="relative w-[560px] max-w-[calc(100vw-32px)] overflow-hidden rounded-[12px] border border-hairline bg-[var(--surface-panel)] shadow-[0_16px_48px_rgba(0,0,0,0.18)]"
+      class="relative w-[560px] max-w-[calc(100vw-32px)] overflow-hidden rounded-[var(--r-card)] border border-hairline bg-[var(--surface-panel)] shadow-[var(--shadow-float)]"
     >
-      <div class="flex h-[44px] items-center gap-[10px] border-b border-hairline px-[14px]">
+      <div class="flex h-[44px] items-center gap-[var(--pad-panel-sm)] border-b border-hairline px-[var(--pad-row)]">
         <UiIcon name="search-plus" size="14" class="text-3" />
         <input
           id="palette-input"
@@ -202,18 +204,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey, true))
         <UiKbd>Esc</UiKbd>
       </div>
 
-      <div ref="listEl" class="max-h-[360px] overflow-y-auto py-[6px]">
+      <div ref="listEl" class="max-h-[360px] overflow-y-auto py-[var(--pad-chip)]">
         <template v-if="flat.length">
           <template v-for="(cmd, i) in flat" :key="cmd.id">
             <div
               v-if="showGroupHeader(i)"
-              class="px-[14px] pb-[4px] pt-[8px] text-[10px] font-600 uppercase tracking-wide text-3"
+              class="px-[var(--pad-row)] pb-[4px] pt-[8px] text-[11px] font-600 uppercase tracking-wide text-3"
             >
               {{ GROUP_LABEL[cmd.group] }}
             </div>
             <button
               type="button"
-              class="flex h-[36px] w-full cursor-pointer items-center gap-[10px] border-0 px-[14px] text-left text-[13px] text-1 transition-colors duration-[var(--t-fast)]"
+              class="flex h-[36px] w-full cursor-pointer items-center gap-[var(--pad-panel-sm)] border-0 px-[var(--pad-row)] text-left text-[13px] text-1 transition-colors duration-[var(--t-fast)]"
               :class="i === active ? 'bg-[var(--surface-selected)]' : 'bg-transparent'"
               :data-active="i === active"
               @click="runCommand(cmd)"
@@ -224,20 +226,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey, true))
             </button>
           </template>
         </template>
-        <div v-else class="px-[14px] py-[28px] text-center text-[12px] text-3">
+        <div v-else class="px-[var(--pad-row)] py-[28px] text-center text-[12px] text-3">
           {{ t('commandPalette.empty') }}
         </div>
       </div>
 
-      <div class="flex h-[32px] items-center gap-[4px] border-t border-hairline px-[14px] text-[11px] text-3">
+      <div class="flex h-[32px] items-center gap-[4px] border-t border-hairline px-[var(--pad-row)] text-[11px] text-3">
         <UiKbd>{{ isMac ? '⌘' : 'Ctrl' }}</UiKbd>
         <UiKbd>K</UiKbd>
-        <span class="ml-[4px] mr-[10px]">{{ t('commandPalette.footerOpen') }}</span>
+        <span class="ml-[4px] mr-[var(--pad-panel-sm)]">{{ t('commandPalette.footerOpen') }}</span>
         <span class="ml-auto flex items-center gap-[4px]">
           <UiKbd>↑</UiKbd>
           <UiKbd>↓</UiKbd>
           {{ t('commandPalette.footerSelect') }}
-          <UiKbd class="ml-[6px]">↵</UiKbd>
+          <UiKbd class="ml-[var(--pad-chip)]">↵</UiKbd>
           {{ t('commandPalette.footerRun') }}
         </span>
       </div>

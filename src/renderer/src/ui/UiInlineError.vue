@@ -45,7 +45,7 @@ const pt = computed(() => ({
     <template #container>
       <div
         class="flex w-full border-hairline rounded-[var(--r-card)]"
-        :class="compact ? 'gap-[8px] px-[10px] py-[8px]' : 'gap-[10px] px-[14px] py-[12px]'"
+        :class="compact ? 'gap-[8px] px-[var(--pad-panel-sm)] py-[8px]' : 'gap-[var(--pad-panel-sm)] px-[var(--pad-row)] py-[var(--pad-panel-md)]'"
       >
         <UiIcon
           :name="icon"
@@ -57,7 +57,7 @@ const pt = computed(() => ({
           <p v-if="message" class="mt-[2px] break-words text-[11px] leading-[1.5]">{{ message }}</p>
           <pre
             v-if="detail"
-            class="mt-[8px] max-h-[240px] overflow-auto rounded-[var(--r-inner)] bg-surface px-[10px] py-[8px] whitespace-pre-wrap break-words font-[var(--font-mono)] text-[11px] leading-[1.5] text-2"
+            class="mt-[8px] max-h-[240px] overflow-auto rounded-[var(--r-inner)] bg-surface px-[var(--pad-panel-sm)] py-[8px] whitespace-pre-wrap break-words font-[var(--font-mono)] text-[11px] leading-[1.5] text-2"
           >{{ detail }}</pre>
           <div v-if="$slots.default" class="mt-[8px]"><slot /></div>
         </div>

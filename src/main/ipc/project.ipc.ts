@@ -145,16 +145,20 @@ export function registerProjectIpc(): void {
         if (result.canceled || !result.filePath) return null
         targetPath = result.filePath
       }
-      // 直传 targetPath 时只接受工作空间 / 下载目录内的路径：
-      // 对话框返回的 filePath 已在上面赋值，同样过这道闸，杜绝把「导出」变成任意文件写入原语
-      const settings = getSettings()
-      const target = resolve(targetPath)
-      const roots = [settings.workspaceDir, settings.downloadDir].map((dir) => resolve(dir))
-      if (!roots.some((root) => target === root || target.startsWith(root + sep))) {
-        throw new Error('导出路径必须在工作空间或下载目录内')
+      // 直传 targetPath 时只接受工作空间 / 下载目录内的路径 ——
+      // 这是渲染层可达的通道，不设闸就是任意文件写入原语；
+      // 对话框返回的 filePath 由用户主动选择，天然可信，与 import 的处理一致
+      if (targetPathPayload) {
+        const settings = getSettings()
+        const target = resolve(targetPath)
+        const roots = [settings.workspaceDir, settings.downloadDir].map((dir) => resolve(dir))
+        if (!roots.some((root) => target === root || target.startsWith(root + sep))) {
+          throw new Error('导出路径必须在工作空间或下载目录内')
+        }
       }
       const content =
         format === 'json' ? JSON.stringify(bundle, null, 2) : bundleToMarkdown(bundle)
+      const target = resolve(targetPath)
       writeFileSync(target, content, 'utf-8')
       targetPath = target
       return { path: targetPath, format }

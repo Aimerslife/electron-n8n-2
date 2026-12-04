@@ -147,18 +147,18 @@ const PROJECT_STATUS_KEY: Record<string, string> = {
   <div class="flex min-h-0 flex-1 flex-col">
     <!-- 搜索 + 新增：侧栏唯一的常驻操作行 -->
     <SidebarHeader>
-      <div class="flex items-center gap-[6px]">
+      <div class="flex items-center gap-[var(--pad-chip)]">
         <UiInput v-model="keyword" size="sm" block prefix-icon="search" :placeholder="t('project.palette.searchPlaceholder')" clearable />
         <UiIconButton icon="plus" size="sm" :title="t('project.palette.createTitle')" @click="emit('create')" />
       </div>
     </SidebarHeader>
 
-    <SidebarContent class="py-[6px]">
+    <SidebarContent class="py-[var(--pad-chip)]">
       <template v-if="groups.length || nestedProjects.length">
         <!-- 子项目：固定在最上方，与「工作流」在语义上分开；标签可点击展开/收起 -->
         <SidebarGroup v-if="nestedProjects.length">
           <SidebarGroupLabel
-            class="!gap-[6px] !text-[11px]"
+            class="!gap-[var(--pad-chip)] !text-[11px]"
             :class="searching ? 'cursor-default' : 'cursor-pointer select-none'"
             role="button"
             :aria-expanded="searching || !projectsCollapsed"
@@ -183,10 +183,10 @@ const PROJECT_STATUS_KEY: Record<string, string> = {
                   @dragstart="onProjectDragStart($event, item.id)"
                   @click="emit('addProject', item.id)"
                 >
-                  <span class="ml-[6px] min-w-0 flex-1 truncate text-[11px]" :title="item.name">{{ item.name }}</span>
+                  <span class="ml-[var(--pad-chip)] min-w-0 flex-1 truncate text-[11px]" :title="item.name">{{ item.name }}</span>
                 </SidebarMenuButton>
                 <SidebarMenuBadge>
-                  <span class="whitespace-nowrap text-[10px]">{{ PROJECT_STATUS_KEY[item.status] ? t(PROJECT_STATUS_KEY[item.status]) : item.status }}</span>
+                  <span class="whitespace-nowrap text-[11px]">{{ PROJECT_STATUS_KEY[item.status] ? t(PROJECT_STATUS_KEY[item.status]) : item.status }}</span>
                 </SidebarMenuBadge>
               </SidebarMenuItem>
             </SidebarMenu>
@@ -196,7 +196,7 @@ const PROJECT_STATUS_KEY: Record<string, string> = {
         <SidebarGroup v-for="group in groups" :key="group.type">
           <!-- 分组标签可点击展开/收起；搜索时强制展开并禁用切换 -->
           <SidebarGroupLabel
-            class="!gap-[6px] !text-[11px]"
+            class="!gap-[var(--pad-chip)] !text-[11px]"
             :class="searching ? 'cursor-default' : 'cursor-pointer select-none'"
             role="button"
             :aria-expanded="searching || !collapsed.has(group.type)"
@@ -221,15 +221,15 @@ const PROJECT_STATUS_KEY: Record<string, string> = {
                   @dragstart="onDragStart($event, item.id)"
                   @click="emit('add', item.id)"
                 >
-                  <!-- 收藏星：未收藏 hover 行时浮现空星，点击收藏；已收藏常显实心星。
+                  <!-- 收藏星：未收藏 hover 行时浮现空星，点击收藏；已收藏常显黄色实心星。
                        用 span 而不是 button：SidebarMenuButton 本身是 button，HTML 不允许嵌套 -->
                   <span
                     role="button"
                     tabindex="-1"
-                    class="ml-[6px] flex-none leading-none transition-colors duration-[var(--t-fast)]"
+                    class="ml-[var(--pad-chip)] flex-none leading-none transition-colors duration-[var(--t-fast)]"
                     :class="favorites.has(item.id)
-                      ? 'text-[var(--state-warning)]'
-                      : 'text-3 opacity-0 group-hover/item:opacity-100 hover:text-[var(--state-warning)]'"
+                      ? 'text-[#facc15]'
+                      : 'text-3 opacity-0 group-hover/item:opacity-100 hover:text-[#facc15]'"
                     :title="favorites.has(item.id) ? t('project.palette.unfavoriteTitle') : t('project.palette.favoriteTitle')"
                     :aria-pressed="favorites.has(item.id)"
                     @click.stop.prevent="toggleFavorite(item.id)"
@@ -239,7 +239,7 @@ const PROJECT_STATUS_KEY: Record<string, string> = {
                   </span>
                   <span class="min-w-0 flex-1 truncate text-[11px]" :title="item.name">{{ item.name }}</span>
                 </SidebarMenuButton>
-                <SidebarMenuBadge><span class="whitespace-nowrap text-[10px]">{{ t('project.palette.steps', { count: item.nodeCount }) }}</span></SidebarMenuBadge>
+                <SidebarMenuBadge><span class="whitespace-nowrap text-[11px]">{{ t('project.palette.steps', { count: item.nodeCount }) }}</span></SidebarMenuBadge>
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>

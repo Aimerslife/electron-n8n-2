@@ -45,10 +45,10 @@ type MatrixStatus = 'running' | 'low' | 'paused' | 'error'
 
 /** 颜色刻意压淡；模糊与闪烁都交给 CSS，状态切换只换类名 */
 const MATRIX_CLASS: Record<MatrixStatus, string> = {
-  running: 'bg-[var(--state-success-tint)] shadow-[0_0_4px_1px_rgba(80,190,135,0.7)] animate-[fp-matrix-blink_2.6s_ease-in-out_infinite]',
-  low: 'bg-[var(--state-warning-tint)] shadow-[0_0_4px_1px_rgba(210,170,70,0.7)] animate-[fp-matrix-blink_3.2s_ease-in-out_infinite]',
-  error: 'bg-[var(--state-danger-tint)] shadow-[0_0_4px_1px_rgba(220,100,100,0.6)] animate-[fp-matrix-blink_1.8s_ease-in-out_infinite]',
-  paused: 'bg-[var(--state-idle-tint)] shadow-[0_0_3px_1px_rgba(140,145,155,0.5)] opacity-80'
+  running: 'bg-[var(--state-success-tint)] shadow-[0_0_4px_1px_color-mix(in_srgb,var(--state-success)_70%,transparent)] animate-[fp-matrix-blink_2.6s_ease-in-out_infinite]',
+  low: 'bg-[var(--state-warning-tint)] shadow-[0_0_4px_1px_color-mix(in_srgb,var(--state-warning)_70%,transparent)] animate-[fp-matrix-blink_3.2s_ease-in-out_infinite]',
+  error: 'bg-[var(--state-danger-tint)] shadow-[0_0_4px_1px_color-mix(in_srgb,var(--state-danger)_60%,transparent)] animate-[fp-matrix-blink_1.8s_ease-in-out_infinite]',
+  paused: 'bg-[var(--state-idle-tint)] shadow-[0_0_3px_1px_color-mix(in_srgb,var(--state-idle)_50%,transparent)] opacity-80'
 }
 
 /** label 存词条键，渲染处再用 t() 翻译（模块级常量拿不到 t） */
@@ -301,6 +301,18 @@ onMounted(async () => {
     robotState.value = 'awake'
     robotLift.value = 3
     robotLight.value = robot.light
+    if (robot.light < 0.99) {
+      // 侧边栏开关灯的兜底渐亮进行到一半：页面接管，用一段短渐变收尾到全亮
+      robotState.value = 'waking'
+      const from = robot.light
+      robotRun(
+        (elapsed) => {
+          const k = robotClamp(elapsed / 1200, 0, 1)
+          return { lift: 3, light: from + (1 - from) * robotEaseOutCubic(k), done: k >= 1 }
+        },
+        robotFinishWake
+      )
+    }
   }
   robotRender()
 
@@ -349,16 +361,22 @@ onBeforeUnmount(() => {
     robot.setPower(false)
     robot.setLight(0)
   }
+  // 页面动画已随卸载中断：解除「Lab 动画在位」标记，store 兜底渐变重新可用
+  robot.setLabAnimating(false)
   robotJob = null
   robotParallaxCleanup?.()
   stageObserver?.disconnect()
   stageObserver = null
 })
 
+/**
+ * 看板卡（右上两块）：圆角/内边距等结构交给工具类；表面/描边/阴影交给 .lab-card
+ * —— 这三项随主题变化（暗色下的边缘效果在样式区单独调），不能用 !important 钉死。
+ */
 const CARD_PT = {
   root: {
     class:
-      '!h-full !w-full !rounded-[18px] !border !border-[var(--border-default)] !bg-[var(--surface-overlay)] !p-[14px_18px_16px] !shadow-[var(--shadow-float)] backdrop-blur-[18px]'
+      '!h-full !w-full !rounded-[var(--r-feature)] !border !p-[14px_18px_16px] backdrop-blur-[18px] lab-card'
   },
   body: { class: '!h-full !p-0' },
   content: { class: '!h-full !p-0' }
@@ -366,15 +384,14 @@ const CARD_PT = {
 
 /**
  * 中段时序（RunTimeline）与下段运行矩阵：机器人点亮后同样被照亮。
- * 白圈用 inset ring 而不是 border——不给这两个无边框区块增加 1px 布局跳动；
- * 外泛光与暖色染色跟卡片同一套光语言，强度由 robotLight 逐帧驱动。
+ * 不加白圈内描边（用户要求）——点亮轮廓只靠暖色染色与外泛光，强度由 robotLight 逐帧驱动。
  */
 const litPanel = computed(() => robotLight.value > 0.02)
 
 const litGlow = computed(() => {
   const light = robotLight.value
   return {
-    boxShadow: `inset 0 0 0 1px rgba(255,249,240,${(0.92 * light).toFixed(3)}), 0 0 ${Math.round(10 + 24 * light)}px rgba(255,178,102,${(0.32 * light).toFixed(3)}), 0 0 ${Math.round(80 * light)}px rgba(255,150,60,${(0.16 * light).toFixed(3)})`,
+    boxShadow: `0 0 ${Math.round(10 + 24 * light)}px rgba(255,178,102,${(0.32 * light).toFixed(3)}), 0 0 ${Math.round(80 * light)}px rgba(255,150,60,${(0.16 * light).toFixed(3)})`,
     background: `rgba(255,180,107,${(0.07 * light).toFixed(3)})`
   }
 })
@@ -464,6 +481,8 @@ let robotJob: { t0: number; step: RobotStep; done?: () => void } | null = null
 function robotRun(step: RobotStep, done?: () => void): void {
   const job = { t0: performance.now(), step, done }
   robotJob = job
+  // 声明「Lab 页动画在位」：store 的兜底灯光渐变立即让位，节奏以页面动画为准
+  robot.setLabAnimating(true)
   const tick = (now: number): void => {
     if (robotJob !== job) return
     const s = step(now - job.t0)
@@ -474,6 +493,7 @@ function robotRun(step: RobotStep, done?: () => void): void {
     robotRender()
     if (s.done) {
       robotJob = null
+      robot.setLabAnimating(false)
       done?.()
       return
     }
@@ -560,6 +580,19 @@ const robotLaunchActive = computed({
   set: () => toggleRobot()
 })
 
+/**
+ * 侧边栏「开关灯」翻转全局 powerOn 时，本页动画跟随（Lab 页在位则以页面动画为准，
+ * store 兜底渐变自动让位）。本页自身的 LAUNCH 开关只在动画收尾才落 powerOn，
+ * 那时状态已是 awake/idle，跟随函数的守卫会直接返回，不会二次触发。
+ */
+watch(
+  () => robot.powerOn,
+  (on) => {
+    if (on) robotWake()
+    else robotSleep()
+  }
+)
+
 let robotParallaxCleanup: (() => void) | null = null
 
 function seedRobotMotes(): void {
@@ -633,11 +666,11 @@ function attachRobotParallax(): void {
             MANIFOLD
           </span>
           <Button unstyled
-            class="group inline-flex cursor-pointer items-center gap-[8px] border-0 bg-transparent p-0 text-[13px] font-500 text-[var(--text-primary)] transition-[color,text-shadow] duration-[250ms] [-webkit-app-region:no-drag] hover:text-[var(--viz-amber)] hover:[text-shadow:0_0_10px_rgba(245,158,11,0.45),0_0_22px_rgba(245,158,11,0.25)]"
+            class="group inline-flex cursor-pointer items-center gap-[8px] border-0 bg-transparent p-0 text-[13px] font-500 text-[var(--text-primary)] transition-[color,text-shadow] duration-[var(--t-slow)] [-webkit-app-region:no-drag] hover:text-[var(--viz-amber)] hover:[text-shadow:0_0_10px_rgba(245,158,11,0.45),0_0_22px_rgba(245,158,11,0.25)]"
             @click="enterConsole">
             {{ t('lab.enterConsole') }}
             <UiIcon name="angle-double-right"
-              class="text-[14px] transition-[transform,color,text-shadow] duration-[250ms] group-hover:translate-x-[3px] group-hover:text-[var(--viz-amber)] group-hover:[text-shadow:0_0_10px_rgba(245,158,11,0.6)]" />
+              class="text-[14px] transition-[transform,color,text-shadow] duration-[var(--t-slow)] group-hover:translate-x-[3px] group-hover:text-[var(--viz-amber)] group-hover:[text-shadow:0_0_10px_rgba(245,158,11,0.6)]" />
           </Button>
         </div>
       </header>
@@ -651,14 +684,14 @@ function attachRobotParallax(): void {
               class="lab-lit-scope grid grid-cols-1 gap-x-[clamp(16px,2.5vw,32px)] gap-y-[clamp(12px,2vh,20px)] lg:grid-cols-12">
               <div class="lg:col-span-4">
                 <div
-                  class="[font-family:var(--font-mono)] text-[10px] font-600 tracking-[0.18em] text-[var(--text-tertiary)]">
+                  class="[font-family:var(--font-mono)] text-[11px] font-600 tracking-[0.18em] text-[var(--text-tertiary)]">
                   WORKFLOW AUTOMATION
                 </div>
                 <h1
-                  class="m-0 mt-[10px] text-[30px] font-600 leading-[1.3] tracking-[-0.005em] text-[var(--text-primary)]">
+                  class="m-0 mt-[var(--pad-panel-sm)] text-[30px] font-600 leading-[1.3] tracking-[-0.005em] text-[var(--text-primary)]">
                   {{ t('lab.heroTitle') }}
                 </h1>
-                <p class="m-0 mt-[10px]  text-[13px] leading-[23px] text-[var(--text-secondary)]">
+                <p class="m-0 mt-[var(--pad-panel-sm)]  text-[13px] leading-[23px] text-[var(--text-secondary)]">
                   {{ t('lab.heroDesc') }}
                 </p>
               </div>
@@ -672,16 +705,16 @@ function attachRobotParallax(): void {
                     <template #content>
                       <div class="flex items-center justify-between">
                         <span class="text-[12.5px] font-500 text-[var(--text-primary)]">{{ t('lab.sysLoad') }}</span>
-                        <span class="inline-flex items-center gap-[5px] text-[10.5px] text-[var(--text-primary)]">
+                        <span class="inline-flex items-center gap-[5px] text-[11px] text-[var(--text-primary)]">
                           <span class="h-[5px] w-[5px] rounded-full bg-[var(--text-primary)]" />
                           {{ t('lab.realtimeHost') }}
                         </span>
                       </div>
 
-                      <div class="mt-[10px]">
+                      <div class="mt-[var(--pad-panel-sm)]">
                         <div class="flex items-baseline justify-between">
                           <span
-                            class="[font-family:var(--font-mono)] text-[9px] tracking-[0.1em] text-[var(--text-tertiary)]">CPU</span>
+                            class="[font-family:var(--font-mono)] text-[11px] tracking-[0.1em] text-[var(--text-tertiary)]">CPU</span>
                           <span
                             class="[font-family:var(--font-mono)] text-[15px] font-600 text-[var(--text-primary)]">{{
                               systemCpu
@@ -700,10 +733,10 @@ function attachRobotParallax(): void {
                       <div class="mt-[8px]">
                         <div class="flex items-baseline justify-between gap-[8px]">
                           <span
-                            class="[font-family:var(--font-mono)] text-[9px] tracking-[0.1em] text-[var(--text-tertiary)]">{{ t('lab.memLabel') }}</span>
-                          <span class="flex items-baseline gap-[10px]">
+                            class="[font-family:var(--font-mono)] text-[11px] tracking-[0.1em] text-[var(--text-tertiary)]">{{ t('lab.memLabel') }}</span>
+                          <span class="flex items-baseline gap-[var(--pad-panel-sm)]">
                             <em
-                              class="[font-family:var(--font-mono)] text-[9px] not-italic text-[var(--text-tertiary)]">{{
+                              class="[font-family:var(--font-mono)] text-[11px] not-italic text-[var(--text-tertiary)]">{{
                                 memoryText }}</em>
                             <b class="[font-family:var(--font-mono)] text-[15px] font-600 text-[var(--text-primary)]">{{
                               memoryPercent }}%</b>
@@ -729,24 +762,24 @@ function attachRobotParallax(): void {
                       <div class="flex h-full flex-col">
                         <div class="flex items-center justify-between">
                           <span class="text-[12.5px] font-500 text-[var(--text-primary)]">{{ t('lab.wfRuns') }}</span>
-                          <span class="inline-flex items-center gap-[5px] text-[10.5px] text-[var(--text-primary)]">
+                          <span class="inline-flex items-center gap-[5px] text-[11px] text-[var(--text-primary)]">
                             <span class="h-[5px] w-[5px] rounded-full bg-[var(--text-primary)]" />
                             {{ t('lab.realtime') }}
                           </span>
                         </div>
                         <!-- 四个面板状态：与运行面板的 KPI 卡片同口径 -->
-                        <div class="mt-[10px] grid flex-1 grid-cols-2 gap-x-[12px] gap-y-[10px]">
+                        <div class="mt-[var(--pad-panel-sm)] grid flex-1 grid-cols-2 gap-x-[var(--pad-panel-md)] gap-y-[var(--pad-panel-sm)]">
                           <div>
                             <b
                               class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
                                 runningWorkflowCount }}</b>
-                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">{{ t('lab.runningWf') }}</span>
+                            <span class="mt-[2px] block text-[11px] text-[var(--text-tertiary)]">{{ t('lab.runningWf') }}</span>
                           </div>
                           <div>
                             <b
                               class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
                                 runToday }}</b>
-                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">
+                            <span class="mt-[2px] block text-[11px] text-[var(--text-tertiary)]">
                               {{ t('lab.todayRuns', { rate: successText }) }}
                             </span>
                           </div>
@@ -757,18 +790,18 @@ function attachRobotParallax(): void {
                                 projectCount
                                 }}</small>
                             </b>
-                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">{{ t('lab.workflowsProjects') }}</span>
+                            <span class="mt-[2px] block text-[11px] text-[var(--text-tertiary)]">{{ t('lab.workflowsProjects') }}</span>
                           </div>
                           <div>
                             <b
                               class="block [font-family:var(--font-mono)] text-[18px] font-600 leading-[1.15] text-[var(--text-primary)]">{{
                                 formatMemory(appMemoryMb) }}</b>
-                            <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">{{ t('lab.memLevel') }}</span>
+                            <span class="mt-[2px] block text-[11px] text-[var(--text-tertiary)]">{{ t('lab.memLevel') }}</span>
                           </div>
                         </div>
 
                         <div
-                          class="mt-[10px] border-t border-[var(--border-subtle)] pt-[8px] [font-family:var(--font-mono)] text-[9px] tracking-[0.08em] text-[var(--text-tertiary)]">
+                          class="mt-[var(--pad-panel-sm)] border-t border-[var(--border-subtle)] pt-[8px] [font-family:var(--font-mono)] text-[11px] tracking-[0.08em] text-[var(--text-tertiary)]">
                           {{ memoryLimitMb ? `MEM LIMIT ${formatMemory(memoryLimitMb)}` : 'NO MEM LIMIT' }}
                         </div>
                       </div>
@@ -806,13 +839,13 @@ function attachRobotParallax(): void {
               <!-- 流程链 -->
               <!-- <div class="w-full lg:col-span-7 lg:col-start-5 lg:row-start-2 lg:self-center">
             <div
-              class="[font-family:var(--font-mono)] text-[10px] font-500 tracking-[0.16em] text-[var(--text-tertiary)]">
+              class="[font-family:var(--font-mono)] text-[11px] font-500 tracking-[0.16em] text-[var(--text-tertiary)]">
               运行中的流程
             </div>
 
             <div class="mt-[16px] flex w-full items-center" role="list" aria-label="工作流节点">
               <div
-                class="flex h-[42px] flex-1 basis-0 items-center justify-center rounded-[14px] border border-[var(--border-default)] bg-[var(--surface-overlay)] text-[11px] text-[var(--text-secondary)] transition-colors duration-[200ms] hover:border-[var(--border-strong)] hover:text-[var(--text-body)]"
+                class="flex h-[42px] flex-1 basis-0 items-center justify-center rounded-[var(--r-card)] border border-[var(--border-default)] bg-[var(--surface-overlay)] text-[11px] text-[var(--text-secondary)] transition-colors duration-[var(--t-base)] hover:border-[var(--border-strong)] hover:text-[var(--text-body)]"
                 role="listitem">
                 触发器
               </div>
@@ -824,7 +857,7 @@ function attachRobotParallax(): void {
               </div>
 
               <div
-                class="flex h-[42px] flex-1 basis-0 items-center justify-center rounded-[14px] border border-[var(--border-default)] bg-[var(--surface-overlay)] text-[11px] text-[var(--text-secondary)] transition-colors duration-[200ms] hover:border-[var(--border-strong)] hover:text-[var(--text-body)]"
+                class="flex h-[42px] flex-1 basis-0 items-center justify-center rounded-[var(--r-card)] border border-[var(--border-default)] bg-[var(--surface-overlay)] text-[11px] text-[var(--text-secondary)] transition-colors duration-[var(--t-base)] hover:border-[var(--border-strong)] hover:text-[var(--text-body)]"
                 role="listitem">
                 条件判断
               </div>
@@ -836,7 +869,7 @@ function attachRobotParallax(): void {
               </div>
 
               <div
-                class="flex h-[42px] flex-1 basis-0 items-center justify-center rounded-[14px] border border-[var(--surface-inverse)] bg-[var(--surface-inverse)] text-[10.5px] font-500 text-[var(--text-inverse)]"
+                class="flex h-[42px] flex-1 basis-0 items-center justify-center rounded-[var(--r-card)] border border-[var(--surface-inverse)] bg-[var(--surface-inverse)] text-[11px] font-500 text-[var(--text-inverse)]"
                 role="listitem">
                 AI 处理 · 运行中
               </div>
@@ -848,7 +881,7 @@ function attachRobotParallax(): void {
               </div>
 
               <div
-                class="flex h-[42px] flex-1 basis-0 items-center justify-center rounded-[14px] border border-[var(--border-default)] bg-[var(--surface-overlay)] text-[11px] text-[var(--text-secondary)] transition-colors duration-[200ms] hover:border-[var(--border-strong)] hover:text-[var(--text-body)]"
+                class="flex h-[42px] flex-1 basis-0 items-center justify-center rounded-[var(--r-card)] border border-[var(--border-default)] bg-[var(--surface-overlay)] text-[11px] text-[var(--text-secondary)] transition-colors duration-[var(--t-base)] hover:border-[var(--border-strong)] hover:text-[var(--text-body)]"
                 role="listitem">
                 回写
               </div>
@@ -872,7 +905,7 @@ function attachRobotParallax(): void {
                     <div class="flex items-start justify-between gap-[16px]">
                       <div class="min-w-0">
                         <h3 class="m-0 text-[12.5px] font-500 text-[var(--text-primary)]">{{ t('lab.matrixTitle') }}</h3>
-                        <p class="m-0 mt-[6px] text-[10.5px] text-[var(--text-tertiary)]">
+                        <p class="m-0 mt-[var(--pad-chip)] text-[11px] text-[var(--text-tertiary)]">
                           {{ t('lab.matrixHint') }}
                         </p>
                       </div>
@@ -882,29 +915,29 @@ function attachRobotParallax(): void {
                           <b
                             class="block [font-family:var(--font-mono)] text-[17px] font-600 leading-[1.3] text-[var(--text-primary)]">{{
                               successRateText }}</b>
-                          <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">{{ t('lab.successRate') }}</span>
+                          <span class="mt-[2px] block text-[11px] text-[var(--text-tertiary)]">{{ t('lab.successRate') }}</span>
                         </div>
                         <div class="text-right">
                           <b
                             class="block [font-family:var(--font-mono)] text-[17px] font-600 leading-[1.3] text-[var(--text-primary)]">{{
                               medianDurationText }}</b>
-                          <span class="mt-[2px] block text-[10.5px] text-[var(--text-tertiary)]">{{ t('lab.medianDuration') }}</span>
+                          <span class="mt-[2px] block text-[11px] text-[var(--text-tertiary)]">{{ t('lab.medianDuration') }}</span>
                         </div>
                       </div>
                     </div>
 
                     <!-- 24 列状态格：作为独立块铺满整行，不再挤在右侧统计列里 -->
-                    <div class="mt-[10px] grid w-full grid-cols-[repeat(24,minmax(0,1fr))] gap-[6px]"
+                    <div class="mt-[var(--pad-panel-sm)] grid w-full grid-cols-[repeat(24,minmax(0,1fr))] gap-[var(--pad-chip)]"
                       aria-hidden="true">
                       <span v-for="(status, index) in matrixCells" :key="index"
-                        class="aspect-square w-full rounded-[3px] blur-[0.1px] transition-colors duration-500"
+                        class="aspect-square w-full rounded-[var(--r-xs)] blur-[0.1px] transition-colors duration-500"
                         :class="MATRIX_CLASS[status]"
                         :style="{ animationDelay: `${(index % 2) * 650 + Math.floor(index / 24) * 180}ms` }" />
                     </div>
 
                     <!-- 图例：与状态格左对齐 -->
                     <div
-                      class="mt-[6px] flex flex-wrap items-center gap-x-[12px] gap-y-[6px] [font-family:var(--font-mono)] text-[9px] tracking-[0.06em] text-[var(--text-tertiary)]">
+                      class="mt-[var(--pad-chip)] flex flex-wrap items-center gap-x-[var(--pad-panel-md)] gap-y-[var(--pad-chip)] [font-family:var(--font-mono)] text-[11px] tracking-[0.06em] text-[var(--text-tertiary)]">
                       <span v-for="item in MATRIX_LEGEND" :key="item.key" class="inline-flex items-center gap-[5px]">
                         <i class="h-[5px] w-[5px] rounded-full" :class="item.dot" />
                         {{ t(item.labelKey) }} {{ matrixCounts[item.key] }}
@@ -956,24 +989,44 @@ function attachRobotParallax(): void {
   --lit-src-surface-hover: var(--surface-hover);
 }
 
+/*
+ * 看板卡边缘：亮色 = 白面 + hairline + 柔和浮影（原效果）；暗色 = 面板底与页面底
+ * 只差半档、黑阴影沉底不可见，浮影换成「顶部 1px 内嵌高光 + 亮描边 + 低强度暖影」，
+ * 卡片才从 ink 底上读得出来。边框色由这里给（CARD_PT 只挂 !border 开关）。
+ */
+.lab-card {
+  border: 1px solid var(--border-default);
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-float);
+}
+
+html[data-theme='dark'] .lab-card {
+  /* 半透明 inset 色：保住 backdrop-blur 的毛玻璃质感，又比页面底亮半档 */
+  background: rgba(15, 23, 42, 0.88);
+  border-color: var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(248, 250, 252, 0.07),
+    0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
 .lab-lit-panel {
-  border-radius: 18px;
+  border-radius: var(--r-feature);
   padding: 14px 18px 16px;
   transition: box-shadow .45s ease, background-color .45s ease;
 }
 
 .lab-lit-panel.is-lit {
   color: var(--text-primary);
-  --text-primary: color-mix(in srgb, var(--lit-src-text-primary) 58%, #ffb46b);
-  --text-secondary: color-mix(in srgb, var(--lit-src-text-secondary) 58%, #ffb46b);
-  --text-tertiary: color-mix(in srgb, var(--lit-src-text-tertiary) 40%, #ffb46b);
-  --text-inverse: color-mix(in srgb, var(--lit-src-text-inverse) 68%, #ffb46b);
-  --border-default: color-mix(in srgb, var(--lit-src-border-default) 55%, #ffb46b);
-  --border-subtle: color-mix(in srgb, var(--lit-src-border-subtle) 50%, #ffb46b);
-  --border-strong: color-mix(in srgb, var(--lit-src-border-strong) 45%, #ffb46b);
-  --surface-inverse: color-mix(in srgb, var(--lit-src-surface-inverse) 78%, #ffb46b);
-  --surface-chip: color-mix(in srgb, var(--lit-src-surface-chip) 85%, #ffb46b);
-  --surface-hover: color-mix(in srgb, var(--lit-src-surface-hover) 85%, #ffb46b);
+  --text-primary: color-mix(in srgb, var(--lit-src-text-primary) 58%, var(--lab-glow-warm));
+  --text-secondary: color-mix(in srgb, var(--lit-src-text-secondary) 58%, var(--lab-glow-warm));
+  --text-tertiary: color-mix(in srgb, var(--lit-src-text-tertiary) 40%, var(--lab-glow-warm));
+  --text-inverse: color-mix(in srgb, var(--lit-src-text-inverse) 68%, var(--lab-glow-warm));
+  --border-default: color-mix(in srgb, var(--lit-src-border-default) 55%, var(--lab-glow-warm));
+  --border-subtle: color-mix(in srgb, var(--lit-src-border-subtle) 50%, var(--lab-glow-warm));
+  --border-strong: color-mix(in srgb, var(--lit-src-border-strong) 45%, var(--lab-glow-warm));
+  --surface-inverse: color-mix(in srgb, var(--lit-src-surface-inverse) 78%, var(--lab-glow-warm));
+  --surface-chip: color-mix(in srgb, var(--lit-src-surface-chip) 85%, var(--lab-glow-warm));
+  --surface-hover: color-mix(in srgb, var(--lit-src-surface-hover) 85%, var(--lab-glow-warm));
   transition: box-shadow .45s ease, background-color .45s ease, color .45s ease;
 }
 
@@ -1111,7 +1164,7 @@ function attachRobotParallax(): void {
   top: 63.6%;
   width: 3.6%;
   aspect-ratio: 1;
-  background: radial-gradient(circle, #fffdf5 0%, #ffe9c2 42%, rgba(255, 196, 110, 0) 76%);
+  background: radial-gradient(circle, var(--lab-glow-core) 0%, var(--lab-glow-core-2) 42%, rgba(255, 196, 110, 0) 76%);
   filter: blur(2px);
   mix-blend-mode: screen;
   opacity: calc(var(--light) * .98);
@@ -1208,7 +1261,7 @@ function attachRobotParallax(): void {
   width: 2px;
   height: 2px;
   border-radius: 50%;
-  background: #ffd9a8;
+  background: var(--lab-glow-mote);
   opacity: 0;
   filter: blur(.4px);
   animation: robot-float-up linear infinite;

@@ -6,6 +6,7 @@
  */
 import type {
   NodeRetryPolicy,
+  LoopItemSelection,
   NodeStatus,
   PopupPolicy,
   RunError,
@@ -82,6 +83,11 @@ export interface RunGraphOptions {
   nodeIntervalMs?: number
   /** 循环轮次间隔（ms）：循环体相邻两轮之间的缓冲（0 = 不间隔，默认） */
   loopIntervalMs?: number
+  /**
+   * 循环体「单次运行」：只跑指定循环节点的某一项（0 基）。
+   * 由测试运行入口传入；逐层透传给嵌套图，只有 nodeKey 命中的循环收窄范围。
+   */
+  loopItem?: LoopItemSelection
   /**
    * 项目级失败策略（M6 6.2）：
    *  - continue-independent（默认）：失败节点的下游跳过，无依赖分支继续执行——v1.0 固有行为
@@ -262,7 +268,7 @@ class PauseInterruptedError extends Error {
  * 这些节点普遍挂着 10-30s 的超时等待 —— 不能打断的话，「点暂停」后循环体
  * 还会继续动半分钟。点击 / 填写 / 上传类有真实副作用，仍按节点边界挂起。
  */
-const PAUSE_INTERRUPTIBLE = new Set(['browser.wait', 'browser.extract', 'browser.goto', 'browser.check'])
+const PAUSE_INTERRUPTIBLE = new Set(['browser.wait', 'browser.extract', 'browser.goto', 'browser.check', 'browser.exists'])
 
 /**
  * 浏览器节点串行锁（并发执行的前提，见 6.2「无依赖节点可并行」）：
@@ -440,6 +446,10 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
 
   const { incoming, indegree } = buildAdjacency(edges)
 
+  // id → node 索引：调度全程按 id 找节点（runOne、剪枝上报、循环出口判定），
+  // 线性 find 在大图上是每批次 O(N)，一次建表全程 O(1)
+  const nodeById = new Map<string, WorkflowNode>(nodes.map((n) => [n.id, n]))
+
   /**
    * 循环体「末端回接边」（循环体末节点 → 循环节点）只是结构占位：
    * 子图不含它（bodyEdges 只留体内边），它也不该给 loop 计入度、
@@ -448,7 +458,7 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
    * 语义与分支剪枝的「死边」一致：放行入度、不传数据（deadEdges）。
    */
   for (const edge of edges) {
-    const isLoopTarget = nodes.some((n) => n.id === edge.target && n.type === 'flow.loop')
+    const isLoopTarget = nodeById.get(edge.target)?.type === 'flow.loop'
     if (!isLoopTarget || !isLoopBackEdge(edge.target, edge, edges)) continue
     indegree.set(edge.target, Math.max(0, (indegree.get(edge.target) ?? 1) - 1))
     deadEdges.add(edge)
@@ -481,7 +491,7 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
   nodes.forEach((node) => remaining.set(node.id, indegree.get(node.id) ?? 0))
 
   const runOne = async (nodeId: string): Promise<void> => {
-    const node = nodes.find((n) => n.id === nodeId)
+    const node = nodeById.get(nodeId)
     if (!node) return
 
     /**
@@ -581,6 +591,8 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       // 运行节奏属于「整次运行」：编排执行器据此透传，内层图保持同一节流
       nodeIntervalMs: options.nodeIntervalMs,
       loopIntervalMs: options.loopIntervalMs,
+      // 循环体单次运行：编排执行器据此透传给内层图，按 nodeKey 命中指定循环节点
+      loopItem: options.loopItem,
       // 循环体迭代项：脚本 `$item`（体外为 undefined → 沙盒里是 null）
       item: options.iteratedItem,
       itemIndex: options.iteratedIndex,
@@ -655,7 +667,7 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
           (edge) => body.has(edge.source) && !body.has(edge.target) && edge.target !== node.id
         )
         if (leaked.length) {
-          const target = nodes.find((n) => n.id === leaked[0].target)
+          const target = nodeById.get(leaked[0].target)
           throw new Error(
             `循环体末端连到了外部节点「${target?.name ?? leaked[0].target}」：请改为从「完成」出口连接`
           )
@@ -679,6 +691,7 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
        * 嵌套循环各自裁自己的子图：这一层只处理直接包含目标的子图，原目标继续
        * 透传给子图，由内层循环再解析（resolveStopNodeKey 会把更深的目标归到内层循环）。
        */
+      const bodyById = new Map<string, WorkflowNode>(rawBodyNodes.map((n) => [n.id, n]))
       const bodyGraph: WorkflowGraph = (() => {
         const full = { nodes: rawBodyNodes, edges: rawBodyEdges } as WorkflowGraph
         if (!options.stopAtNodeKey) return full
@@ -690,8 +703,26 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
           : options.stopAtNodeKey
         const resolved = resolveStopNodeKey(full, stopKey)
         // 目标不在本层（可能在更外层或无关分支）：本层不做裁剪
-        if (!rawBodyNodes.some((n) => n.id === resolved)) return full
+        if (!bodyById.has(resolved)) return full
         return pruneGraphToAncestors(full, stopKey)
+      })()
+      /**
+       * 「执行到此」目标命中本层循环（体内节点，或目标就是循环节点本身）——
+       * 轮次只跑第一项：调试语义是「看一轮的执行效果」，跑完全部 items 等于把
+       * 调试目标淹没在循环里；显式「只跑选中项」（loopItem）的轮次选择优先级更高，
+       * 见 startIndex/endIndex。
+       */
+      const stopTargetsThisLoop = (() => {
+        if (!options.stopAtNodeKey) return false
+        const prefix = `${node.id}//`
+        const stopKey = options.stopAtNodeKey.startsWith(prefix)
+          ? options.stopAtNodeKey.slice(prefix.length)
+          : options.stopAtNodeKey
+        // 目标就是循环节点本身：体内子图裁不裁无所谓（bodyGraph 已是目标上游闭包），
+        // 轮次收敛为第一项是本层的职责
+        if (stopKey === node.id) return true
+        const resolved = resolveStopNodeKey({ nodes: rawBodyNodes, edges: rawBodyEdges }, stopKey)
+        return bodyById.has(resolved)
       })()
       /** 下传给子图的原目标：剥掉本层前缀后的剩余部分（嵌套循环继续解析） */
       const childStopKey = options.stopAtNodeKey
@@ -701,9 +732,8 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         : undefined
       const bodyNodes = bodyGraph.nodes
       const bodyEdges = bodyGraph.edges
-      const terminalIds = bodyNodes
-        .filter((n) => !bodyEdges.some((e) => e.source === n.id))
-        .map((n) => n.id)
+      const bodySourceIds = new Set(bodyEdges.map((e) => e.source))
+      const terminalIds = bodyNodes.filter((n) => !bodySourceIds.has(n.id)).map((n) => n.id)
       const continueOnError = node.config.continueOnError === true
       const results: Array<{ index: number; ok: boolean; output?: unknown; error?: string }> = []
       // 循环输出会随运行记录落库：100 轮 × 1MB 表格就是 100MB 常驻。
@@ -713,12 +743,30 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       let last: RunGraphResult | null = null
 
       const loopGapMs = Math.max(0, options.loopIntervalMs ?? 0)
-      for (let index = 0; index < items.length; index += 1) {
+      /**
+       * 循环体「单次运行」：只跑指定循环节点的一项（0 基索引）。
+       * 保留原索引而不是把数组切片 —— 选中第 N 项调试时，$item.__index / $index
+       * 必须与预览序号一致，否则脚本与定位节点看到的轮次会错位。
+       * 索引越界夹到末项；其它循环节点（含嵌套）不受影响。
+       */
+      const requested = options.loopItem?.index
+      const singleIndex =
+        options.loopItem?.nodeKey === node.id &&
+        items.length > 0 &&
+        typeof requested === 'number' &&
+        Number.isFinite(requested)
+          ? Math.max(0, Math.min(items.length - 1, Math.floor(requested)))
+          : null
+      // 「执行到此」命中本循环体：只跑第一项（显式 loopItem 优先，见上方 singleIndex）
+      const stopOnly = stopTargetsThisLoop && singleIndex === null
+      const startIndex = singleIndex ?? 0
+      const endIndex = singleIndex !== null ? singleIndex + 1 : stopOnly ? 1 : items.length
+      for (let index = startIndex; index < endIndex; index += 1) {
         if (signal.aborted) break
         await pauseGate.wait()
 
         // 循环轮次间隔：相邻两轮之间留缓冲，削平长循环的资源峰值（点停止立即中断）
-        if (index > 0 && loopGapMs > 0 && !signal.aborted) {
+        if (index > startIndex && loopGapMs > 0 && !signal.aborted) {
           await pacingSleep(loopGapMs, signal)
         }
 
@@ -767,6 +815,8 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
           // 循环体子图沿用同一套运行节奏：体内批次间/嵌套轮次间都保持节流
           nodeIntervalMs: options.nodeIntervalMs,
           loopIntervalMs: options.loopIntervalMs,
+          // 单次运行选择按 nodeKey 命中：嵌套循环各裁各的，不误伤其它循环
+          loopItem: options.loopItem,
           initialInput: item,
           initialInputFallback: item,
           signal,
@@ -1255,7 +1305,7 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
           if (nodeStatuses[descendant] === 'pending' && !skipped.has(descendant)) {
             skipped.add(descendant)
             nodeStatuses[descendant] = 'skipped'
-            const target = nodes.find((n) => n.id === descendant)
+            const target = nodeById.get(descendant)
             emit({
               type: 'node:failed',
               nodeKey: descendant,
@@ -1282,7 +1332,7 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
        * 循环节点：循环体已经由引擎逐轮执行过，不能再按「未命中分支」剪枝
        * （那样会把刚跑完的节点改回 skipped）。这里只放行「完成」出口。
        */
-      if (nodes.find((n) => n.id === nodeId)?.type === 'flow.loop') {
+      if (nodeById.get(nodeId)?.type === 'flow.loop') {
         outgoing
           .filter((edge) => !edge.sourceHandle || activePorts.includes(edge.sourceHandle))
           .forEach(advance)
@@ -1316,7 +1366,7 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
         if (nodeStatuses[id] !== 'pending' || skipped.has(id)) continue
         skipped.add(id)
         nodeStatuses[id] = 'skipped'
-        const target = nodes.find((n) => n.id === id)
+        const target = nodeById.get(id)
         emit({
           type: 'node:failed',
           nodeKey: id,
@@ -1355,6 +1405,16 @@ export async function runGraph(options: RunGraphOptions): Promise<RunGraphResult
       await pacingSleep(nodeGapMs, signal)
     }
   }
+
+  /**
+   * 收尾闸门：暂停作用于**整次运行**，不只是「下一个节点开始前」。
+   * 编辑器「执行到此」的测试运行只有目标节点及其上游，最后一个节点跑完就直接落终态，
+   * 旧实现只在新节点开始前等闸门 —— 没有下一个节点边界时，暂停请求永远等不到生效点，
+   * 界面上就是「点了暂停没反应，跑完直接成功」。
+   * 这里在落终态前再过一次闸门：暂停时冻结在收尾处（run:end 不发出、浏览器会话不回收），
+   * resume 后才继续落库；stop() 会先 resume 再 abort，不会卡住收尾。
+   */
+  await pauseGate.wait()
 
   /**
    * 兜底收口：fail-fast / 外部停止 / 图中存在不可达环时，调度循环退出后

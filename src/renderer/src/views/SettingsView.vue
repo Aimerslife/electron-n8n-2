@@ -13,6 +13,7 @@ import UiMeter from '@/ui/UiMeter.vue'
 import UiMono from '@/ui/UiMono.vue'
 import UiSegmented from '@/ui/UiSegmented.vue'
 import UiIcon from '@/ui/UiIcon.vue'
+import UiLoading from '@/ui/UiLoading.vue'
 import type { IconName } from '@/ui/icons'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { useI18n } from 'vue-i18n'
@@ -22,7 +23,7 @@ import { useLogStore } from '@/stores/log'
 import { api, ev, onEvent } from '@/lib/api'
 import { setThemeMode, themeMode } from '@/design/theme'
 import { formatMemory } from '@/lib/format'
-import type { BrowserDownloadStatus, UpdateCheckResult, WorkspaceStats } from '@shared/types'
+import type { BrowserDownloadStatus, DataSource, UpdateCheckResult, WorkspaceStats } from '@shared/types'
 
 const settings = useSettingsStore()
 const ui = useUiStore()
@@ -36,6 +37,7 @@ type Category =
   | 'playwright'
   | 'sandbox'
   | 'ai'
+  | 'dataAgent'
   | 'env'
   | 'mcp'
   | 'logs'
@@ -48,6 +50,7 @@ const CATEGORIES: Array<{ key: Category; icon: IconName }> = [
   { key: 'playwright', icon: 'lock' },
   { key: 'sandbox', icon: 'code' },
   { key: 'ai', icon: 'sparkles' },
+  { key: 'dataAgent', icon: 'database' },
   { key: 'env', icon: 'shield' },
   { key: 'mcp', icon: 'server' },
   { key: 'logs', icon: 'align-left' },
@@ -189,6 +192,52 @@ async function testAi(): Promise<void> {
   } finally {
     aiTesting.value = false
   }
+}
+
+/* ---------------- 数据分析 Agent：数据源访问权限（默认拒绝） ---------------- */
+
+const dataSources = ref<DataSource[]>([])
+const dataAgentSaving = ref(false)
+
+/** 授权白名单（allowAll=false 时生效）；allowAll=true 时清单仅作展示 */
+const dataAgentAllowAll = computed(() => settings.settings?.dataAgent?.allowAll ?? false)
+const dataAgentIds = computed(() => settings.settings?.dataAgent?.dataSourceIds ?? [])
+
+async function refreshDataSources(): Promise<void> {
+  try {
+    dataSources.value = await api.datasource.list()
+  } catch {
+    dataSources.value = []
+  }
+}
+
+watch(active, (key) => {
+  if (key === 'dataAgent') void refreshDataSources()
+})
+
+/** 整段提交 dataAgent（allowAll + 白名单）：设置是整段覆盖式存储，缺键会丢 */
+async function saveDataAgent(next: { allowAll: boolean; dataSourceIds: string[] }): Promise<void> {
+  if (dataAgentSaving.value) return
+  dataAgentSaving.value = true
+  try {
+    await settings.update({ dataAgent: next })
+  } catch (error) {
+    ui.toast(t('settings.toast.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    dataAgentSaving.value = false
+  }
+}
+
+function toggleAllowAll(value: boolean): void {
+  // 关闭「允许全部」时保留已勾选的白名单（用户可能只是临时收回全量权限）
+  void saveDataAgent({ allowAll: value, dataSourceIds: dataAgentIds.value })
+}
+
+function toggleDataSource(id: string, checked: boolean): void {
+  const current = new Set(dataAgentIds.value)
+  if (checked) current.add(id)
+  else current.delete(id)
+  void saveDataAgent({ allowAll: dataAgentAllowAll.value, dataSourceIds: [...current] })
 }
 
 /* ---------------- 全局变量：safeStorage 加密落盘，节点配置里以 {{env.变量名}} 引用 ---------------- */
@@ -668,7 +717,7 @@ async function cancelKernelDownload(): Promise<void> {
     </ContextBar>
 
     <!-- 设置加载失败：给错误与重试入口，而不是整页空白 -->
-    <div v-if="!settings.settings && settings.error" class="flex flex-1 flex-col items-center justify-center gap-[12px]">
+    <div v-if="!settings.settings && settings.error" class="flex flex-1 flex-col items-center justify-center gap-[var(--pad-panel-md)]">
       <span class="text-[13px] text-2">{{ t('settings.loadFailed', { error: settings.error }) }}</span>
       <UiButton variant="secondary" size="sm" icon="refresh" :loading="settings.loading"
         @click="settings.load()">
@@ -676,17 +725,15 @@ async function cancelKernelDownload(): Promise<void> {
       </UiButton>
     </div>
 
-    <div v-else-if="!settings.settings" class="flex flex-1 items-center justify-center">
-      <span class="text-[12px] text-3">{{ t('settings.loading') }}</span>
-    </div>
+    <UiLoading v-else-if="!settings.settings" :text="t('settings.loading')" />
 
     <div v-else class="flex flex-1 min-h-0">
-      <nav class="flex w-[190px] flex-none flex-col gap-[2px] border-r border-hairline surface-panel px-[8px] py-[12px]">
+      <nav class="flex w-[190px] flex-none flex-col gap-[2px] border-r border-hairline surface-panel px-[8px] py-[var(--pad-panel-md)]">
         <UiButton
           v-for="item in CATEGORIES"
           :key="item.key"
           variant="bare"
-          class="flex h-[36px] w-full cursor-pointer items-center gap-[8px] rounded-[var(--r-field)] bg-transparent px-[10px] text-left text-[12px] text-2 transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1"
+          class="flex h-[36px] w-full cursor-pointer items-center gap-[8px] rounded-[var(--r-field)] bg-transparent px-[var(--pad-panel-sm)] text-left text-[12px] text-2 transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1"
           :class="active === item.key && 'bg-subtle font-600 text-1'"
           @click="active = item.key"
         >
@@ -713,18 +760,18 @@ async function cancelKernelDownload(): Promise<void> {
               @update:model-value="patch('theme', $event)"
             />
           </UiField>
-          <div class="grid grid-cols-3 gap-[10px]">
-            <div class="flex flex-col gap-[6px] border border-hairline rounded-[var(--r-card)] p-[12px] !bg-black !text-white">
+          <div class="grid grid-cols-3 gap-[var(--pad-panel-sm)]">
+            <div class="flex flex-col gap-[var(--pad-chip)] border border-hairline rounded-[var(--r-card)] p-[var(--pad-panel-md)] !bg-black !text-white">
               <span class="text-[11px] font-600">Uber Black</span>
               <code class="font-[var(--font-mono)] text-[11px] opacity-70">#000000</code>
             </div>
-            <div class="flex flex-col gap-[6px] border border-hairline rounded-[var(--r-card)] p-[12px] !bg-white !text-black">
+            <div class="flex flex-col gap-[var(--pad-chip)] border border-hairline rounded-[var(--r-card)] p-[var(--pad-panel-md)] !bg-white !text-black">
               <span class="text-[11px] font-600">Pure White</span>
               <code class="font-[var(--font-mono)] text-[11px] opacity-70">#ffffff</code>
             </div>
             <button
               type="button"
-              class="flex cursor-pointer flex-col gap-[6px] border rounded-[var(--r-card)] p-[12px] text-left transition-colors !bg-[#efefef] !text-black"
+              class="flex cursor-pointer flex-col gap-[var(--pad-chip)] border rounded-[var(--r-card)] p-[var(--pad-panel-md)] text-left transition-colors !bg-[#efefef] !text-black"
               :class="
                 themeMode === 'chipGray'
                   ? 'border-[#0A0A0A]'
@@ -776,7 +823,7 @@ async function cancelKernelDownload(): Promise<void> {
           <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.resource.title') }}</h2>
           <!-- 专家模式开关：关闭（默认）时隐藏并发/节奏等高级参数，界面保持简单 -->
           <div
-            class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[14px] py-[12px]"
+            class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[var(--pad-row)] py-[var(--pad-panel-md)]"
           >
             <div class="flex min-w-0 flex-col gap-[3px]">
               <span class="text-[12px] font-500 text-1">{{ t('settings.resource.expertMode') }}</span>
@@ -861,7 +908,7 @@ async function cancelKernelDownload(): Promise<void> {
             />
           </UiField>
           <div
-            class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[14px] py-[12px]"
+            class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[var(--pad-row)] py-[var(--pad-panel-md)]"
           >
             <div class="flex min-w-0 flex-col gap-[3px]">
               <span class="text-[12px] font-500 text-1">{{ t('settings.resource.runNotify') }}</span>
@@ -877,7 +924,7 @@ async function cancelKernelDownload(): Promise<void> {
         <!-- Playwright -->
         <section v-if="active === 'playwright'" class="flex max-w-[640px] flex-col gap-[18px]">
           <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.playwright.title') }}</h2>
-          <div class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[14px] py-[12px]">
+          <div class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[var(--pad-row)] py-[var(--pad-panel-md)]">
             <div class="flex min-w-0 flex-col gap-[3px]">
               <span class="text-[12px] font-500 text-1">{{ t('settings.playwright.headless') }}</span>
               <span class="text-[11px] text-3">{{ t('settings.playwright.headlessHint') }}</span>
@@ -896,26 +943,26 @@ async function cancelKernelDownload(): Promise<void> {
             />
           </UiField>
 
-          <div class="flex flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
-            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+          <div class="flex flex-col gap-[var(--pad-panel-sm)] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
+            <div class="flex min-w-0 items-center justify-between gap-[var(--pad-panel-md)]">
               <span class="text-[11px] text-2">{{ t('settings.playwright.currentKernel') }}</span>
               <UiBadge :tone="browserTone" size="sm">{{ info?.browserLabel ?? '—' }}</UiBadge>
             </div>
-            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+            <div class="flex min-w-0 items-center justify-between gap-[var(--pad-panel-md)]">
               <span class="text-[11px] text-2">{{ t('settings.playwright.executable') }}</span>
               <UiMono :text="info?.browserPath ?? t('settings.playwright.unresolved')" copyable />
             </div>
-            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+            <div class="flex min-w-0 items-center justify-between gap-[var(--pad-panel-md)]">
               <span class="text-[11px] text-2">{{ t('settings.playwright.coreVersion') }}</span>
               <UiBadge tone="muted" size="sm">{{ info?.playwrightVersion ?? '—' }}</UiBadge>
             </div>
-            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+            <div class="flex min-w-0 items-center justify-between gap-[var(--pad-panel-md)]">
               <span class="text-[11px] text-2">{{ t('settings.playwright.bundledChromiumFull') }}</span>
               <UiBadge :tone="info?.chromiumInstalled ? 'success' : 'muted'" size="sm">
                 {{ info?.chromiumInstalled ? t('settings.playwright.revision', { revision: info?.chromiumRevision }) : t('settings.playwright.notInstalled') }}
               </UiBadge>
             </div>
-            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+            <div class="flex min-w-0 items-center justify-between gap-[var(--pad-panel-md)]">
               <span class="text-[11px] text-2">{{ t('settings.playwright.dirKernel') }}</span>
               <UiBadge :tone="dl?.installedRevision ? 'success' : 'muted'" size="sm">
                 {{ dl?.installedRevision ? t('settings.playwright.revision', { revision: dl.installedRevision }) : t('settings.playwright.notInstalled') }}
@@ -923,8 +970,8 @@ async function cancelKernelDownload(): Promise<void> {
             </div>
 
             <!-- 下载 / 更新（M9）：官方源下载到浏览器目录，完成后新会话立即使用 -->
-            <div class="mt-[2px] flex flex-col gap-[8px] border-t border-hairline pt-[10px]">
-              <div class="flex min-w-0 items-center justify-between gap-[12px]">
+            <div class="mt-[2px] flex flex-col gap-[8px] border-t border-hairline pt-[var(--pad-panel-sm)]">
+              <div class="flex min-w-0 items-center justify-between gap-[var(--pad-panel-md)]">
                 <div class="flex min-w-0 flex-col gap-[2px]">
                   <span class="text-[12px] font-500 text-1">{{ t('settings.playwright.downloadTitle') }}</span>
                   <span class="text-[11px] text-3">
@@ -977,7 +1024,7 @@ async function cancelKernelDownload(): Promise<void> {
           <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.sandbox.title') }}</h2>
           <p class="m-0 text-[12px] text-3">{{ t('settings.sandbox.libsHint') }}</p>
           <div class="overflow-hidden border border-hairline rounded-[var(--r-card)]">
-            <div class="grid grid-cols-[110px_110px_80px_1fr] gap-x-[12px] border-b border-hairline bg-[var(--surface-sunken)] px-[14px] py-[8px] text-[11px] font-500 text-3">
+            <div class="grid grid-cols-[110px_110px_80px_1fr] gap-x-[var(--pad-panel-md)] border-b border-hairline bg-[var(--surface-sunken)] px-[var(--pad-row)] py-[8px] text-[11px] font-500 text-3">
               <span>{{ t('settings.sandbox.columns.globalName') }}</span>
               <span>{{ t('settings.sandbox.columns.package') }}</span>
               <span>{{ t('settings.sandbox.columns.version') }}</span>
@@ -986,7 +1033,7 @@ async function cancelKernelDownload(): Promise<void> {
             <div
               v-for="lib in info?.sandboxLibs ?? []"
               :key="lib.name"
-              class="grid grid-cols-[110px_110px_80px_1fr] items-center gap-x-[12px] border-b border-hairline px-[14px] py-[10px] text-[12px] last:border-b-0"
+              class="grid grid-cols-[110px_110px_80px_1fr] items-center gap-x-[var(--pad-panel-md)] border-b border-hairline px-[var(--pad-row)] py-[var(--pad-panel-sm)] text-[12px] last:border-b-0"
             >
               <UiMono :text="lib.globalName" />
               <span class="text-2">{{ lib.name }}</span>
@@ -1023,23 +1070,23 @@ async function cancelKernelDownload(): Promise<void> {
               </UiButton>
             </div>
             <!-- 模型清单：点选即保存生效；空清单时给常用预设引导 -->
-            <div class="mt-[8px] flex flex-wrap items-center gap-[6px]">
+            <div class="mt-[8px] flex flex-wrap items-center gap-[var(--pad-chip)]">
               <template v-if="aiModels.length">
                 <span
                   v-for="m in aiModels"
                   :key="m"
-                  class="group inline-flex cursor-pointer items-center gap-[6px] rounded-full border px-[11px] py-[5px] text-[12px] leading-none transition-colors"
+                  class="group inline-flex cursor-pointer items-center gap-[var(--pad-chip)] rounded-full border px-[11px] py-[5px] text-[12px] leading-none transition-colors"
                   :class="
                     m === aiModel.trim()
-                      ? 'border-[color-mix(in_srgb,var(--state-success)_45%,transparent)] bg-[var(--state-success-soft)] text-[var(--state-success-text)]'
-                      : 'border-[#e8e2d4] bg-white text-slate-500 hover:bg-[#fafaf9]'
+                      ? 'border-[color-mix(in_srgb,var(--state-success)_45%,transparent)] bg-[var(--state-success-tint)] text-[var(--state-success-text)]'
+                      : 'border-[var(--border-default)] bg-[var(--surface-panel)] text-slate-500 hover:bg-[var(--surface-hover)]'
                   "
                   role="button"
                   @click="pickModel(m)"
                 >
                   <span class="max-w-[220px] truncate">{{ m }}</span>
                   <span
-                    class="inline-flex text-[#a8a29a] hover:text-red-500"
+                    class="inline-flex text-[var(--text-tertiary)] hover:text-red-500"
                     role="button"
                     :title="t('settings.ai.removeModel')"
                     @click.stop="removeModel(m)"
@@ -1052,7 +1099,7 @@ async function cancelKernelDownload(): Promise<void> {
                 <span
                   v-for="m in MODEL_PRESETS"
                   :key="m"
-                  class="inline-flex cursor-pointer items-center gap-[5px] rounded-full border border-dashed border-[#e8e2d4] px-[11px] py-[5px] text-[12px] leading-none text-slate-400 transition-colors hover:border-[color-mix(in_srgb,var(--state-success)_40%,transparent)] hover:text-[var(--state-success-text)]"
+                  class="inline-flex cursor-pointer items-center gap-[5px] rounded-full border border-dashed border-[var(--border-default)] px-[11px] py-[5px] text-[12px] leading-none text-slate-400 transition-colors hover:border-[color-mix(in_srgb,var(--state-success)_40%,transparent)] hover:text-[var(--state-success-text)]"
                   role="button"
                   @click="pickModel(m)"
                 >
@@ -1061,7 +1108,7 @@ async function cancelKernelDownload(): Promise<void> {
                 </span>
               </template>
             </div>
-            <p class="m-0 mt-[6px] text-[11px] leading-[1.6] text-3">{{ t('settings.ai.modelListHint') }}</p>
+            <p class="m-0 mt-[var(--pad-chip)] text-[11px] leading-[1.6] text-3">{{ t('settings.ai.modelListHint') }}</p>
           </UiField>
           <UiField :label="t('settings.ai.apiKey')">
             <div class="flex items-center gap-[8px]">
@@ -1112,6 +1159,55 @@ async function cancelKernelDownload(): Promise<void> {
           </p>
         </section>
 
+        <!-- 数据分析 Agent：数据源访问权限（默认拒绝；Agent 只能读这里授权 ∩ 用户引用的数据源） -->
+        <section v-if="active === 'dataAgent'" class="flex max-w-[640px] flex-col gap-[18px]">
+          <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.dataAgent.title') }}</h2>
+          <p class="m-0 text-[12px] leading-[1.6] text-3">{{ t('settings.dataAgent.intro') }}</p>
+          <div
+            class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[var(--pad-row)] py-[var(--pad-panel-md)]"
+          >
+            <div class="flex min-w-0 flex-col gap-[3px]">
+              <span class="text-[12px] font-500 text-1">{{ t('settings.dataAgent.allowAll') }}</span>
+              <span class="text-[11px] text-3">{{ t('settings.dataAgent.allowAllHint') }}</span>
+            </div>
+            <UiToggle
+              :model-value="dataAgentAllowAll"
+              :disabled="dataAgentSaving"
+              @update:model-value="toggleAllowAll"
+            />
+          </div>
+          <UiField
+            v-if="!dataAgentAllowAll"
+            :label="t('settings.dataAgent.whitelist')"
+            :hint="t('settings.dataAgent.whitelistHint')"
+          >
+            <div
+              v-if="dataSources.length"
+              class="overflow-hidden border border-hairline rounded-[var(--r-card)]"
+            >
+              <label
+                v-for="source in dataSources"
+                :key="source.id"
+                class="flex cursor-pointer items-center gap-[10px] border-b border-hairline px-[var(--pad-row)] py-[9px] last:border-b-0"
+              >
+                <input
+                  type="checkbox"
+                  class="cursor-pointer"
+                  :checked="dataAgentIds.includes(source.id)"
+                  :disabled="dataAgentSaving"
+                  @change="toggleDataSource(source.id, ($event.target as HTMLInputElement).checked)"
+                />
+                <span class="min-w-0 flex-1 truncate text-[12px] text-1">{{ source.name }}</span>
+                <UiBadge tone="neutral" size="sm">{{ source.type }}</UiBadge>
+              </label>
+            </div>
+            <p v-else class="m-0 text-[11px] leading-[1.6] text-3">
+              {{ t('settings.dataAgent.noDataSources') }}
+            </p>
+          </UiField>
+          <p class="m-0 text-[11px] leading-[1.6] text-3">{{ t('settings.dataAgent.readonlyNote') }}</p>
+        </section>
+
         <!-- 全局变量：应用级环境变量，safeStorage 加密落盘，节点配置里以 {{env.变量名}} 引用 -->
         <section v-if="active === 'env'" class="flex max-w-[640px] flex-col gap-[18px]">
           <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.env.title') }}</h2>
@@ -1122,7 +1218,7 @@ async function cancelKernelDownload(): Promise<void> {
             <div
               v-for="key in envKeys"
               :key="key"
-              class="flex items-center gap-[10px] border-b border-hairline px-[14px] py-[9px] last:border-b-0"
+              class="flex items-center gap-[var(--pad-panel-sm)] border-b border-hairline px-[var(--pad-row)] py-[9px] last:border-b-0"
             >
               <!-- 改名态：输入框 + 保存/取消；值加密在主进程，改名原子完成 -->
               <template v-if="envRenaming === key">
@@ -1148,9 +1244,9 @@ async function cancelKernelDownload(): Promise<void> {
                 <span class="min-w-0 flex-1 truncate font-[var(--font-mono)] text-[11px] text-3">
                   {{ envRef(key) }}
                 </span>
-                <UiButton variant="bare" size="sm" icon="pencil" :disabled="envBusy" @click="startEnvRename(key)">
+                <UiButton variant="bare" size="sm" icon="pencil" :title="t('common.edit')" :disabled="envBusy" @click="startEnvRename(key)">
                 </UiButton>
-                <UiButton variant="bare" size="sm" icon="eraser" :disabled="envBusy" @click="removeEnvVar(key)">
+                <UiButton variant="bare" size="sm" icon="eraser" :title="t('common.delete')" :disabled="envBusy" @click="removeEnvVar(key)">
                 </UiButton>
               </template>
             </div>
@@ -1187,7 +1283,7 @@ async function cancelKernelDownload(): Promise<void> {
           <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.mcp.title') }}</h2>
           <p class="m-0 text-[12px] leading-[1.6] text-3">{{ t('settings.mcp.intro') }}</p>
 
-          <div class="flex items-center gap-[10px]">
+          <div class="flex items-center gap-[var(--pad-panel-sm)]">
             <UiToggle :model-value="mcpEnabled" :disabled="mcpSaving" @update:model-value="toggleMcp" />
             <span class="text-[13px]">{{ t('settings.mcp.enabled') }}</span>
             <UiBadge v-if="!mcpEnabled" size="sm">{{ t('settings.mcp.statusDisabled') }}</UiBadge>
@@ -1239,13 +1335,13 @@ async function cancelKernelDownload(): Promise<void> {
             </UiButton>
           </div>
 
-          <div class="flex flex-col gap-[10px] rounded-[var(--r-card)] border border-hairline p-[14px]">
+          <div class="flex flex-col gap-[var(--pad-panel-sm)] rounded-[var(--r-card)] border border-hairline p-[var(--pad-row)]">
             <p class="m-0 text-[12px] font-600">{{ t('settings.mcp.connectTitle') }}</p>
             <p class="m-0 text-[12px] leading-[1.6] text-3">{{ t('settings.mcp.connectHttp') }}</p>
             <p class="m-0 text-[12px] leading-[1.6] text-3">{{ t('settings.mcp.connectStdio') }}</p>
             <div class="flex items-start gap-[8px]">
               <pre
-                class="m-0 min-w-0 flex-1 overflow-auto rounded-[8px] bg-[#f6f4ee] p-[10px] font-[var(--font-mono)] text-[11px] leading-[1.6] text-2"
+                class="m-0 min-w-0 flex-1 overflow-auto rounded-[var(--r-field)] bg-[var(--surface-inset)] p-[var(--pad-panel-sm)] font-[var(--font-mono)] text-[11px] leading-[1.6] text-2"
               >{{ stdioSnippet }}</pre>
               <div class="flex flex-col gap-[8px]">
                 <UiButton variant="secondary" icon="copy" @click="copyText(stdioSnippet, 'settings.mcp.copied')">
@@ -1292,7 +1388,7 @@ async function cancelKernelDownload(): Promise<void> {
         <!-- 关于 -->
         <section v-if="active === 'about'" class="flex max-w-[640px] flex-col gap-[18px]">
           <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.about.title') }}</h2>
-          <div class="grid gap-x-[16px] gap-y-[12px] grid-cols-[repeat(auto-fit,minmax(180px,1fr))] [&_dd]:mt-[4px] [&_dd]:text-[12px] [&_dd]:text-1 [&_dt]:text-[11px] [&_dt]:font-500 [&_dt]:text-3">
+          <div class="grid gap-x-[16px] gap-y-[var(--pad-panel-md)] grid-cols-[repeat(auto-fit,minmax(180px,1fr))] [&_dd]:mt-[4px] [&_dd]:text-[12px] [&_dd]:text-1 [&_dt]:text-[11px] [&_dt]:font-500 [&_dt]:text-3">
             <div><dt>{{ t('settings.about.appVersion') }}</dt><dd>{{ info?.appVersion ?? '—' }}</dd></div>
             <div><dt>Electron</dt><dd>{{ info?.electronVersion ?? '—' }}</dd></div>
             <div><dt>Chromium</dt><dd>{{ info?.chromeVersion ?? '—' }}</dd></div>
@@ -1315,8 +1411,8 @@ async function cancelKernelDownload(): Promise<void> {
           </div>
 
           <!-- 检查更新（M9）：配置更新源 + 一键检查，结果就地展示 -->
-          <div class="flex flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
-            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+          <div class="flex flex-col gap-[var(--pad-panel-sm)] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
+            <div class="flex min-w-0 items-center justify-between gap-[var(--pad-panel-md)]">
               <div class="flex min-w-0 flex-col gap-[2px]">
                 <span class="text-[12px] font-500 text-1">{{ t('settings.about.checkUpdateTitle') }}</span>
                 <span class="text-[11px] text-3">{{ t('settings.about.checkUpdateHint') }}</span>
@@ -1332,7 +1428,7 @@ async function cancelKernelDownload(): Promise<void> {
                 @update:model-value="patch('updateFeedUrl', $event)"
               />
             </UiField>
-            <div v-if="updateBadge" class="flex min-w-0 items-center justify-between gap-[12px]">
+            <div v-if="updateBadge" class="flex min-w-0 items-center justify-between gap-[var(--pad-panel-md)]">
               <UiBadge :tone="updateBadge.tone" size="sm">{{ updateBadge.text }}</UiBadge>
               <UiButton
                 v-if="updateResult?.hasUpdate && updateResult.url"
@@ -1348,8 +1444,8 @@ async function cancelKernelDownload(): Promise<void> {
 
           <!-- 自动更新（electron-updater + GitHub Releases）：完整链路 下载→重启安装。
                supported=false（开发态 / 未配置发布通道）时整卡折叠，只保留上面的轻量检查。 -->
-          <div v-if="appUpdate?.supported" class="flex flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
-            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+          <div v-if="appUpdate?.supported" class="flex flex-col gap-[var(--pad-panel-sm)] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
+            <div class="flex min-w-0 items-center justify-between gap-[var(--pad-panel-md)]">
               <div class="flex min-w-0 flex-col gap-[2px]">
                 <span class="text-[12px] font-500 text-1">{{ t('settings.about.autoUpdateTitle') }}</span>
                 <span class="text-[11px] text-3">{{ t('settings.about.autoUpdateHint') }}</span>
@@ -1359,7 +1455,7 @@ async function cancelKernelDownload(): Promise<void> {
               </UiButton>
             </div>
 
-            <div v-if="appUpdateBadge" class="flex min-w-0 items-center justify-between gap-[12px]">
+            <div v-if="appUpdateBadge" class="flex min-w-0 items-center justify-between gap-[var(--pad-panel-md)]">
               <UiBadge :tone="appUpdateBadge.tone" size="sm">{{ appUpdateBadge.text }}</UiBadge>
               <UiButton
                 v-if="appUpdate?.status === 'available' && appUpdate.version"
@@ -1373,7 +1469,7 @@ async function cancelKernelDownload(): Promise<void> {
             </div>
 
             <!-- 下载进度：主进程 download-progress 事件节流推送 -->
-            <div v-if="appUpdate.status === 'downloading' && appUpdate.progress" class="flex flex-col gap-[6px]">
+            <div v-if="appUpdate.status === 'downloading' && appUpdate.progress" class="flex flex-col gap-[var(--pad-chip)]">
               <UiMeter :value="appUpdate.progress.percent" :max="100" :height="4" tone="running" />
               <div class="flex items-center justify-between text-[11px] text-3">
                 <span>
@@ -1410,8 +1506,8 @@ async function cancelKernelDownload(): Promise<void> {
             {{ t('settings.about.autoUpdateUnavailable') }}
           </p>
 
-          <div class="flex flex-col gap-[10px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
-            <div class="flex min-w-0 items-center justify-between gap-[12px]">
+          <div class="flex flex-col gap-[var(--pad-panel-sm)] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel)]">
+            <div class="flex min-w-0 items-center justify-between gap-[var(--pad-panel-md)]">
               <span class="text-[11px] text-2">{{ t('settings.about.currentMemory') }}</span>
               <span class="font-[var(--font-mono)]">{{ formatMemory(stats?.appMemoryMb ?? 0) }}</span>
             </div>

@@ -94,3 +94,22 @@ function compressLatestFailure(turns: HistoryTurn[]): HistoryTurn[] {
 export function buildHistory(turns: HistoryTurn[]): AiWorkflowTurn[] {
   return splitOverflow(compressLatestFailure(turns)).recent.map(turnToProtocolTurn)
 }
+
+/**
+ * 从 AI 文本回答里提取可应用的脚本代码块。
+ * 多块时优先 JS/TS（脚本编辑器只吃 JS），否则取第一块；未闭合的围栏视为半截回答，忽略。
+ * 去掉末尾换行，避免替换源码时多出一个空行。
+ */
+export function extractCodeBlock(text: string): string | null {
+  const blocks: Array<{ lang: string; code: string }> = []
+  const fence = /```([a-zA-Z0-9_+-]*)\r?\n([\s\S]*?)```/g
+  let match: RegExpExecArray | null
+  while ((match = fence.exec(text))) {
+    const code = match[2].replace(/\r?\n$/, '')
+    if (!code.trim()) continue
+    blocks.push({ lang: match[1].trim().toLowerCase(), code })
+  }
+  if (!blocks.length) return null
+  const scriptLang = /^(?:js|javascript|jsx|ts|typescript|tsx)$/
+  return (blocks.find((block) => scriptLang.test(block.lang)) ?? blocks[0]).code
+}

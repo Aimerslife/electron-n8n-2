@@ -8,7 +8,6 @@
  *  3. 全局并发受设置里的「最大并发工作流数」约束：满了就把这次计划**延后到下一个 tick**，
  *     而不是丢弃触发（next_run_at 保持不动，tick 会再检查一次）。
  */
-import { BrowserWindow } from 'electron'
 /**
  * 必须用具名导入：cron-parser 的类型声明里有 default 导出，但 ESM 运行时拿到的是
  * 命名空间对象（`default.parse` 为 undefined）—— 类型检查过得去，运行时静默失效。
@@ -17,11 +16,13 @@ import { BrowserWindow } from 'electron'
 import { CronExpressionParser, type CronExpression } from 'cron-parser'
 import type { Project, ScheduleNotice, SchedulePreview } from '@shared/types'
 import { EVENT_CH } from '@shared/channels'
-import { projectDao } from '../store/dao/project.dao'
+import { projectDao, type ProjectScheduleMeta } from '../store/dao/project.dao'
 import { runService } from './run.service'
+import { tickScheduledReports, syncReportSchedules } from './report.service'
 import { getSettings } from './config.service'
 import { mainLog } from '../utils/logger'
 import { nowIso } from '../utils/id'
+import { broadcastToWindows } from '../utils/ipc-broadcast'
 
 const TICK_MS = 15_000
 /** 全局兜底最小间隔：吸收时钟抖动与重复 tick；项目可配更大的「触发频率限制」 */
@@ -35,9 +36,7 @@ let ticking = false
 const notified = new Set<string>()
 
 function broadcastNotice(notice: ScheduleNotice): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send(EVENT_CH.scheduleNotice, notice)
-  }
+  broadcastToWindows(EVENT_CH.scheduleNotice, notice)
 }
 
 function pad(value: number): string {
@@ -106,8 +105,11 @@ export function previewSchedule(expr: string, tz: string | null, count: number):
  * 项目是否具备被调度的条件：cron 触发 + 已发布 + 表达式有效 + 已点亮。
  * 「已点亮」= 用户在面板上点击过一次正式运行 —— 纯待命的已发布项目
  * 即使配置了 cron 也不会被调度器触发，避免「没运行过就开始自动执行」。
+ * 参数收窄为字段投影：调用方（tick/checkMissed）传轻量行即可，无需完整 Project。
  */
-function isSchedulable(project: Project): boolean {
+function isSchedulable(
+  project: Pick<Project, 'triggerType' | 'status' | 'scheduleArmed' | 'cronExpr'>
+): boolean {
   return (
     project.triggerType === 'cron' &&
     project.status === 'published' &&
@@ -127,7 +129,7 @@ export function syncProject(id: string): void {
 }
 
 function syncAll(): void {
-  for (const project of projectDao.all()) syncProject(project.id)
+  for (const { id } of projectDao.listScheduleFields()) syncProject(id)
 }
 
 /**
@@ -136,7 +138,7 @@ function syncAll(): void {
  */
 function checkMissed(): void {
   const now = new Date()
-  for (const project of projectDao.all()) {
+  for (const project of projectDao.listScheduleFields()) {
     if (!isSchedulable(project)) continue
     if (notified.has(project.id)) continue
 
@@ -160,7 +162,7 @@ function checkMissed(): void {
 }
 
 /** 把计划推进到下一个时间点 */
-function advance(project: Project, reason: string | null): void {
+function advance(project: ProjectScheduleMeta, reason: string | null): void {
   const next = nextOccurrence(project.cronExpr ?? '', project.timezone)
   projectDao.setSchedule(project.id, { nextRunAt: next ? next.toISOString() : null })
   if (reason) mainLog.warn(reason, { project: project.name })
@@ -175,7 +177,7 @@ async function tick(): Promise<void> {
     let activeCount = active.length
     const maxConcurrent = Math.max(1, getSettings().maxConcurrentRuns)
 
-    for (const project of projectDao.all()) {
+    for (const project of projectDao.listScheduleFields()) {
       if (!isSchedulable(project) || !project.nextRunAt) continue
       const due = new Date(project.nextRunAt).getTime()
       if (!Number.isFinite(due) || due > now) continue
@@ -250,11 +252,24 @@ async function tick(): Promise<void> {
   }
 }
 
+/** 报告调度走同一 tick 节拍：到点 armed 报告串行生成推送（内部自防重入） */
+async function tickReports(): Promise<void> {
+  try {
+    await tickScheduledReports()
+  } catch (error) {
+    mainLog.warn('报告调度 tick 失败', error instanceof Error ? error.message : String(error))
+  }
+}
+
 export const schedulerService = {
   start(): void {
     if (timer) return
     syncAll()
-    timer = setInterval(() => void tick(), TICK_MS)
+    syncReportSchedules()
+    timer = setInterval(() => {
+      void tick()
+      void tickReports()
+    }, TICK_MS)
     /**
      * 首次检查延后 3s：一是让「已到点」的计划立刻补一次，不必等第一个 tick；
      * 二是错过调度的提示必须等渲染层订阅好事件之后才发，否则提示会掉在空处。
@@ -263,6 +278,7 @@ export const schedulerService = {
       firstCheckTimer = null
       checkMissed()
       void tick()
+      void tickReports()
     }, 3000)
     mainLog.info('调度器已启动', { tickMs: TICK_MS })
   },

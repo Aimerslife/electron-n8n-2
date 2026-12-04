@@ -200,11 +200,12 @@ async function loadMonaco(): Promise<typeof Monaco> {
     ;(self as unknown as { MonacoEnvironment?: unknown }).MonacoEnvironment = {
       getWorker: () => new EditorWorker()
     }
-    // editor.api 是精简入口，不带任何 contrib（Ctrl+/ 切换注释、Ctrl+F 查找、
-    // 代码折叠等都在 contrib 里）；editor.main 才是完整编辑器，含全部基础语言。
-    // editor.main 无独立类型声明，monaco 的类型都在 editor.api 里
-    // @ts-expect-error editor.main.js has no bundled type declaration
-    await import('monaco-editor/editor/editor.main.js')
+    // 不用 editor.main 全量入口：它静态引入 160 个模块——80 种语言 monarch、4 个语义服务
+    // （css/html/json/typescript，经 ?worker 让 Vite 空产出 4 个 worker chunk 共约 17MB——
+    // 运行时 getWorker 恒返基础 worker，语义服务本就从未加载过，砍掉零行为损失）、
+    // LSP 客户端与 diff 编辑器（本应用均未使用）。改为手工 contrib 清单（与 main 功能对等）：
+    // 编辑功能全集 + 本项目实际使用的 javascript/typescript 两个 monarch 注册。
+    await import('@/lib/monaco-editor-contribs')
     defineThemes(api)
     monacoRef = api
     return api

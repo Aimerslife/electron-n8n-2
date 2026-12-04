@@ -116,6 +116,12 @@ export interface ChatOptions {
   signal?: AbortSignal
   /** 提供即启用流式（stream:true），思考与正文增量逐段回调 */
   onDelta?: (delta: ChatDelta) => void
+  /**
+   * 关闭深度思考（GLM 系的 thinking 参数，其他服务商未知字段会被忽略）：
+   * 结构化小输出（工具决策 JSON、校验修正）不需要思考——思考 token 动辄几千，
+   * 实测占单轮 30-90s 等待的九成。仅非流式短任务传 true。
+   */
+  disableThinking?: boolean
 }
 
 /** AI 过程通知广播：广播给所有窗口，渲染层全局 toast（故障转移 / 校验重试共用） */
@@ -152,7 +158,7 @@ async function chatAttempt(
       }
     : undefined
   try {
-    mainLog.info(`AI 请求 → ${endpoint}（model=${model}${streaming ? '，流式' : ''}）`)
+    mainLog.info(`AI 请求 → ${endpoint}（model=${model}${streaming ? '，流式' : ''}${opts?.disableThinking ? '，关闭思考' : ''}）`)
     const response = await net.fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
@@ -160,7 +166,9 @@ async function chatAttempt(
         model,
         temperature: opts?.temperature ?? 0,
         messages,
-        ...(streaming ? { stream: true } : {})
+        ...(streaming ? { stream: true } : {}),
+        // GLM 系思考开关；不支持该字段的服务商会忽略它，无副作用
+        ...(opts?.disableThinking && !streaming ? { thinking: { type: 'disabled' } } : {})
       }),
       signal
     })

@@ -174,7 +174,7 @@ const SIZE_STYLE: Record<'sm' | 'md', CSSProperties> = {
       </template>
       <template #separator>
         <!-- 分隔符统一「向右」：一种箭头、与文字同色（!text-2），13px 保证小字号下仍清晰 -->
-        <UiIcon name="angle-right" size="13px" class="mx-[6px] !text-2" />
+        <UiIcon name="angle-right" size="13px" class="mx-[var(--pad-chip)] !text-2" />
       </template>
     </Breadcrumb>
     <!-- 拖尾箭头：和分隔符同款同色，示意路径未完（trailing=false 可关） -->
@@ -182,7 +182,7 @@ const SIZE_STYLE: Record<'sm' | 'md', CSSProperties> = {
       v-if="trailing"
       name="angle-right"
       size="13px"
-      class="ml-[6px] flex-none !text-2"
+      class="ml-[var(--pad-chip)] flex-none !text-2"
     />
   </div>
 </template>

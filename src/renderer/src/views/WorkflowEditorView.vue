@@ -19,6 +19,7 @@ import SplitHandle from '@/components/shell/SplitHandle.vue'
 import UiButton from '@/ui/UiButton.vue'
 import UiEmpty from '@/ui/UiEmpty.vue'
 import UiIcon from '@/ui/UiIcon.vue'
+import UiLoading from '@/ui/UiLoading.vue'
 import ScriptEditorView from './editor/ScriptEditorView.vue'
 import PageEditorView from './editor/PageEditorView.vue'
 import HttpEditor from './editor/HttpEditor.vue'
@@ -108,10 +109,7 @@ onBeforeUnmount(releaseExprFocusTracker)
 </script>
 
 <template>
-  <div v-if="loading" class="flex flex-1 items-center justify-center gap-[8px] text-[12px] text-3">
-    <UiIcon name="spinner" class="animate-spin" />
-    <span>{{ t('project.view.wfLoading') }}</span>
-  </div>
+  <UiLoading v-if="loading" :text="t('project.view.wfLoading')" />
 
   <div v-else-if="workflow" ref="host" class="flex flex-1 min-h-0 min-w-0">
     <div class="flex flex-1 min-w-0 min-h-0 flex-col">
@@ -134,13 +132,13 @@ onBeforeUnmount(releaseExprFocusTracker)
       <!-- 收起态：窄条即展开入口，避免面板消失后无处可回 -->
       <button
         v-if="upstreamCollapsed"
-        class="flex w-[26px] flex-none cursor-pointer flex-col items-center gap-[8px] border-l border-hairline py-[10px] text-3 surface-panel transition-colors duration-[var(--t-fast)] hover:text-1"
+        class="flex w-[26px] flex-none cursor-pointer flex-col items-center gap-[8px] border-l border-hairline py-[var(--pad-panel-sm)] text-3 surface-panel transition-colors duration-[var(--t-fast)] hover:text-1"
         :title="t('project.view.expandUpstream')"
         :aria-label="t('project.view.expandUpstream')"
         @click="upstreamCollapsed = false"
       >
         <UiIcon name="chevron-left" />
-        <span class="text-[10px] tracking-[0.08em] [writing-mode:vertical-rl]">{{ t('project.view.upstreamLabel') }}</span>
+        <span class="text-[11px] tracking-[0.08em] [writing-mode:vertical-rl]">{{ t('project.view.upstreamLabel') }}</span>
       </button>
 
       <template v-else>

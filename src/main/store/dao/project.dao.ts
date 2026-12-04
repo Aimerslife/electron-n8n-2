@@ -90,12 +90,73 @@ function mapProject(row: ProjectRow): Project {
   }
 }
 
+/**
+ * 调度器轻量投影（listScheduleFields 的行类型）：
+ * tick / checkMissed / isSchedulable 实际读取字段的并集，不含 canvas 与 JSON 策略列。
+ */
+export type ProjectScheduleMeta = Pick<
+  Project,
+  | 'id'
+  | 'name'
+  | 'triggerType'
+  | 'status'
+  | 'scheduleArmed'
+  | 'cronExpr'
+  | 'timezone'
+  | 'nextRunAt'
+  | 'lastRunAt'
+  | 'minIntervalMs'
+  | 'updatedAt'
+>
+
+interface ProjectScheduleRow {
+  id: string
+  name: string
+  trigger_type: string
+  cron_expr: string | null
+  timezone: string | null
+  min_interval_ms: number | null
+  status: string
+  next_run_at: string | null
+  last_run_at: string | null
+  schedule_armed: number | null
+  updated_at: string
+}
+
 export const projectDao = {
   all(): Project[] {
     return getDb()
       .prepare<[], ProjectRow>('SELECT * FROM project ORDER BY updated_at DESC')
       .all()
       .map(mapProject)
+  },
+
+  /**
+   * 调度器专用轻量投影：只取 tick/checkMissed/isSchedulable 实际读取的标量列。
+   * 刻意不查 canvas_json（可达数百 KB/项目）与 resource/retry/popup 等 JSON——
+   * 调度 tick 每 15s 跑一次，全表反序列化画布是纯浪费的主线程阻塞 + GC 压力。
+   */
+  listScheduleFields(): ProjectScheduleMeta[] {
+    return getDb()
+      .prepare<[], ProjectScheduleRow>(
+        `SELECT id, name, trigger_type, cron_expr, timezone, min_interval_ms, status,
+                next_run_at, last_run_at, schedule_armed, updated_at
+           FROM project ORDER BY updated_at DESC`
+      )
+      .all()
+      .map((row) => ({
+        id: row.id,
+        name: row.name,
+        triggerType: (row.trigger_type as TriggerType) ?? 'manual',
+        cronExpr: row.cron_expr,
+        timezone: row.timezone,
+        minIntervalMs: row.min_interval_ms ?? 0,
+        status: row.status === 'published' ? 'published' : 'draft',
+        nextRunAt: row.next_run_at ?? null,
+        lastRunAt: row.last_run_at ?? null,
+        scheduleArmed: row.schedule_armed === 1,
+        updatedAt: row.updated_at
+      }))
   },
 
   get(id: string): Project | null {

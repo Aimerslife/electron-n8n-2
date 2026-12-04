@@ -12,7 +12,7 @@
  * 这里刻意订阅自己的事件流，而不复用 run store 的 timeline —— timeline 有 300 条上限，
  * 编排运行的内层步骤事件很容易把外层的环节事件挤掉。
  */
-import type { NodeStatus, ProjectCanvas as ProjectCanvasSpec, ProjectCanvasNode, ProjectIssue, RunEvent, RunStatus, WorkflowType } from '@shared/types'
+import type { LoopItemSelection, NodeStatus, ProjectCanvas as ProjectCanvasSpec, ProjectCanvasNode, ProjectIssue, RunEvent, RunStatus, WorkflowType } from '@shared/types'
 import Sidebar from 'primevue/sidebar'
 import SidebarAside from 'primevue/sidebaraside'
 import SidebarPanel from 'primevue/sidebarpanel'
@@ -45,6 +45,7 @@ import { useWorkflowStore } from '@/stores/workflow'
 import { api, ev, onEvent } from '@/lib/api'
 import {
   nodeRunKey,
+  type NodeRunResult,
   stepStatesFromDetail,
   stepStatesFromEvents,
   toStepList,
@@ -99,8 +100,11 @@ const liveEvents = ref<RunEvent[]>([])
 const runHeadless = ref(true)
 const detailedSteps = ref<StepRunState[] | null>(null)
 let offRunEvent: (() => void) | null = null
+let offRunEventBatch: (() => void) | null = null
 /** 运行结果看门狗句柄：run:end 事件丢失（竞态/异常路径）时按库中终态兜底收尾 */
 let watchdogTimer: ReturnType<typeof setTimeout> | null = null
+/** 停止请求进行中：避免重复点击，按钮显示“正在停止…” */
+const stopping = ref(false)
 
 const canvasNodes = computed(() =>
   store.canvas.nodes.map((node) => ({
@@ -242,6 +246,12 @@ function normalizeStatus(status: RunStatus): RunUiStatus {
   return status === 'running' || status === 'paused' || status === 'queued' ? 'running' : 'idle'
 }
 
+function clearWatchdog(): void {
+  if (!watchdogTimer) return
+  clearTimeout(watchdogTimer)
+  watchdogTimer = null
+}
+
 function resetRunState(): void {
   activeRunId.value = null
   runStatus.value = 'idle'
@@ -249,10 +259,7 @@ function resetRunState(): void {
   runError.value = null
   liveEvents.value = []
   detailedSteps.value = null
-  if (watchdogTimer) {
-    clearTimeout(watchdogTimer)
-    watchdogTimer = null
-  }
+  clearWatchdog()
 }
 
 /**
@@ -261,7 +268,7 @@ function resetRunState(): void {
  * 启动后按固定节拍轮询库中该运行的终态，事件先到则看门狗直接作废。
  */
 function armRunWatchdog(runId: string): void {
-  if (watchdogTimer) clearTimeout(watchdogTimer)
+  clearWatchdog()
   const poll = async (): Promise<void> => {
     // 运行已被替换/清空，或事件路径已正常收尾：看门狗随之失效
     if (watchdogTimer === null || activeRunId.value !== runId || runStatus.value !== 'running') return
@@ -297,23 +304,42 @@ onMounted(async () => {
     liveEvents.value = [...liveEvents.value.slice(-1500), event]
     if (event.type === 'run:end') void finishRun(event)
   })
+  // 节点事件合批通道（200ms 一批）：同单条语义，逐条分流
+  offRunEventBatch = onEvent(ev.runEventBatch, (batch) => {
+    for (const event of batch) {
+      if (event.runId !== activeRunId.value) continue
+      liveEvents.value = [...liveEvents.value.slice(-1500), event]
+    }
+  })
   await load()
 })
 
 onBeforeUnmount(() => {
   offRunEvent?.()
   offRunEvent = null
+  offRunEventBatch?.()
+  offRunEventBatch = null
   if (undoTimer) {
     clearTimeout(undoTimer)
     undoTimer = null
   }
-  if (watchdogTimer) {
-    clearTimeout(watchdogTimer)
-    watchdogTimer = null
-  }
+  clearWatchdog()
 })
 
 watch(projectId, () => void load())
+
+/** 外部入口（运行卡 / MCP）停止本次运行时，立即解除画布运行锁 */
+watch(
+  () => {
+    const id = activeRunId.value
+    if (!id) return null
+    return run.instances.find((item) => item.runId === id)?.status ?? null
+  },
+  (status) => {
+    const id = activeRunId.value
+    if (status === 'stopped' && id && runStatus.value === 'running') settleStopped(id)
+  }
+)
 
 // 画布上被删掉的节点不能继续当选中项
 watch(
@@ -328,6 +354,7 @@ watch(
 async function finishRun(event: RunEvent): Promise<void> {
   // 事件路径与看门狗路径都可能触发：终态只收一次
   if (runStatus.value !== 'running') return
+  clearWatchdog()
   runStatus.value =
     event.status === 'success' || event.status === 'failed' || event.status === 'stopped'
       ? event.status
@@ -432,6 +459,11 @@ function removeNode(nodeKey: string): void {
  */
 const MAX_UNDO = 50
 const undoStack: string[] = []
+/** 栈内快照总字节预算：嵌套循环体的大画布单份快照可到数百 KB，50 份不设预算会常驻数十 MB。
+ * 超预算从最旧开始丢，但至少保留 10 步（撤销深度优先于内存）。 */
+const UNDO_MIN_KEEP = 10
+const UNDO_BYTES = 4 * 1024 * 1024
+let undoBytes = 0
 /** 撤销恢复本身也是一次画布写入：置位跳过该次压栈（watch 回调里复位） */
 let undoSkip = false
 /** Ctrl+C 的节点剪贴板（深拷贝，含 control 循环体） */
@@ -441,11 +473,23 @@ function snapshotOf(): string {
   return JSON.stringify({ nodes: store.canvas.nodes, edges: store.canvas.edges })
 }
 
+function evictUndoOverBudget(): void {
+  while (
+    undoStack.length > MAX_UNDO ||
+    (undoStack.length > UNDO_MIN_KEEP && undoBytes > UNDO_BYTES)
+  ) {
+    const dropped = undoStack.shift()
+    if (!dropped) break
+    undoBytes -= dropped.length * 2
+  }
+}
+
 function pushUndo(): void {
   const snap = snapshotOf()
   if (undoStack.length && undoStack[undoStack.length - 1] === snap) return
   undoStack.push(snap)
-  if (undoStack.length > MAX_UNDO) undoStack.shift()
+  undoBytes += snap.length * 2
+  evictUndoOverBudget()
 }
 
 /** 高频变更（拖动 position 等）合并：静默 UNDO_DEBOUNCE_MS 后只压最终一份快照 */
@@ -488,6 +532,7 @@ function resetUndo(): void {
     undoTimer = null
   }
   undoStack.length = 0
+  undoBytes = 0
   undoSkip = false
   pushUndo()
 }
@@ -631,14 +676,18 @@ async function createWorkflow(): Promise<void> {
  * 节点卡上的运行按钮传 stopAtNodeKey —— 只执行到该节点为止（含全部上游），下游不跑。
  * 面板只自动展开、不自动收起：收起必须是用户自己的操作。
  */
-async function testRun(openOutput = true, stopAtNodeKey?: string): Promise<void> {
+async function testRun(
+  openOutput = true,
+  stopAtNodeKey?: string,
+  loopItem?: LoopItemSelection
+): Promise<NodeRunResult> {
   // 先落盘再运行：保证跑的就是屏幕上看到的这一版
   await store.save()
   await store.refreshValidation()
   if (store.errorCount > 0) {
     const first = store.issues.find((issue) => issue.level === 'error')
     ui.toast(t('project.view.toasts.validationFailed'), 'warning', first?.message ?? t('project.view.toasts.validationDetail'))
-    return
+    return { ok: false }
   }
 
   resetRunState()
@@ -653,6 +702,7 @@ async function testRun(openOutput = true, stopAtNodeKey?: string): Promise<void>
       isTest: true,
       trigger: 'manual',
       stopAtNodeKey,
+      loopItem,
       headless: runHeadless.value,
       pins: pinRefs.length ? pinRefs : undefined
     })
@@ -670,10 +720,52 @@ async function testRun(openOutput = true, stopAtNodeKey?: string): Promise<void>
     browser.attachRun(result.runId)
     // 兜底：run:end 事件丢失时由看门狗按库中终态收尾（快速失败的关键保护）
     armRunWatchdog(result.runId)
+    return { ok: true, runId: result.runId }
   } catch (error) {
     runStatus.value = 'failed'
     runError.value = error instanceof Error ? error.message : String(error)
     ui.toast(t('project.view.toasts.startFailed'), 'danger', runError.value)
+    return { ok: false, error: runError.value }
+  }
+}
+
+/** 停止受理后的本地收口：不等待引擎收尾，先把用户可见的运行锁解掉 */
+function settleStopped(runId: string): void {
+  if (activeRunId.value !== runId || runStatus.value !== 'running') return
+  clearWatchdog()
+  runStatus.value = 'stopped'
+  browser.detachRun()
+}
+
+/**
+ * 停止当前测试 / 正式运行。
+ *
+ * 主进程 stop() 受理即把实例投影改成 stopped；这里同步把画布从“运行中”切走，
+ * 避免引擎在长步骤里收尾时按钮一直转圈、用户无法判断到底停没停。
+ */
+async function stopRun(): Promise<void> {
+  const runId =
+    activeRunId.value ??
+    run.instances.find(
+      (item) =>
+        item.projectId === store.project?.id &&
+        !item.isTest &&
+        (item.status === 'running' || item.status === 'queued' || item.status === 'paused')
+    )?.runId
+  if (!runId || stopping.value) return
+  stopping.value = true
+  try {
+    const ok = await run.stop(runId)
+    settleStopped(runId)
+    ui.toast(
+      ok ? t('editor.common.stopRequested') : t('dashboard.alreadyFinished'),
+      ok ? 'neutral' : 'warning',
+      ok ? t('editor.common.stopRequestedDetail') : undefined
+    )
+  } catch (error) {
+    ui.toast(t('editor.common.stopFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    stopping.value = false
   }
 }
 
@@ -735,9 +827,9 @@ function issueSummary(issues: ProjectIssue[]): string {
 }
 
 /* 节点卡「运行」按钮的落点：选中该节点（右侧检查器切到节点页签），只执行到该节点为止 */
-function runFromNode(nodeKey: string): void {
+function runFromNode(nodeKey: string, loopItem?: LoopItemSelection): Promise<NodeRunResult> {
   selectedKey.value = nodeKey
-  void testRun(false, nodeKey)
+  return testRun(false, nodeKey, loopItem)
 }
 
 provide(nodeRunKey, runFromNode)
@@ -816,7 +908,7 @@ async function runExport(): Promise<void> {
   <div v-else class="flex flex-1 min-h-0 flex-col">
     <!-- 改动未生效横幅：定时排期仍点亮但画布已退回草稿——旧编排继续按计划跑，改动要重新发布才生效 -->
     <div v-if="store.status === 'draft' && store.project?.scheduleArmed"
-      class="flex flex-none items-center gap-[10px] border-b border-hairline bg-[var(--state-warning-tint)] px-[var(--pad-page)] py-[8px] text-[12px] text-[var(--state-warning-text)]">
+      class="flex flex-none items-center gap-[var(--pad-panel-sm)] border-b border-hairline bg-[var(--state-warning-tint)] px-[var(--pad-page)] py-[8px] text-[12px] text-[var(--state-warning-text)]">
       <UiIcon name="exclamation-triangle" />
       <span class="min-w-0 flex-1">{{ t('project.view.draftArmedBanner') }}</span>
       <UiButton variant="secondary" size="sm" :disabled="!store.canPublish || running" :loading="store.publishing"
@@ -893,16 +985,17 @@ async function runExport(): Promise<void> {
           {{ t('project.view.formalRun') }}
         </UiButton>
         <div
-          class="mr-[6px] inline-flex select-none items-center gap-[6px] whitespace-nowrap text-[11px] text-2"
+          class="mr-[var(--pad-chip)] inline-flex select-none items-center gap-[var(--pad-chip)] whitespace-nowrap text-[11px] text-2"
           :class="running && 'opacity-50'"
           :title="t('editor.common.browserWindowHint')"
         >
           <UiToggle :model-value="!runHeadless" :disabled="running" @update:model-value="runHeadless = !$event" />
           <span>{{ t('editor.common.browserWindow') }}</span>
         </div>
-        <UiButton variant="primary" size="sm" icon="play" :loading="running" :disabled="running"
-          :title="running ? t('project.view.runLockTitle') : undefined" @click="testRun()">
-          {{ t('editor.common.testRun') }}
+        <UiButton variant="primary" size="sm" :icon="running ? 'stop' : 'play'" :loading="stopping"
+          :disabled="stopping" :title="running ? t('editor.common.stopRunHint') : undefined"
+          @click="running ? stopRun() : testRun()">
+          {{ running ? (stopping ? t('editor.common.stopping') : t('editor.common.stopRun')) : t('editor.common.testRun') }}
         </UiButton>
       </template>
     </ContextBar>
@@ -911,13 +1004,17 @@ async function runExport(): Promise<void> {
       <!-- 运行锁：覆盖画布/检查器/输出面板，运行结束前阻止编辑与再次运行 -->
       <div v-if="running" class="absolute inset-0 z-50 flex items-center justify-center bg-[var(--surface-scrim)] backdrop-blur-[2px]"
         role="status" aria-live="polite">
-        <div class="flex w-[340px] flex-col items-center gap-[10px] rounded-[var(--r-card)] border border-hairline bg-surface px-[24px] py-[22px] text-center">
+        <div class="flex w-[340px] flex-col items-center gap-[var(--pad-panel-sm)] rounded-[var(--r-card)] border border-hairline bg-surface px-[24px] py-[22px] text-center">
           <UiIcon name="spinner" class="animate-spin text-[26px] text-1" />
           <p class="m-0 text-[14px] font-600 text-1">{{ t('project.view.runLockTitle') }}</p>
           <p class="m-0 text-[11px] leading-[1.6] text-3">{{ t('project.view.runLockHint') }}</p>
           <p v-if="activeRunId && run.currentNodes[activeRunId]" class="m-0 text-[11px] text-2">
             {{ t('project.view.runLockNode', { name: run.currentNodes[activeRunId] }) }}
           </p>
+          <UiButton variant="danger" size="sm" icon="stop" :loading="stopping" :disabled="stopping"
+            @click="stopRun">
+            {{ stopping ? t('editor.common.stopping') : t('editor.common.stopRun') }}
+          </UiButton>
         </div>
       </div>
       <!-- 循环体编辑覆盖层：覆盖画布三列，返回后保持外层视口与选中状态 -->
@@ -982,15 +1079,15 @@ async function runExport(): Promise<void> {
       @close="createOpen = false">
       <div class="flex flex-col gap-[16px]">
         <UiField :label="t('datasource.form.type')" required>
-          <div class="flex flex-col gap-[10px]">
+          <div class="flex flex-col gap-[var(--pad-panel-sm)]">
             <div>
-              <p class="mb-[6px] mt-0 text-[11px] font-600 text-3">{{ t('project.view.groupWorkflow') }}</p>
+              <p class="mb-[var(--pad-chip)] mt-0 text-[11px] font-600 text-3">{{ t('project.view.groupWorkflow') }}</p>
               <div class="grid grid-cols-3 gap-[8px]">
                 <UiButton
                   v-for="(meta, key) in TYPE_META"
                   :key="key"
                   variant="bare"
-                  class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[10px] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)]"
+                  class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel-sm)] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)]"
                   :class="createEntry === key && '!border-[var(--surface-inverse)] text-1 [box-shadow:0_0_0_1px_var(--surface-inverse)]'"
                   @click="createEntry = key as WorkflowType"
                 >
@@ -1001,7 +1098,7 @@ async function runExport(): Promise<void> {
               </div>
             </div>
             <div>
-              <p class="mb-[6px] mt-0 flex items-center gap-[4px] text-[11px] font-600 text-3">
+              <p class="mb-[var(--pad-chip)] mt-0 flex items-center gap-[4px] text-[11px] font-600 text-3">
                 <UiIcon name="list-tree" />
                 {{ t('project.view.groupControl') }}
               </p>
@@ -1010,7 +1107,7 @@ async function runExport(): Promise<void> {
                   v-for="(meta, key) in CONTROL_META"
                   :key="key"
                   variant="bare"
-                  class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[10px] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)]"
+                  class="flex cursor-pointer flex-col items-start gap-[4px] border border-hairline rounded-[var(--r-card)] bg-surface p-[var(--pad-panel-sm)] text-left transition-colors duration-[var(--t-fast)] hover:border-[var(--text-tertiary)]"
                   :class="createEntry === `control:${key}` && '!border-[var(--surface-inverse)] text-1 [box-shadow:0_0_0_1px_var(--surface-inverse)]'"
                   @click="createEntry = `control:${key}`"
                 >
@@ -1044,7 +1141,7 @@ async function runExport(): Promise<void> {
 
     <UiDialog :open="exportOpen" :title="t('project.view.exportTitle')"
       :description="t('project.view.exportDesc')" :width="480" @close="exportOpen = false">
-      <div class="grid gap-[10px]">
+      <div class="grid gap-[var(--pad-panel-sm)]">
         <UiField :label="t('project.view.exportFormat')">
           <div class="grid grid-cols-2 gap-[8px]">
             <UiButton :variant="exportFormat === 'json' ? 'primary' : 'secondary'" icon="code"

@@ -15,6 +15,7 @@ import {
   collectVisibleNodes,
   defaultExpandedPaths,
   indexDomTree,
+  parentPathOf,
   parseDomTree,
   resolveNearestNode,
   searchDomTree,
@@ -49,7 +50,7 @@ const emit = defineEmits<{
     payload: {
       cssPath: string
       describe: string
-      kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'
+      kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait' | 'exists'
     }
   ]
   /** 悬停/选中联动：在页面中高亮；第二参数表示是否需要滚动，第三参数是精确树路径 */
@@ -110,13 +111,6 @@ const filter = computed({
 
 /* ---------------- 可见子树 ---------------- */
 const searchResult = computed(() => searchDomTree(tree.value.root, inspector.filter))
-
-/** 父路径：`/html[1]/body[1]/div[2]`；根返回 null */
-function parentKeyPath(treePath: string): string | null {
-  const segments = treePath.split('/').filter(Boolean)
-  if (segments.length <= 1) return null
-  return `/${segments.slice(0, -1).join('/')}`
-}
 
 function collectByPathSet(root: TreeElement | null, paths: Set<string>): TreeElement[] {
   const out: TreeElement[] = []
@@ -183,7 +177,7 @@ function rebuild(): void {
 
   const layout = layoutDomNodes(
     nodes.map((node) => {
-      const parentPath = parentKeyPath(node.treePath)
+      const parentPath = parentPathOf(node.treePath)
       return {
         key: node.key,
         parentKey: parentPath ? keyByPath.get(parentPath) ?? null : null
@@ -219,7 +213,7 @@ function rebuild(): void {
 
   const edges: Edge[] = []
   for (const node of nodes) {
-    const parentPath = parentKeyPath(node.treePath)
+    const parentPath = parentPathOf(node.treePath)
     const parentKey = parentPath ? keyByPath.get(parentPath) : undefined
     if (!parentKey) continue
     edges.push({
@@ -410,7 +404,7 @@ function describe(node: TreeElement): string {
   return `<${node.tag}${id}${classes}>`
 }
 
-function act(kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'): void {
+function act(kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait' | 'exists'): void {
   if (!selectedNode.value) return
   emit('pick', {
     cssPath: selectedNode.value.cssPath,
@@ -422,7 +416,7 @@ function act(kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'): void {
 
 <template>
   <div class="flex h-full min-h-0 flex-col">
-    <header class="flex flex-none items-center gap-[6px] p-[8px]">
+    <header class="flex flex-none items-center gap-[var(--pad-chip)] p-[8px]">
       <UiInput
         v-model="filter"
         size="sm"
@@ -495,7 +489,7 @@ function act(kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'): void {
       />
     </div>
 
-    <div v-if="notFound" class="flex-none border-b border-hairline bg-surface px-[10px] py-[4px] text-[11px] text-[var(--state-warning)]">{{ t('editor.dom.notFound') }}</div>
+    <div v-if="notFound" class="flex-none border-b border-hairline bg-surface px-[var(--pad-panel-sm)] py-[4px] text-[11px] text-[var(--state-warning)]">{{ t('editor.dom.notFound') }}</div>
 
     <div class="dot-grid relative flex-1 min-h-0 bg-[var(--surface-sunken)]">
       <VueFlow
@@ -531,7 +525,7 @@ function act(kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'): void {
 
     <!-- 选中元素 → 动作条（与列表版行为一致） -->
     <footer v-if="selectedNode" class="flex-none border-t border-hairline bg-surface p-[8px]">
-      <div class="mb-[6px] flex items-center gap-[6px] text-[11px] text-2">
+      <div class="mb-[var(--pad-chip)] flex items-center gap-[var(--pad-chip)] text-[11px] text-2">
         <span class="mono min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" :title="selectedNode.cssPath">{{ describe(selectedNode) }}</span>
       </div>
       <div class="flex flex-wrap gap-[4px]">
@@ -550,8 +544,11 @@ function act(kind: 'click' | 'fill' | 'extract' | 'hover' | 'wait'): void {
         <UiButton size="sm" variant="secondary" icon="stopwatch" @click="act('wait')">
           {{ t('editor.browser.actions.wait') }}
         </UiButton>
+        <UiButton size="sm" variant="secondary" icon="eye" @click="act('exists')">
+          {{ t('editor.browser.actions.exists') }}
+        </UiButton>
       </div>
-      <span class="mt-[5px] block overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[10.5px] text-3" :title="selectedNode.cssPath">{{ selectedNode.cssPath }}</span>
+      <span class="mt-[5px] block overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3" :title="selectedNode.cssPath">{{ selectedNode.cssPath }}</span>
     </footer>
   </div>
 </template>
