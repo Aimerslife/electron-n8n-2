@@ -4,8 +4,12 @@
  * 类型：file（CSV/JSON/Excel）/ api（HTTP 拉取）/ sqlite / mysql / postgres / webdav。
  * 安全：SQL 类密码只在保存时经 safeStorage 加密落盘，回显只提示「已设置」。
  */
-import type { DataSource, DataSourceType } from '@shared/types'
+import type { DataSource, DataSourceType, PreprocessStep } from '@shared/types'
 import type { DataSourcePreviewResult, DataSourceTestResult } from '@shared/api'
+import type { PreviewColumnType } from '@shared/column-type'
+import { inferColumnTypes } from '@shared/column-type'
+import StepChainEditor from '@/components/board/StepChainEditor.vue'
+import { joinDiagRows, type JoinDiagRow } from '@/lib/join-diag'
 import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
 import { api } from '@/lib/api'
@@ -58,7 +62,8 @@ const TYPE_META = computed<Record<DataSourceType, { label: string; tone: 'invers
     sqlite: { label: t('datasource.types.sqlite'), tone: 'success' },
     mysql: { label: t('datasource.types.mysql'), tone: 'warning' },
     postgres: { label: t('datasource.types.postgres'), tone: 'warning' },
-    webdav: { label: t('datasource.types.webdav'), tone: 'inverse' }
+    webdav: { label: t('datasource.types.webdav'), tone: 'inverse' },
+    view: { label: t('datasource.types.view'), tone: 'success' }
   })
 )
 
@@ -84,6 +89,11 @@ function summarize(item: DataSource): string {
       return `${text('user') || '?'}@${text('host') || '?'}:${Number(config.port) || (item.type === 'postgres' ? 5432 : 3306)}/${text('database') || '?'}`
     case 'webdav':
       return text('url') || t('datasource.notConfigured.url')
+    case 'view': {
+      const baseName = items.value.find((s) => s.id === config.baseSourceId)?.name
+      const steps = Array.isArray(config.steps) ? config.steps.length : 0
+      return `${baseName ?? config.baseSourceId ?? '?'} · ${t('datasource.view.stepCount', { n: steps })}`
+    }
     default:
       return ''
   }
@@ -164,6 +174,187 @@ const TYPE_OPTIONS = computed<Array<{ value: DataSourceType; label: string }>>((
   { value: 'webdav', label: t('datasource.typeOptions.webdav') }
 ])
 
+/* ---------------- 连接（Tableau 式：主源 + join 步骤链，落库为 view 类型） ---------------- */
+
+interface ConnForm {
+  id: string | null
+  name: string
+  baseSourceId: string
+  steps: PreprocessStep[]
+}
+
+const connOpen = ref(false)
+const connSaving = ref(false)
+const connForm = ref<ConnForm>({ id: null, name: '', baseSourceId: '', steps: [] })
+
+/** 连接候选 = 非主源自身 + 排除正在编辑的连接 */
+const connBaseOptions = computed<Array<{ id: string; name: string; type: string }>>(() =>
+  items.value
+    .filter((s) => s.type !== 'view' && s.id !== connForm.value.id)
+    .map((s) => ({ id: s.id, name: s.name, type: s.type }))
+)
+
+/** 连接器列表（非 view）；连接快照 = view 类型卡片，单独一区展示 */
+const connectorItems = computed(() => items.value.filter((s) => s.type !== 'view'))
+const connectionItems = computed(() => items.value.filter((s) => s.type === 'view'))
+
+/** 主源列候选（StepChainEditor 的列下拉），主源变化即拉取 */
+const connColumns = ref<string[]>([])
+const connColumnsLoading = ref(false)
+watch(
+  () => connForm.value.baseSourceId,
+  async (id) => {
+    connColumns.value = []
+    connPreview.value = null
+    if (!id || !connOpen.value) return
+    connColumnsLoading.value = true
+    try {
+      const p = await api.datasource.preview(id, 5)
+      connColumns.value = p.columns
+    } catch {
+      connColumns.value = []
+    } finally {
+      connColumnsLoading.value = false
+    }
+  }
+)
+
+const connPreview = ref<DataSourcePreviewResult | null>(null)
+const connPreviewing = ref(false)
+const connPreviewError = ref('')
+const connPreviewColumns = computed(() => connPreview.value?.columns ?? [])
+const connPreviewDiags = computed<JoinDiagRow[]>(() => joinDiagRows(connPreview.value?.joinDiags ?? [], t))
+
+/**
+ * 步骤链完整性守卫（与主进程 zPreprocessStep 的 min(1) 约束同口径）：
+ * 新加的 join 步骤 rightKey 还没选、derive 表达式还没写时是「未配完的草稿」，
+ * 直接发 draftPreview 会被 zod 拒绝并回显一堆 issue JSON —— 不完整就不发，
+ * 等配置补全后防抖 watch 自动重试。
+ */
+function stepReady(step: PreprocessStep): boolean {
+  switch (step.op) {
+    case 'derive':
+      return step.expr.trim() !== '' && step.as.trim() !== ''
+    case 'dedupe':
+    case 'dropEmpty':
+      return step.keys.length > 0 && step.keys.every((k) => k.trim() !== '')
+    case 'rename':
+      return Object.entries(step.map).every(([k, v]) => k.trim() !== '' && v.trim() !== '')
+    case 'sort':
+    case 'filterEx':
+      return step.key.trim() !== ''
+    case 'join':
+      return step.rightDataSourceId !== '' && step.leftKey.trim() !== '' && step.rightKey.trim() !== ''
+    default:
+      return true
+  }
+}
+
+const stepsIncomplete = computed(() => connForm.value.steps.some((s) => !stepReady(s)))
+
+/** 主源/步骤链任一变化 → 300ms 防抖实时预览（走未落库草稿通道，与保存后同一执行核心） */
+let connPreviewTimer = 0
+watch(
+  () => JSON.stringify({ base: connForm.value.baseSourceId, steps: connForm.value.steps }),
+  () => {
+    if (!connOpen.value || !connForm.value.baseSourceId) {
+      connPreview.value = null
+      return
+    }
+    window.clearTimeout(connPreviewTimer)
+    connPreviewTimer = window.setTimeout(async () => {
+      // 二次确认：防抖窗口内用户可能又改了步骤，仍不完整则静等下一轮
+      if (stepsIncomplete.value) {
+        connPreview.value = null
+        return
+      }
+      connPreviewing.value = true
+      connPreviewError.value = ''
+      try {
+        connPreview.value = await api.datasource.draftPreview({
+          baseSourceId: connForm.value.baseSourceId,
+          steps: connForm.value.steps,
+          limit: 50
+        })
+      } catch (error) {
+        connPreview.value = null
+        connPreviewError.value = error instanceof Error ? error.message : String(error)
+      } finally {
+        connPreviewing.value = false
+      }
+    }, 300)
+  }
+)
+
+function openConnCreate(): void {
+  connForm.value = { id: null, name: '', baseSourceId: '', steps: [] }
+  connPreview.value = null
+  connPreviewError.value = ''
+  connColumns.value = []
+  connOpen.value = true
+}
+
+function openConnEdit(item: DataSource): void {
+  const config = item.config
+  connForm.value = {
+    id: item.id,
+    name: item.name,
+    baseSourceId: typeof config.baseSourceId === 'string' ? config.baseSourceId : '',
+    steps: Array.isArray(config.steps) ? (config.steps as PreprocessStep[]) : []
+  }
+  connPreview.value = null
+  connPreviewError.value = ''
+  // 直接拉主源列（watch 不触发——baseSourceId 从旧值到新值经 openConnCreate 已重置）
+  if (connForm.value.baseSourceId) {
+    void api.datasource
+      .preview(connForm.value.baseSourceId, 5)
+      .then((p) => (connColumns.value = p.columns))
+      .catch(() => (connColumns.value = []))
+  }
+  connOpen.value = true
+}
+
+async function saveConn(): Promise<void> {
+  if (!connForm.value.name.trim()) {
+    ui.toast(t('datasource.connection.nameRequired'), 'warning')
+    return
+  }
+  if (!connForm.value.baseSourceId) {
+    ui.toast(t('datasource.connection.mainRequired'), 'warning')
+    return
+  }
+  if (stepsIncomplete.value) {
+    ui.toast(t('datasource.connection.stepsIncomplete'), 'warning')
+    return
+  }
+  connSaving.value = true
+  try {
+    const config = { baseSourceId: connForm.value.baseSourceId, steps: connForm.value.steps }
+    if (connForm.value.id) {
+      await api.datasource.update({ id: connForm.value.id, name: connForm.value.name, config })
+      ui.toast(t('datasource.connection.saved'), 'success')
+    } else {
+      await api.datasource.create({
+        name: connForm.value.name,
+        type: 'view',
+        config,
+        password: undefined
+      })
+      ui.toast(t('datasource.connection.saved'), 'success')
+    }
+    connOpen.value = false
+    await refresh()
+  } catch (saveError) {
+    ui.toast(
+      t('datasource.connection.saveFailed'),
+      'danger',
+      saveError instanceof Error ? saveError.message : String(saveError)
+    )
+  } finally {
+    connSaving.value = false
+  }
+}
+
 /** 密码走 secret 通道的类型（与主进程 isPasswordType 对齐；api 的 Token 同通道） */
 const isSecretType = (type: DataSourceType): boolean =>
   type === 'mysql' || type === 'postgres' || type === 'webdav' || type === 'api'
@@ -228,6 +419,11 @@ function openCreate(): void {
 }
 
 function openEdit(item: DataSource): void {
+  // view 类型走连接编辑（Tableau 式向导），不进连接器表单
+  if (item.type === 'view') {
+    openConnEdit(item)
+    return
+  }
   const config = item.config
   const text = (key: string): string => (typeof config[key] === 'string' ? (config[key] as string) : '')
   Object.assign(form.value, {
@@ -414,6 +610,7 @@ async function openPreview(item: DataSource): Promise<void> {
   previewOpen.value = true
   previewing.value = true
   preview.value = null
+  filterModel.value = {}
   try {
     preview.value = await api.datasource.preview(item.id, 50)
   } catch (error) {
@@ -430,6 +627,50 @@ function cellText(value: unknown): string {
 }
 
 const previewColumns = computed(() => preview.value?.columns ?? [])
+
+/* ---------------- view 预览：join 诊断（管道回传，格式化与卡片抽屉同源） ---------------- */
+
+const previewJoinDiags = computed<JoinDiagRow[]>(() => joinDiagRows(preview.value?.joinDiags ?? [], t))
+
+/* ---------------- 预览增强：列类型徽标 / 排序 / 列级筛选 ---------------- */
+
+/** 逐列类型推断（预览数据到达时算一次；表头徽标与数值列右对齐共用） */
+const columnTypes = computed<Record<string, PreviewColumnType>>(() =>
+  inferColumnTypes(previewColumns.value, preview.value?.rows ?? [])
+)
+
+const TYPE_I18N: Record<PreviewColumnType, string> = {
+  boolean: 'datasource.preview.typeBool',
+  temporal: 'datasource.preview.typeDate',
+  numeric: 'datasource.preview.typeNum',
+  text: 'datasource.preview.typeText'
+}
+
+/** 类型徽标短标（表头列名右侧） */
+function typeTag(col: string): string {
+  return t(TYPE_I18N[columnTypes.value[col] ?? 'text'])
+}
+
+/** 数值列单元格右对齐（tabular-nums 同款阅读习惯） */
+function isNumericCol(col: string): boolean {
+  return columnTypes.value[col] === 'numeric'
+}
+
+/** 列级筛选模型（field → 过滤词；PrimeVue filter row 双向绑定） */
+const filterModel = ref<Record<string, string>>({})
+
+/** 是否有任一列正在筛选（决定行数提示是否显示「筛选后 N 行」） */
+const hasActiveFilter = computed(() => Object.values(filterModel.value).some((v) => v))
+
+/** 按当前筛选词模拟 contains 过滤后的行数（与 PrimeVue filterMode=contains 同口径） */
+const filteredCount = computed(() => {
+  const rows = preview.value?.rows ?? []
+  const active = Object.entries(filterModel.value).filter(([, v]) => v)
+  if (!active.length) return rows.length
+  return rows.filter((row) =>
+    active.every(([key, word]) => cellText(row[key]).toLowerCase().includes(String(word).toLowerCase()))
+  ).length
+})
 
 /* ---------------- 删除 ---------------- */
 
@@ -499,7 +740,8 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
   <div class="flex h-full min-w-0 flex-col">
     <ContextBar :title="t('datasource.title')" :subtitle="t('datasource.subtitle')">
       <template #actions>
-        <UiButton variant="primary" size="sm" icon="plus" @click="openCreate()">{{ t('datasource.create') }}</UiButton>
+        <UiButton variant="primary" size="sm" icon="sitemap" @click="openConnCreate()">{{ t('datasource.connection.create') }}</UiButton>
+        <UiButton variant="secondary" size="sm" icon="plus" @click="openCreate()">{{ t('datasource.create') }}</UiButton>
       </template>
     </ContextBar>
 
@@ -511,9 +753,9 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
           <span class="text-[11px] text-3">{{ t('datasource.connectorsHint') }}</span>
         </header>
 
-        <div v-if="items.length" class="grid gap-[var(--pad-panel-md)] grid-cols-[repeat(auto-fill,minmax(320px,1fr))]">
+        <div v-if="connectorItems.length" class="grid gap-[var(--pad-panel-md)] grid-cols-[repeat(auto-fill,minmax(320px,1fr))]">
           <article
-            v-for="item in items"
+            v-for="item in connectorItems"
             :key="item.id"
             class="flex flex-col gap-[8px] rounded-[var(--r-card)] bg-subtle px-[16px] py-[var(--pad-row)]"
           >
@@ -551,15 +793,49 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
           </article>
         </div>
 
-        <div v-else-if="!loading" class="py-[32px]">
+        <div v-else-if="!loading && !connectionItems.length" class="py-[32px]">
           <UiEmpty
             icon="database"
             :title="t('datasource.empty.title')"
             :description="t('datasource.empty.description')"
           >
-            <UiButton variant="primary" size="sm" icon="plus" @click="openCreate()">{{ t('datasource.create') }}</UiButton>
+            <UiButton variant="secondary" size="sm" icon="plus" @click="openCreate()">{{ t('datasource.create') }}</UiButton>
           </UiEmpty>
         </div>
+
+        <!-- 连接快照区（Tableau 式连接，view 类型；点击卡片编辑，预览看完整结果） -->
+        <template v-if="connectionItems.length">
+          <header class="mb-[var(--pad-panel-md)] mt-[24px] flex items-baseline gap-[8px]">
+            <h2 class="m-0 text-[14px] font-600 text-1">{{ t('datasource.connection.sectionTitle') }}</h2>
+            <span class="text-[11px] text-3">{{ connectionItems.length }}</span>
+            <span class="text-[11px] text-3">{{ t('datasource.connection.sectionHint') }}</span>
+          </header>
+          <div class="grid gap-[var(--pad-panel-md)] grid-cols-[repeat(auto-fill,minmax(320px,1fr))]">
+            <article
+              v-for="item in connectionItems"
+              :key="item.id"
+              class="flex cursor-pointer flex-col gap-[8px] rounded-[var(--r-card)] bg-subtle px-[16px] py-[var(--pad-row)] transition-colors hover:bg-recessed"
+              @click="openConnEdit(item)"
+            >
+              <div class="flex min-w-0 items-center gap-[8px]">
+                <span class="inline-flex h-[28px] w-[28px] flex-none items-center justify-center rounded-[var(--r-field)] bg-recessed text-2"><UiIcon name="sitemap" /></span>
+                <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-600 text-[var(--text-primary)]" :title="item.name">{{ item.name }}</span>
+                <UiBadge tone="success" size="sm">{{ t('datasource.types.view') }}</UiBadge>
+              </div>
+              <p class="m-0 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] leading-[1.5] text-2">{{ summarize(item) }}</p>
+              <p class="m-0 font-[var(--font-mono)] text-[11px] text-3">
+                {{ t('datasource.updatedAt', { time: item.updatedAt.slice(0, 16).replace('T', ' ') }) }}
+              </p>
+              <div class="mt-[2px] flex gap-[8px]" @click.stop>
+                <UiButton variant="secondary" size="sm" @click="openPreview(item)">{{ t('datasource.actions.preview') }}</UiButton>
+                <UiButton variant="secondary" size="sm" @click="openConnEdit(item)">{{ t('datasource.connection.edit') }}</UiButton>
+                <UiButton variant="ghost" size="sm" class="text-[var(--state-danger)]" @click="askRemove(item)">
+                  {{ t('datasource.actions.delete') }}
+                </UiButton>
+              </div>
+            </article>
+          </div>
+        </template>
       </section>
     </div>
 
@@ -739,28 +1015,163 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
       </template>
     </UiDialog>
 
+    <!-- 建立连接（Tableau 式）：主源 + 连接步骤链 + 实时预览 -->
+    <UiDialog
+      :open="connOpen"
+      :title="connForm.id ? t('datasource.connection.editTitle') : t('datasource.connection.createTitle')"
+      :width="1100"
+      @close="connOpen = false"
+    >
+      <div class="flex flex-col gap-[10px]">
+        <div class="grid grid-cols-2 gap-[var(--pad-panel-md)]">
+          <UiField :label="t('datasource.connection.nameField')" required>
+            <UiInput v-model="connForm.name" block :placeholder="t('datasource.connection.namePlaceholder')" />
+          </UiField>
+          <UiField :label="t('datasource.connection.mainSource')" required :hint="t('datasource.connection.mainSourceHint')">
+            <UiSelect
+              v-model="connForm.baseSourceId"
+              block
+              :options="connBaseOptions.map((s) => ({ label: `${s.name}（${t(`datasource.types.${s.type}`)}）`, value: s.id }))"
+            />
+          </UiField>
+        </div>
+        <div v-if="connColumnsLoading" class="text-[11px] text-3">{{ t('datasource.view.loadingColumns') }}</div>
+        <UiField :label="t('datasource.connection.stepsLabel')" :hint="t('datasource.connection.stepsHint')">
+          <StepChainEditor
+            :steps="connForm.steps"
+            :columns="connColumns"
+            :sources="connBaseOptions"
+            @update:steps="(s) => (connForm.steps = s)"
+          />
+        </UiField>
+        <!-- 实时预览：0.3s 防抖走未落库草稿通道，保存前后同一执行核心 -->
+        <div class="flex flex-col gap-[6px] rounded-[var(--r-field)] border border-[var(--border-subtle)] px-[var(--pad-panel-sm)] py-[10px]">
+          <div class="flex items-baseline gap-[8px]">
+            <span class="text-[12px] font-600 text-1">{{ t('datasource.connection.preview') }}</span>
+            <span v-if="connPreview" class="text-[11px] text-3">
+              {{ t('datasource.preview.total', { total: connPreview.total }) }} · {{ t('datasource.connection.colCount', { n: connPreviewColumns.length }) }}
+            </span>
+            <span class="flex-1" />
+            <span v-if="connPreviewing" class="text-[11px] text-3">{{ t('datasource.preview.loading') }}</span>
+          </div>
+          <div v-if="connPreviewDiags.length" class="flex flex-col gap-[4px]">
+            <div class="text-[11px] font-600" style="color: var(--text-secondary)">{{ t('datasource.connection.joinDiagTitle') }}</div>
+            <div v-for="(d, i) in connPreviewDiags" :key="i" class="text-[11px] leading-snug">
+              <span
+                class="font-600"
+                :style="{ color: d.tone === 'danger' ? 'var(--state-danger, #dc2626)' : d.tone === 'warning' ? 'var(--state-warning, #d97706)' : 'var(--text-secondary)' }"
+              >{{ d.label }}</span>
+              <span style="color: var(--text-tertiary, var(--text-secondary))"> · {{ d.detail }}</span>
+            </div>
+          </div>
+          <div v-if="connPreviewError" class="rounded-[var(--r-field)] bg-[var(--state-danger-tint)] px-[var(--pad-panel-sm)] py-[6px] text-[11px] text-[var(--state-danger)]">
+            ✕ {{ t('datasource.connection.previewFailed') }}：{{ connPreviewError }}
+          </div>
+          <p v-if="!connForm.baseSourceId" class="m-0 py-[12px] text-center text-[12px] text-3">{{ t('datasource.connection.previewEmpty') }}</p>
+          <p v-else-if="stepsIncomplete" class="m-0 py-[12px] text-center text-[12px] text-3">{{ t('datasource.connection.stepsIncompleteHint') }}</p>
+          <div v-else-if="connPreview && connPreviewColumns.length" class="max-h-[280px] overflow-auto rounded-[var(--r-field)] border border-[var(--border-subtle)]">
+            <table class="w-full border-collapse text-[11px]">
+              <thead>
+                <tr>
+                  <th
+                    v-for="col in connPreviewColumns"
+                    :key="col"
+                    class="sticky top-0 border-b border-[var(--border-default)] bg-[var(--surface-panel)] px-[8px] py-[6px] text-left font-600 text-2"
+                  >
+                    <span class="block max-w-[180px] truncate" :title="col">{{ col }}</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(row, rIdx) in connPreview.rows" :key="rIdx" class="border-b border-[var(--border-subtle)] last:border-b-0">
+                  <td
+                    v-for="col in connPreviewColumns"
+                    :key="col"
+                    class="max-w-[220px] truncate px-[8px] py-[5px] font-[var(--font-mono)] text-2"
+                    :title="cellText(row[col])"
+                  >
+                    {{ cellText(row[col]) }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-else-if="!connPreviewing && connPreview && !connPreview.rows.length" class="m-0 py-[12px] text-center text-[12px] text-3">{{ t('datasource.preview.empty') }}</p>
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex items-center gap-[8px]">
+          <span class="flex-1" />
+          <UiButton variant="ghost" :disabled="connSaving" @click="connOpen = false">{{ t('datasource.form.cancel') }}</UiButton>
+          <UiButton variant="primary" :loading="connSaving" @click="saveConn()">
+            {{ connForm.id ? t('datasource.form.saveChanges') : t('datasource.connection.create') }}
+          </UiButton>
+        </div>
+      </template>
+    </UiDialog>
+
     <!-- 预览 -->
     <UiDialog
       :open="previewOpen"
       :title="t('datasource.preview.title', { name: previewName })"
-      :width="860"
+      :width="1200"
       @close="previewOpen = false"
     >
       <div v-if="previewing" class="m-0 px-0 py-[16px] text-center text-[12px] text-3">{{ t('datasource.preview.loading') }}</div>
       <template v-else-if="preview">
         <p class="m-0 mb-[8px] text-[11px] text-2">
           {{ t('datasource.preview.total', { total: preview.total }) }}<template v-if="preview.truncated">{{ t('datasource.preview.truncated', { count: preview.rows.length }) }}</template>
+          <template v-if="hasActiveFilter"> · {{ t('datasource.preview.filtered', { count: filteredCount }) }}</template>
         </p>
-        <DataTable :value="preview.rows" size="small" class="overflow-hidden rounded-[var(--r-field)]" scrollable scroll-height="380px">
+        <!-- view 管道 join 诊断：连接质量（匹配率 / 未匹配 / 键重复）随预览一并回传 -->
+        <div v-if="previewJoinDiags.length" class="mb-[8px] flex flex-col gap-[4px] rounded-[var(--r-field)] border border-[var(--border-subtle)] px-[var(--pad-panel-sm)] py-[8px]">
+          <div class="text-[11px] font-600" style="color: var(--text-secondary)">{{ t('board.ppJoinDiagSection') }}</div>
+          <div v-for="(d, i) in previewJoinDiags" :key="i" class="text-[11px] leading-snug">
+            <span
+              class="font-600"
+              :style="{ color: d.tone === 'danger' ? 'var(--state-danger, #dc2626)' : d.tone === 'warning' ? 'var(--state-warning, #d97706)' : 'var(--text-secondary)' }"
+            >{{ d.label }}</span>
+            <span style="color: var(--text-tertiary, var(--text-secondary))"> · {{ d.detail }}</span>
+          </div>
+        </div>
+        <!-- scrollable 模式表头是 sticky th，必须给不透明背景，否则行滚动时从表头底下透出 -->
+        <DataTable
+          v-model:filters="filterModel"
+          :value="preview.rows"
+          size="small"
+          class="preview-table overflow-hidden rounded-[var(--r-field)]"
+          scrollable
+          scroll-height="70vh"
+          filter-mode="lenient"
+          :global-filter-fields="previewColumns"
+        >
           <Column
-            v-for="column in previewColumns"
-            :key="column"
+            v-for="(column, cIdx) in previewColumns"
+            :key="`${column}-${cIdx}`"
             :field="column"
-            :header="column"
-            style="min-width: 140px"
+            sortable
+            :show-filter-menu="false"
+            filter-match-mode="contains"
+            style="min-width: 160px"
+            :class="isNumericCol(column) ? 'text-right' : ''"
           >
+            <!-- 不设 :header prop：v5 HeaderCell 会把 #header 插槽与 header prop 的 title span 同时渲染，列名出现两遍 -->
+            <template #header>
+              <div class="flex min-w-0 items-center gap-1">
+                <span class="min-w-0 truncate" :title="column">{{ column }}</span>
+                <span class="preview-type-tag flex-none">{{ typeTag(column) }}</span>
+              </div>
+            </template>
+            <template #filter="{ filterModel: fm }">
+              <UiInput
+                :model-value="fm.value ?? ''"
+                class="w-full"
+                :placeholder="t('datasource.preview.filterPlaceholder')"
+                @update:model-value="(v: string) => { fm.value = v }"
+              />
+            </template>
             <template #body="{ data }">
-              <span class="inline-block max-w-[320px] overflow-hidden text-ellipsis whitespace-nowrap">{{ cellText(data[column]) }}</span>
+              <span class="inline-block max-w-[420px] overflow-hidden text-ellipsis whitespace-nowrap">{{ cellText(data[column]) }}</span>
             </template>
           </Column>
         </DataTable>
@@ -782,3 +1193,49 @@ async function browseFile(kind: 'data' | 'sqlite'): Promise<void> {
 
   </div>
 </template>
+
+<style scoped>
+/* scrollable 模式的 sticky 表头必须有不透明背景：行从表头底下穿过时避免透叠（暗色主题尤其明显） */
+.preview-table :deep(.p-datatable-thead > tr > th),
+.preview-table :deep(.p-datatable-header-cell) {
+  background: var(--surface-panel);
+}
+/* 表头底边线贴主题 hairline；sticky th 自带上圆角问题一并压掉 */
+.preview-table :deep(.p-datatable-thead > tr > th) {
+  border-bottom: 1px solid var(--border-default);
+}
+/* 类型徽标：小圆角描边 chip，跟 UiBadge neutral 同尺寸语义 */
+.preview-type-tag {
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border-default);
+  color: var(--text-tertiary, var(--text-secondary));
+  font-weight: 500;
+  white-space: nowrap;
+}
+/* 筛选行（filter row）也 sticky 于表头之下，同样要吃不透明背景 */
+.preview-table :deep(.p-datatable-filter-row .p-datatable-header-cell),
+.preview-table :deep(tr.p-datatable-filter-row > td) {
+  background: var(--surface-panel);
+}
+/* 数值列筛选输入右对齐跟单元格一致 */
+.preview-table :deep(.text-right input) {
+  text-align: right;
+}
+/* 表头收缩链路：th → header-content 都允许收缩，列名 truncate 才生效
+   （否则 CJK 列名在窄列下逐字换行竖排）；插槽容器不拉伸，
+   徽标与排序图标（header-content 内紧跟插槽）自然贴在字段名旁 */
+.preview-table :deep(.p-datatable-thead th) {
+  overflow: hidden;
+}
+.preview-table :deep(.p-datatable-column-header-content) {
+  min-width: 0;
+  overflow: hidden;
+}
+/* 排序图标不参与收缩、不换行，贴在类型徽标后 */
+.preview-table :deep(.p-datatable-thead .p-datatable-sort-icon) {
+  flex: none;
+}
+</style>

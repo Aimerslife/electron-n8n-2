@@ -43,8 +43,10 @@ import type {
   ChartKind,
   Dashboard,
   DashboardLayout,
-  ReportDefinition,
-  ReportRun
+  PreprocessStep,
+  ReportDoc,
+  ReportDocRun,
+  ReportDocSummary
 } from './types'
 import type { BoardResultSet } from './board-data'
 import type {
@@ -501,12 +503,14 @@ export interface DataSourceTestResult {
   rowCount?: number
 }
 
-/** 数据源预览：列名 + 前N行 */
+/** 数据源预览：列名 + 前N行（view 类型额外带 join 步骤诊断） */
 export interface DataSourcePreviewResult {
   columns: string[]
   rows: Array<Record<string, unknown>>
   total: number
   truncated: boolean
+  /** view 类型步骤链的 join 诊断（无 join 缺省） */
+  joinDiags?: import('./types').JoinDiag[]
 }
 
 /**
@@ -728,6 +732,11 @@ export interface ApiMap {
     res: DataSourceTestResult
   }
   'datasource:preview': { req: { id: string; limit?: number }; res: DataSourcePreviewResult }
+  /** 连接向导草稿预览：主源 + 步骤链未落库，实时展开看效果（含 join 诊断） */
+  'datasource:draftPreview': {
+    req: { baseSourceId: string; steps: PreprocessStep[]; limit?: number }
+    res: DataSourcePreviewResult
+  }
   /** 删除前引用检查：哪些工作流的节点配置里引用了该数据源 */
   'datasource:references': {
     req: { id: string }
@@ -752,35 +761,72 @@ export interface ApiMap {
   'dashboard:remove': { req: { id: string }; res: void }
   /** 卡片取数统一入口：主进程执行读取 + 过滤聚合，行数硬上限 */
   'dashboard:runQuery': { req: BoardQueryRequest; res: BoardResultSet }
-  /** 整板截图导出：主进程对当前窗口 capturePage 存 PNG，返回保存路径（取消 = null） */
-  'dashboard:exportPng': { req: { name: string }; res: string | null }
+  /**
+   * 单张卡片截图导出：rect 是卡片在当前窗口内的矩形（CSS px，渲染层量好后传入），
+   * 主进程按矩形 capturePage 裁剪存 PNG，返回保存路径（取消 = null）。
+   */
+  'dashboard:exportWidgetPng': {
+    req: { name: string; rect: { x: number; y: number; width: number; height: number } }
+    res: string | null
+  }
+  /** 工作流数据集：某工作流最近一次成功运行的节点输出清单（null = 无成功运行） */
+  'dashboard:workflowOutput': {
+    req: { workflowId: string }
+    res: { runId: string; endedAt: string; nodes: Array<{ key: string; preview: string }> } | null
+  }
+  /** 看板问数：取全部数据卡当前结果交给 AI，回答用户提问 */
+  'dashboard:ask': { req: { boardId: string; question: string }; res: { answer: string; usedCards: number } }
+  /** 定时快照测试：按当前落库配置立即推一次飞书，返回人类可读结果 */
+  'dashboard:snapshotTest': { req: { boardId: string }; res: { ok: boolean; message: string } }
+  /** 一键生成看板：按数据源自动生成布局（配置了 AI 用 AI 方案，否则启发式） */
+  'dashboard:generate': { req: { sourceId: string }; res: import('@shared/types').DashboardLayout }
+  /**
+   * AI 搭板：对话式变更计划。AI 依据当前卡片摘要 + 数据源列型出增删改方案，
+   * 主进程物化成完整 widget 描述返回；渲染层预览确认后应用到 draft（不自动落库）。
+   */
+  'dashboard:aiPlan': {
+    req: import('@shared/types').BoardAiPlanRequest
+    res: import('@shared/types').BoardAiPlanResult
+  }
+  /** 告警测试：立即取数评估 + 推送（飞书/桌面 toast），返回人类可读结果描述 */
+  'dashboard:alertTest': {
+    req: { alert: import('@shared/types').BoardAlert }
+    res: { ok: boolean; message: string }
+  }
 
-  // --- report（M9 AI 数据分析报告） ---
-  'report:list': { req: void; res: ReportDefinition[] }
-  'report:create': {
+  // --- reportdoc（结构化数据叙事报告：M9 报告能力已并入） ---
+  'reportdoc:list': { req: void; res: ReportDocSummary[] }
+  'reportdoc:create': { req: { name: string; doc: ReportDoc }; res: ReportDocSummary }
+  'reportdoc:update': {
     req: {
-      name: string
-      sections: ReportDefinition['sections']
-      narration?: 'insight' | 'template'
-      promptHint?: string
-      channels?: ReportDefinition['channels']
+      id: string
+      name?: string
+      doc?: ReportDoc
+      channels?: ReportDocSummary['channels']
       cronExpr?: string
       scheduleArmed?: boolean
     }
-    res: ReportDefinition
+    res: ReportDocSummary
   }
-  'report:update': {
-    req: { id: string } & Partial<Pick<ReportDefinition, 'name' | 'sections' | 'narration' | 'promptHint' | 'channels' | 'cronExpr' | 'scheduleArmed'>>
-    res: ReportDefinition
+  'reportdoc:remove': { req: { id: string }; res: void }
+  /** AI 结论叙述：按章节取数生成 conclusions（数字白名单校验，失败降级模板句式） */
+  'reportdoc:generateNarration': {
+    req: { id: string; sectionIndex: number }
+    res: { conclusions: string[]; level: 'ai' | 'template' }
   }
-  'report:remove': { req: { id: string }; res: void }
-  /** 立即生成：取数 → 叙述 → markdown → 推送，全链路一次完成 */
-  'report:generate': { req: { id: string; trigger?: 'manual' | 'cron' }; res: ReportRun }
-  'report:runs': { req: { reportId: string; limit?: number }; res: ReportRun[] }
+  /** 内容级导出 PDF：渲染层构建完整内容 HTML，主进程隐藏窗口渲染后 printToPDF（取消 = null） */
+  'reportdoc:exportPdf': { req: { name: string; html: string }; res: string | null }
+  /** 内容级导出交互 HTML：自包含单文件落盘（内嵌 echarts，图表可交互；取消 = null） */
+  'reportdoc:exportHtml': { req: { name: string; html: string }; res: string | null }
+  /** 生成并推送一次：取数 → 结论 → markdown → 推飞书 → 留档，全链路一次完成 */
+  'reportdoc:generate': { req: { id: string; trigger?: 'manual' | 'cron' }; res: ReportDocRun }
+  'reportdoc:runs': { req: { reportDocId: string; limit?: number }; res: ReportDocRun[] }
   /** 重推历史 run 的 markdown（不重新生成） */
-  'report:push': { req: { runId: string }; res: ReportRun }
-  /** webhook 连通性测试：发一条测试消息，返回可读结果 */
-  'report:testWebhook': { req: { url: string }; res: { ok: boolean; message: string; latencyMs: number } }
+  'reportdoc:push': { req: { runId: string }; res: ReportDocRun }
+  /** webhook 连通性测试 */
+  'reportdoc:testWebhook': { req: { url: string }; res: { ok: boolean; message: string; latencyMs: number } }
+  /** AI 一键生成报告草稿：从数据源列型分析出初稿（不落库） */
+  'reportdoc:draft': { req: { sourceId: string }; res: { name: string; doc: ReportDoc } }
 
   // --- http（M5 请求流） ---
   'http:cacheList': { req: void; res: HttpCacheRecord[] }

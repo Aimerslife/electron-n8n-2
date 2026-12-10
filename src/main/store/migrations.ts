@@ -631,6 +631,90 @@ export const migrations: Migration[] = [
         CREATE INDEX IF NOT EXISTS idx_report_run_report ON report_run(report_id, started_at DESC);
       `)
     }
+  },
+  {
+    version: 27,
+    name: 'report-doc-table',
+    up(db) {
+      // 结构化数据叙事报告（P1）：文档 = 一份 doc_json（theme + sections/blocks），
+      // 块级数据绑定复用看板 WidgetQuery/WidgetBind 契约，渲染器按 blocks 排版。
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS report_doc (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          doc_json TEXT NOT NULL,        -- ReportDoc：{ theme, sections: [...] }
+          created_at TEXT,
+          updated_at TEXT
+        );
+      `)
+    }
+  },
+  {
+    version: 28,
+    name: 'report-doc-merge-m9',
+    up(db) {
+      // M9 报告并入叙事报告：report_doc 补推送/调度列 + 推送留档表；
+      // 存量 M9 report 定义自动转换（每段 → 一章 table 块），调度/渠道原样迁移，
+      // AI 叙述无法静态迁移（置空，用户重新生成），转换后 M9 表保留不再读写（历史留档就地）。
+      db.exec(`
+        ALTER TABLE report_doc ADD COLUMN channels_json TEXT;
+        ALTER TABLE report_doc ADD COLUMN cron_expr TEXT;
+        ALTER TABLE report_doc ADD COLUMN schedule_armed INTEGER DEFAULT 0;
+        ALTER TABLE report_doc ADD COLUMN next_run_at TEXT;
+        ALTER TABLE report_doc ADD COLUMN last_run_at TEXT;
+        CREATE TABLE IF NOT EXISTS reportdoc_run (
+          id TEXT PRIMARY KEY,
+          report_doc_id TEXT NOT NULL,
+          report_doc_name TEXT NOT NULL,
+          trigger_kind TEXT NOT NULL,      -- manual / cron
+          started_at TEXT NOT NULL,
+          status TEXT NOT NULL,            -- success / failed
+          narration_level TEXT NOT NULL,   -- ai / template
+          sections_json TEXT NOT NULL,     -- Array<{ title, conclusions[] }>
+          markdown TEXT NOT NULL,
+          data_hash TEXT,
+          pushes_json TEXT,
+          error TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_reportdoc_run_doc ON reportdoc_run(report_doc_id, started_at DESC);
+      `)
+      // ---- M9 存量转换（纯 SQLite 方言：json_each 展开段 → 拼装 ReportDoc JSON）----
+      // 每段 {title, query, bind} → 一章 {title, conclusions:[], blocks:[table 块]}。
+      db.exec(`
+        INSERT INTO report_doc (id, name, doc_json, created_at, updated_at, channels_json, cron_expr, schedule_armed, next_run_at, last_run_at)
+        SELECT
+          'rdoc_' || substr(r.id, 1, 12),
+          r.name,
+          json_object(
+            'theme', json('{}'),
+            'sections', (
+              SELECT json_group_array(
+                json_object(
+                  'title', json_extract(rc.value, '$.title'),
+                  'conclusions', json_array(),
+                  'blocks', json_array(json_object(
+                    'kind', 'table',
+                    'query', json_extract(rc.value, '$.query'),
+                    'bind', json_extract(rc.value, '$.bind')
+                  ))
+                )
+              )
+              FROM json_each(r.sections_json) rc
+            )
+          ),
+          r.created_at,
+          r.updated_at,
+          r.channels_json,
+          r.cron_expr,
+          COALESCE(r.schedule_armed, 0),
+          r.next_run_at,
+          r.last_run_at
+        FROM report r
+        WHERE NOT EXISTS (
+          SELECT 1 FROM report_doc d WHERE d.id = 'rdoc_' || substr(r.id, 1, 12)
+        )
+      `)
+    }
   }
 ]
 

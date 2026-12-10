@@ -130,6 +130,7 @@ export const CH = {
     remove: 'datasource:remove',
     test: 'datasource:test',
     preview: 'datasource:preview',
+    draftPreview: 'datasource:draftPreview',
     references: 'datasource:references',
     reportTest: 'datasource:reportTest'
   },
@@ -140,22 +141,42 @@ export const CH = {
     remove: 'dashboard:remove',
     /** 卡片取数统一入口（主进程执行，带行数上限与超时） */
     runQuery: 'dashboard:runQuery',
-    /** 整板截图导出 PNG（主进程 capturePage + 另存对话框） */
-    exportPng: 'dashboard:exportPng'
+    /** 单张卡片截图导出 PNG（渲染层给窗口内矩形，主进程按矩形 capturePage + 另存对话框） */
+    exportWidgetPng: 'dashboard:exportWidgetPng',
+    /** 工作流数据集：查某工作流最近一次成功运行的节点输出清单（卡片绑节点用） */
+    workflowOutput: 'dashboard:workflowOutput',
+    /** 看板问数：AI 依据看板各数据卡当前结果回答提问 */
+    ask: 'dashboard:ask',
+    /** 定时快照：立即按当前配置推一次飞书（测试用，不影响排期状态） */
+    snapshotTest: 'dashboard:snapshotTest',
+    /** 一键生成看板：按数据源列型分析自动生成布局（返回完整 layout，渲染层走既有 create 落库） */
+    generate: 'dashboard:generate',
+    /** AI 搭板：对话式变更计划（主进程 AI 出方案并物化校验，渲染层预览后应用） */
+    aiPlan: 'dashboard:aiPlan',
+    /** 告警测试：立即按规则取数评估一次并推送（不落状态，验证配置用） */
+    alertTest: 'dashboard:alertTest'
   },
-  report: {
-    list: 'report:list',
-    create: 'report:create',
-    update: 'report:update',
-    remove: 'report:remove',
-    /** 立即生成一份报告（含推送；trigger=manual） */
-    generate: 'report:generate',
-    /** 运行历史 */
-    runs: 'report:runs',
+  reportdoc: {
+    list: 'reportdoc:list',
+    create: 'reportdoc:create',
+    update: 'reportdoc:update',
+    remove: 'reportdoc:remove',
+    /** AI 结论叙述：按章节取数生成 conclusions（白名单校验，失败降级模板） */
+    generateNarration: 'reportdoc:generateNarration',
+    /** 内容级导出 PDF：渲染层送完整内容 HTML，主进程隐藏窗口渲染后 printToPDF（非窗口截图） */
+    exportPdf: 'reportdoc:exportPdf',
+    /** 内容级导出交互 HTML：自包含单文件（内嵌 echarts，浏览器打开图表可交互） */
+    exportHtml: 'reportdoc:exportHtml',
+    /** 生成并推送一次：按当前文档取数 → 结论 → markdown → 推飞书 → 留档（trigger=manual） */
+    generate: 'reportdoc:generate',
+    /** 推送留档历史 */
+    runs: 'reportdoc:runs',
     /** 只推不生成：重推历史 run 的 markdown */
-    push: 'report:push',
+    push: 'reportdoc:push',
     /** webhook 连通性测试 */
-    testWebhook: 'report:testWebhook'
+    testWebhook: 'reportdoc:testWebhook',
+    /** AI 一键生成报告草稿：从数据源列型分析出 ReportDoc 初稿 */
+    draft: 'reportdoc:draft'
   },
   customNode: {
     list: 'custom-node:list',

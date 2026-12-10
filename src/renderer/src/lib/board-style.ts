@@ -32,7 +32,7 @@ const WEIGHT_MAP: Record<NonNullable<WidgetAppearance['titleWeight']>, string> =
   bold: '700'
 }
 
-const SHADOW_MAP: Record<NonNullable<WidgetAppearance['shadow']>, string> = {
+export const SHADOW_MAP: Record<NonNullable<WidgetAppearance['shadow']>, string> = {
   none: 'none',
   sm: 'var(--shadow-1, 0 1px 2px rgba(15,23,42,0.06))',
   md: 'var(--shadow-2, 0 6px 16px rgba(15,23,42,0.10))',

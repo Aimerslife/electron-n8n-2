@@ -9,6 +9,9 @@
 import { computed, ref, watch } from 'vue'
 import type { BoardWidget } from '@shared/types'
 import { useI18n } from 'vue-i18n'
+import { useWorkflowStore } from '@/stores/workflow'
+import StepChainEditor from './StepChainEditor.vue'
+import { joinDiagRows, type JoinDiagRow } from '@/lib/join-diag'
 import UiField from '@/ui/UiField.vue'
 import UiSelect from '@/ui/UiSelect.vue'
 import UiInput from '@/ui/UiInput.vue'
@@ -70,6 +73,78 @@ watch(
   { immediate: true }
 )
 
+/* ---------------- 工作流数据集 ----------------
+ * kind=workflow：绑定某工作流最近一次成功运行的节点输出作为行集。
+ * 节点清单来自主进程（读 run_record.context.nodeOutputs 的键），字段列
+ * 由一次真实 runQuery 推导（工作流输出没有 datasource.preview 这类预览通道）。 */
+
+const workflowStore = useWorkflowStore()
+const wfNodes = ref<Array<{ key: string; preview: string }>>([])
+const wfLastEndedAt = ref('')
+
+watch(
+  () => props.widget?.id,
+  async () => {
+    if (!workflowStore.summaries.length) {
+      try {
+        await workflowStore.refresh()
+      } catch {
+        // 列表拉不到按空处理（下拉为空，用户可稍后重开抽屉）
+      }
+    }
+  },
+  { immediate: true }
+)
+
+const workflowOptions = computed(() =>
+  workflowStore.summaries.filter((s) => !s.archived).map((s) => ({ label: s.name, value: s.id }))
+)
+
+watch(
+  () => props.widget?.query.workflowId,
+  async (wfId) => {
+    wfNodes.value = []
+    wfLastEndedAt.value = ''
+    if (props.widget?.query.kind !== 'workflow' || !wfId) return
+    try {
+      const out = await api.dashboard.workflowOutput(wfId)
+      if (out) {
+        wfNodes.value = out.nodes
+        wfLastEndedAt.value = out.endedAt
+      }
+    } catch {
+      // 无成功运行记录：节点下拉为空 + 提示先运行一次
+    }
+  },
+  { immediate: true }
+)
+
+/** workflow 数据的字段列：跑一次真实取数（agg=none 直取原始行）拿列名 */
+async function loadWorkflowColumns(): Promise<void> {
+  const w = props.widget
+  if (!w || w.query.kind !== 'workflow' || !w.query.workflowId || !w.query.nodeKey) {
+    columns.value = []
+    return
+  }
+  columnsLoading.value = true
+  try {
+    const result = await api.dashboard.runQuery({ widgetId: w.id, query: w.query, bind: { agg: 'none' } })
+    columns.value = result.columns
+  } catch {
+    columns.value = []
+  } finally {
+    columnsLoading.value = false
+  }
+}
+
+watch(
+  () => [props.widget?.query.kind, props.widget?.query.workflowId, props.widget?.query.nodeKey, props.widget?.query.dataPath],
+  ([kind]) => {
+    if (kind === 'workflow') void loadWorkflowColumns()
+  },
+  { immediate: true }
+)
+
 const widget = computed(() => props.widget)
 
 /* ---------------- Tab 状态 ---------------- */
@@ -114,6 +189,24 @@ function setStyle(part: Partial<BoardWidget['style']>): void {
   Object.assign(widget.value.style, part)
   emit('change')
 }
+/** 系列色覆盖：逐位写入（与新增按钮同一条 setStyle 链路，保证 markDirty 一致） */
+function setSeriesColor(index: number, color: string): void {
+  if (!widget.value) return
+  const next = [...(widget.value.style.seriesColors ?? [])]
+  next[index] = color
+  setStyle({ seriesColors: next })
+}
+/** 删除某一系列色；删空时把键整个摘掉，回落调色板（避免留下空数组） */
+function removeSeriesColor(index: number): void {
+  if (!widget.value) return
+  const next = (widget.value.style.seriesColors ?? []).filter((_, i) => i !== index)
+  if (next.length) {
+    setStyle({ seriesColors: next })
+    return
+  }
+  delete widget.value.style.seriesColors
+  emit('change')
+}
 /** 外观：null 值键直接落对象（「跟随主题」语义），解析器会 clean 掉 */
 function setAppearance(part: Partial<NonNullable<BoardWidget['appearance']>>): void {
   if (!widget.value) return
@@ -130,8 +223,18 @@ function setField<K extends keyof BoardWidget>(key: K, value: BoardWidget[K]): v
   widget.value[key] = value
   emit('change')
 }
+/** widget 顶层可选字段的兜底写入（undefined = 删除键，保持落库干净） */
+function patchWidget(part: Partial<BoardWidget>): void {
+  if (!widget.value) return
+  const target = widget.value as unknown as Record<string, unknown>
+  for (const [k, v] of Object.entries(part)) {
+    if (v === undefined) delete target[k]
+    else target[k] = v
+  }
+  emit('change')
+}
 
-const AGG_OPTIONS = ['sum', 'avg', 'max', 'min', 'count', 'none'] as const
+const AGG_OPTIONS = ['sum', 'avg', 'max', 'min', 'count', 'distinctCount', 'median', 'none'] as const
 const CHART_KINDS = ['line', 'bar', 'area', 'pie', 'scatter', 'funnel', 'gauge', 'radar', 'heatmap', 'waterfall', 'treemap', 'combo'] as const
 
 /** inline 静态数据的 JSON 文本缓冲（解析失败不动原值） */
@@ -249,6 +352,7 @@ const imageFitItems = computed(() => [
 
 const sourceOptions = computed(() => [
   { label: t('board.cfgSourceDatasource'), value: 'datasource' },
+  { label: t('board.cfgSourceWorkflow'), value: 'workflow' },
   { label: t('board.cfgSourceInline'), value: 'inline' }
 ])
 const aggOptions = computed(() =>
@@ -268,12 +372,86 @@ const typeOptions = computed(() => [
 const columnOptions = computed(() => columns.value.map((c) => ({ label: c, value: c })))
 const sourceSelectOptions = computed(() => sources.value.map((s) => ({ label: `${s.name}（${s.type}）`, value: s.id })))
 
+/** 卡片跳转的站内看板下拉（排除自身；打开抽屉时拉一次） */
+const boardOptions = ref<Array<{ label: string; value: string }>>([])
+watch(
+  () => props.widget?.id,
+  () => {
+    void (async () => {
+      try {
+        const list = await api.dashboard.list()
+        boardOptions.value = list
+          .filter((b) => b.id !== props.widget?.id)
+          .map((b) => ({ label: b.name, value: b.id }))
+      } catch {
+        boardOptions.value = []
+      }
+    })()
+  },
+  { immediate: true }
+)
+
 /** 类型切换：换 type 时把形态/内容字段清到位（避免脏字段） */
 function switchType(next: string): void {
   if (!widget.value) return
   setField('type', next as BoardWidget['type'])
   if (next !== 'chart') setField('chartKind', undefined)
 }
+
+/* ---------------- 预处理步骤链（bind.steps 编辑）：编辑器抽为共用组件 StepChainEditor ---------------- */
+
+/** join 参数（右源/类型/键/取列/前缀）变化 → 300ms 防抖后用当前完整 bind 试跑取数 */
+
+/** 诊断行格式化抽到 lib/join-diag（数据源页 view 预览共用同一渲染） */
+const joinDiags = ref<JoinDiagRow[]>([])
+const joinDiagRunning = ref(false)
+
+/** 步骤链变化 → 有 join 时 300ms 防抖试跑（诊断展示连接质量） */
+watch(
+  () =>
+    JSON.stringify(
+      (widget.value?.bind.steps ?? [])
+        .filter((s) => s.op === 'join')
+        .map((s) => ({ ...s }))
+    ),
+  () => {
+    if (!widget.value) return
+    const hasJoin = (widget.value.bind.steps ?? []).some((s) => s.op === 'join')
+    if (!hasJoin) {
+      joinDiags.value = []
+      return
+    }
+    // join 没配完（刚添加还没选右表/连接键）时先不发试跑——schema min(1) 会拒绝并回显 issue JSON
+    const joinReady = (widget.value.bind.steps ?? []).every(
+      (s) => s.op !== 'join' || (s.rightDataSourceId !== '' && s.leftKey.trim() !== '' && s.rightKey.trim() !== '')
+    )
+    if (!joinReady) {
+      joinDiags.value = []
+      return
+    }
+    joinDiagRunning.value = true
+    window.clearTimeout(diagTimer)
+    diagTimer = window.setTimeout(async () => {
+      const w = widget.value
+      if (!w) return
+      try {
+        const result = await api.dashboard.runQuery({ widgetId: w.id, query: w.query, bind: w.bind })
+        joinDiags.value = joinDiagRows(result.joinDiags ?? [], t)
+      } catch (error) {
+        joinDiags.value = [
+          {
+            label: t('board.ppJoinDiagFail'),
+            detail: error instanceof Error ? error.message : String(error),
+            tone: 'danger'
+          }
+        ]
+      } finally {
+        joinDiagRunning.value = false
+      }
+    }, 300)
+  }
+)
+let diagTimer = 0
 </script>
 
 <template>
@@ -352,7 +530,7 @@ function switchType(next: string): void {
               block
               :model-value="widget.query.kind"
               :options="sourceOptions"
-              @update:model-value="(v: string) => setQuery({ kind: v as 'datasource' | 'inline' })"
+              @update:model-value="(v: string) => setQuery({ kind: v as BoardWidget['query']['kind'] })"
             />
           </UiField>
 
@@ -366,6 +544,43 @@ function switchType(next: string): void {
                 @update:model-value="(v: string) => setQuery({ dataSourceId: v })"
               />
             </UiField>
+          </template>
+          <template v-else-if="widget.query.kind === 'workflow'">
+            <UiField :label="t('board.cfgWorkflow')">
+              <UiSelect
+                block
+                :model-value="widget.query.workflowId ?? ''"
+                :options="workflowOptions"
+                :placeholder="t('board.cfgFieldHint')"
+                @update:model-value="(v: string | number) => setQuery({ workflowId: String(v) || undefined, nodeKey: undefined })"
+              />
+            </UiField>
+            <template v-if="widget.query.workflowId">
+              <UiField :label="t('board.cfgWorkflowNode')">
+                <UiSelect
+                  block
+                  :model-value="widget.query.nodeKey ?? ''"
+                  :options="wfNodes.map((n) => ({ label: n.key, value: n.key }))"
+                  :placeholder="t('board.cfgWorkflowNodeHint')"
+                  @update:model-value="(v: string | number) => setQuery({ nodeKey: String(v) })"
+                />
+              </UiField>
+              <div v-if="wfLastEndedAt" class="text-xs" style="color: var(--text-tertiary, var(--text-secondary))">
+                {{ t('board.cfgWorkflowLastRun', { time: new Date(wfLastEndedAt).toLocaleString() }) }}
+              </div>
+              <div v-else class="text-xs" style="color: var(--state-warning)">
+                {{ t('board.cfgWorkflowNoRun') }}
+              </div>
+              <UiField :label="t('board.cfgDataPath')">
+                <UiInput
+                  block
+                  :model-value="widget.query.dataPath ?? ''"
+                  :placeholder="'$.result.rows'"
+                  @update:model-value="(v: string) => setQuery({ dataPath: v || undefined })"
+                />
+              </UiField>
+              <div class="text-xs" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.cfgWorkflowHint') }}</div>
+            </template>
           </template>
           <template v-else>
             <UiField :label="t('board.cfgInlineJson')">
@@ -436,12 +651,33 @@ function switchType(next: string): void {
               @update:model-value="(v: string) => setBind({ seriesBy: v || undefined })"
             />
           </UiField>
+          <UiField v-if="widget.type === 'chart' && widget.bind.category" :label="t('board.cfgDrillField')">
+            <UiSelect
+              block
+              :model-value="widget.bind.drillField ?? ''"
+              :options="[{ label: t('board.drillNone'), value: '' }, ...columnOptions]"
+              @update:model-value="(v: string) => setBind({ drillField: v || undefined })"
+            />
+          </UiField>
           <UiField :label="t('board.cfgTopN')">
             <UiInput
               block
               :model-value="String(widget.bind.topN ?? 0)"
               type="number"
               @update:model-value="(v: string) => setBind({ topN: Number(v) || 0 })"
+            />
+          </UiField>
+          <!-- 维度排序方向：desc 按指标降序（默认）/ asc 升序 / raw 保持行集原序（时间轴） -->
+          <UiField v-if="widget.bind.category" :label="t('board.cfgCategorySort')">
+            <UiSelect
+              block
+              :model-value="widget.bind.categorySort ?? 'desc'"
+              :options="[
+                { label: t('board.sortDesc'), value: 'desc' },
+                { label: t('board.sortAsc'), value: 'asc' },
+                { label: t('board.sortRaw'), value: 'raw' }
+              ]"
+              @update:model-value="(v: string | number) => setBind({ categorySort: v as BoardWidget['bind']['categorySort'] })"
             />
           </UiField>
 
@@ -467,6 +703,33 @@ function switchType(next: string): void {
               + {{ t('board.cfgFilterAdd') }}
             </UiButton>
             <div class="text-[11px]" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.cfgFilterHint') }}</div>
+          </div>
+
+          <!-- 预处理步骤链：filterRows 之后、聚合之前的声明式变换（主/worker 同源执行） -->
+          <div class="flex flex-col gap-1.5">
+            <div class="text-[11px] font-600" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.ppTitle') }}</div>
+            <StepChainEditor
+              :steps="widget.bind.steps ?? []"
+              :columns="columns"
+              :sources="sources"
+              @update:steps="(s) => setBind({ steps: s })"
+            />
+            <!-- join 诊断：试跑结果展示（匹配率 / 未匹配 / 键重复） -->
+            <template v-if="joinDiags.length || joinDiagRunning">
+              <div class="mt-1 flex flex-col gap-1 rounded border p-1.5" style="border-color: var(--border-subtle, var(--border-default))">
+                <div class="text-[11px] font-600" style="color: var(--text-secondary)">
+                  {{ t('board.ppJoinDiagSection') }}
+                  <span v-if="joinDiagRunning">{{ t('board.ppJoinDiagRunning') }}</span>
+                </div>
+                <div v-for="(d, i) in joinDiags" :key="i" class="text-[11px] leading-snug">
+                  <span
+                    class="font-600"
+                    :style="{ color: d.tone === 'danger' ? 'var(--state-danger, #dc2626)' : d.tone === 'warning' ? 'var(--state-warning, #d97706)' : 'var(--text-secondary)' }"
+                  >{{ d.label }}</span>
+                  <span style="color: var(--text-tertiary, var(--text-secondary))"> · {{ d.detail }}</span>
+                </div>
+              </div>
+            </template>
           </div>
         </template>
       </div>
@@ -551,13 +814,27 @@ function switchType(next: string): void {
         </UiField>
         <UiField v-if="widget.type === 'chart'" :label="t('board.cfgSeriesColors')">
           <div class="flex flex-col gap-1.5">
-            <UiColorPicker
+            <div
               v-for="(c, i) in widget.style.seriesColors ?? []"
               :key="i"
-              :model-value="c"
-              :theme-fallback="false"
-              @update:model-value="(v: string) => { const next = [...((widget as NonNullable<typeof widget>).style.seriesColors ?? [])]; next[i] = v; setStyle({ seriesColors: next }) }"
-            />
+              class="flex items-center gap-1"
+              :data-testid="`ui-series-color-${i}`"
+            >
+              <div class="min-w-0 flex-1">
+                <UiColorPicker
+                  :model-value="c"
+                  :theme-fallback="false"
+                  @update:model-value="(v: string) => setSeriesColor(i, v)"
+                />
+              </div>
+              <UiIconButton
+                icon="trash"
+                size="sm"
+                :title="t('common.delete')"
+                :data-testid="`ui-series-color-remove-${i}`"
+                @click="removeSeriesColor(i)"
+              />
+            </div>
             <UiButton size="sm" variant="ghost" @click="setStyle({ seriesColors: [...(widget.style.seriesColors ?? []), '#6366f1'] })">
               + {{ t('board.cfgSeriesAdd') }}
             </UiButton>
@@ -566,6 +843,25 @@ function switchType(next: string): void {
         <UiField :label="t('board.cfgUnit')">
           <UiInput block :model-value="widget.style.unit ?? ''" @update:model-value="(v: string) => setStyle({ unit: v || undefined })" />
         </UiField>
+        <UiField v-if="widget.type === 'kpi'" :label="t('board.cfgCompare')">
+          <UiSelect
+            block
+            :model-value="widget.style.compare ?? ''"
+            :options="[
+              { label: t('board.compareNone'), value: '' },
+              { label: t('board.comparePrev'), value: 'prev' },
+              { label: t('board.compareYoy'), value: 'yoy' }
+            ]"
+            @update:model-value="(v: string | number) => setStyle({ compare: (v === '' ? undefined : v) as BoardWidget['style']['compare'] })"
+          />
+        </UiField>
+        <UiToggle v-if="widget.type === 'kpi' && widget.style.compare" :model-value="Boolean(widget.style.compareInverted)" :label="t('board.cfgCompareInverted')" show-label @update:model-value="(v: boolean) => setStyle({ compareInverted: v })" />
+        <UiField v-if="widget.type === 'kpi'" :label="t('board.cfgTarget')">
+          <UiInput block :model-value="widget.target ?? ''" type="number" :placeholder="t('board.cfgTargetHint')" @update:model-value="(v: string) => patchWidget({ target: v === '' ? undefined : Number(v) })" />
+        </UiField>
+        <div v-if="widget.type === 'kpi'" class="text-[11px]" style="color: var(--text-tertiary, var(--text-secondary))">
+          {{ t('board.kpiMiniHint') }}
+        </div>
         <UiField :label="t('board.cfgDecimals')">
           <UiInput block :model-value="String(widget.style.decimals ?? 0)" type="number" @update:model-value="(v: string) => setStyle({ decimals: Number(v) || 0 })" />
         </UiField>
@@ -585,12 +881,102 @@ function switchType(next: string): void {
             show-label
             @update:model-value="(v: boolean) => setStyle({ dataZoom: v })"
           />
+
+          <!-- —— 坐标轴 / 图例 / 参考线 / 动画 —— -->
+          <template v-if="['line', 'area', 'bar', 'scatter', 'combo', 'heatmap'].includes(widget.chartKind ?? '')">
+            <div class="my-1 h-px" style="background: var(--border-default)"></div>
+            <div class="text-[11px] font-600" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.secAxis') }}</div>
+            <div class="grid grid-cols-2 gap-2">
+              <UiField :label="t('board.cfgYMin')">
+                <UiInput block :model-value="widget.style.yMin ?? ''" type="number" placeholder="auto" @update:model-value="(v: string) => setStyle({ yMin: v === '' ? null : Number(v) })" />
+              </UiField>
+              <UiField :label="t('board.cfgYMax')">
+                <UiInput block :model-value="widget.style.yMax ?? ''" type="number" placeholder="auto" @update:model-value="(v: string) => setStyle({ yMax: v === '' ? null : Number(v) })" />
+              </UiField>
+            </div>
+            <UiField :label="t('board.cfgAxisRotate')">
+              <UiSelect
+                block
+                :model-value="String(widget.style.axisRotate ?? 0)"
+                :options="[0, 15, 30, 45, 90].map((n) => ({ label: `${n}°`, value: String(n) }))"
+                @update:model-value="(v: string | number) => setStyle({ axisRotate: Number(v) || 0 })"
+              />
+            </UiField>
+            <UiToggle :model-value="widget.style.legendShow ?? false" :label="t('board.cfgLegendShow')" show-label @update:model-value="(v: boolean) => setStyle({ legendShow: v })" />
+            <UiField v-if="widget.style.legendShow" :label="t('board.cfgLegendPos')">
+              <UiSelect
+                block
+                :model-value="widget.style.legendPos ?? 'top'"
+                :options="[
+                  { label: t('board.legendTop'), value: 'top' },
+                  { label: t('board.legendBottom'), value: 'bottom' },
+                  { label: t('board.legendRight'), value: 'right' }
+                ]"
+                @update:model-value="(v: string | number) => setStyle({ legendPos: v as BoardWidget['style']['legendPos'] })"
+              />
+            </UiField>
+            <div class="grid grid-cols-2 gap-2">
+              <UiField :label="t('board.cfgMarkValue')">
+                <UiInput block :model-value="widget.style.markLine?.value ?? ''" type="number" placeholder="—" @update:model-value="(v: string) => setStyle({ markLine: v === '' ? null : { value: Number(v), label: (widget as NonNullable<typeof widget>).style.markLine?.label } })" />
+              </UiField>
+              <UiField :label="t('board.cfgMarkLabel')">
+                <UiInput block :model-value="widget.style.markLine?.label ?? ''" placeholder="目标" @update:model-value="(v: string) => { const ml = (widget as NonNullable<typeof widget>).style.markLine; setStyle({ markLine: ml ? { ...ml, label: v || undefined } : null }) }" />
+              </UiField>
+            </div>
+            <UiToggle :model-value="widget.style.animation ?? true" :label="t('board.cfgAnimation')" show-label @update:model-value="(v: boolean) => setStyle({ animation: v })" />
+          </template>
         </template>
         <UiToggle v-if="widget.type === 'progress'" :model-value="Boolean(widget.style.donut)" :label="t('board.cfgDonutProgress')" show-label @update:model-value="(v: boolean) => setStyle({ donut: v ? 1 : 0 })" />
       </div>
 
       <!-- ============ 高级 Tab ============ -->
       <div v-show="tab === 'advanced'" class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3 py-3">
+        <!-- —— 行为 —— -->
+        <div class="text-[11px] font-600" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.secBehavior') }}</div>
+        <UiToggle
+          v-if="['kpi', 'chart', 'table', 'progress', 'kpiGrid'].includes(widget.type)"
+          :model-value="Boolean(widget.hideWhenEmpty)"
+          :label="t('board.cfgHideWhenEmpty')"
+          show-label
+          @update:model-value="(v: boolean) => patchWidget({ hideWhenEmpty: v || undefined })"
+        />
+        <UiField :label="t('board.cfgLinkUrl')">
+          <UiInput block :model-value="widget.link?.url ?? ''" :placeholder="'https://…'" @update:model-value="(v: string) => patchWidget({ link: v ? { ...(widget as NonNullable<typeof widget>).link, url: v } : undefined })" />
+        </UiField>
+        <UiField :label="t('board.cfgLinkBoard')">
+          <UiSelect
+            block
+            :model-value="widget.link?.boardId ?? ''"
+            :options="[{ label: t('board.linkNone'), value: '' }, ...boardOptions]"
+            @update:model-value="(v: string | number) => patchWidget({ link: v ? { ...(widget as NonNullable<typeof widget>).link, boardId: String(v) } : undefined })"
+          />
+        </UiField>
+        <template v-if="widget.type === 'iframe'">
+          <UiField :label="t('board.cfgIframeRefresh')">
+            <UiSelect
+              block
+              :model-value="String(widget.refreshSec ?? 0)"
+              :options="[
+                { label: t('board.refreshOff'), value: '0' },
+                { label: '30s', value: '30' },
+                { label: '60s', value: '60' },
+                { label: '300s', value: '300' }
+              ]"
+              @update:model-value="(v: string | number) => patchWidget({ refreshSec: Number(v) || 0 })"
+            />
+          </UiField>
+        </template>
+        <template v-if="widget.type === 'image'">
+          <div class="grid grid-cols-2 gap-2">
+            <UiField :label="t('board.cfgImageRadius')">
+              <UiInput block :model-value="String(widget.imageRadius ?? 8)" type="number" @update:model-value="(v: string) => patchWidget({ imageRadius: Math.max(0, Number(v) || 0) })" />
+            </UiField>
+          </div>
+          <UiToggle :model-value="Boolean(widget.imageBorder)" :label="t('board.cfgImageBorder')" show-label @update:model-value="(v: boolean) => patchWidget({ imageBorder: v })" />
+        </template>
+
+        <div class="my-1 h-px" style="background: var(--border-default)"></div>
+
         <UiField :label="t('board.cfgOptionOverride')">
           <div class="h-40 overflow-hidden rounded border" style="border-color: var(--border-default)">
             <MonacoEditor v-model="overrideText" language="json" />
@@ -602,3 +988,10 @@ function switchType(next: string): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+.is-selected {
+  background: var(--surface-selected, var(--surface-chip));
+  color: var(--text-primary);
+}
+</style>

@@ -113,7 +113,7 @@ const items: RailItem[] = [
   { key: 'logs', labelKey: 'nav.logs', icon: 'clipboard', to: '/logs', match: '/logs' },
   { key: 'datasources', labelKey: 'nav.datasources', icon: 'database', to: '/datasources', match: '/datasources' },
   { key: 'board', labelKey: 'nav.board', icon: 'chart-line', to: '/board', match: '/board' },
-  { key: 'report', labelKey: 'nav.report', icon: 'file', to: '/report', match: '/report' },
+  { key: 'reportdoc', labelKey: 'nav.report', icon: 'file-pdf', to: '/reportdoc', match: '/reportdoc' },
   { key: 'settings', labelKey: 'nav.settings', icon: 'cog', to: '/settings', match: '/settings' }
 ]
 

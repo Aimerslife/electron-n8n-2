@@ -104,7 +104,7 @@ const commands = computed<Command[]>(() => [
   { id: 'nav.logs', group: 'navigate', title: t('nav.logs'), keywords: 'logs 日志 历史', icon: 'clipboard', run: () => navTo('/logs') },
   { id: 'nav.datasources', group: 'navigate', title: t('nav.datasources'), keywords: 'datasource 数据源 database', icon: 'database', run: () => navTo('/datasources') },
   { id: 'nav.board', group: 'navigate', title: t('nav.board'), keywords: 'board dashboard 看板 数据 展示', icon: 'chart-line', run: () => navTo('/board') },
-  { id: 'nav.report', group: 'navigate', title: t('nav.report'), keywords: 'report analysis 报告 分析 推送', icon: 'file', run: () => navTo('/report') },
+  { id: 'nav.report', group: 'navigate', title: t('nav.report'), keywords: 'report narrative analysis 报告 叙事 分析 推送', icon: 'file-pdf', run: () => navTo('/reportdoc') },
   { id: 'nav.settings', group: 'navigate', title: t('nav.settings'), keywords: 'settings 设置 偏好', icon: 'cog', run: () => navTo('/settings') },
   { id: 'nav.lab', group: 'navigate', title: t('commandPalette.lab'), keywords: 'lab test 测试页 实验', icon: 'ethereum', run: () => navTo('/lab') },
 

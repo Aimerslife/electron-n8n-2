@@ -63,6 +63,7 @@ import EyeDropper from '@primeicons/vue/eye-dropper'
 import EyeSlash from '@primeicons/vue/eye-slash'
 import File from '@primeicons/vue/file'
 import FileEdit from '@primeicons/vue/file-edit'
+import FilePdf from '@primeicons/vue/file-pdf'
 import FilePlus from '@primeicons/vue/file-plus'
 import Folder from '@primeicons/vue/folder'
 import FolderOpen from '@primeicons/vue/folder-open'
@@ -70,6 +71,7 @@ import Gauge from '@primeicons/vue/gauge'
 import Globe from '@primeicons/vue/globe'
 import Grid2 from '@primeicons/vue/grid-2'
 import Inbox from '@primeicons/vue/inbox'
+import Bell from '@primeicons/vue/bell'
 import Info from '@primeicons/vue/info'
 import List from '@primeicons/vue/list'
 import ListTree from '@primeicons/vue/list-tree'
@@ -204,9 +206,11 @@ export const ICONS = {
   paperclip: Paperclip,
   'file-edit': FileEdit,
   'file-plus': FilePlus,
+  'file-pdf': FilePdf,
   folder: Folder,
   'folder-open': FolderOpen,
   inbox: Inbox,
+  bell: Bell,
   download: Download,
   upload: Upload,
   copy: Copy,

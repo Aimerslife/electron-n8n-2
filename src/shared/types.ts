@@ -545,7 +545,13 @@ export interface Credential {
   updatedAt: string
 }
 
-export type DataSourceType = 'file' | 'api' | 'sqlite' | 'mysql' | 'postgres' | 'webdav'
+/**
+ * 数据源类型。'view' = 数据视图：不直接持有连接，而是对一个基础源
+ * （file/api/sqlite/mysql/postgres/webdav，不可再嵌 view）做声明式步骤链
+ * 加工（join/derive/filter…）后的派生只读数据集 —— 对下游（看板卡片/
+ * source 变量/datasource.read 节点）透明，行为与普通数据源一致。
+ */
+export type DataSourceType = 'file' | 'api' | 'sqlite' | 'mysql' | 'postgres' | 'webdav' | 'view'
 
 /** file 类型配置：本地 CSV / JSON / Excel 文件 */
 export interface DataSourceFileConfig {
@@ -608,6 +614,14 @@ export interface DataSourceWebdavConfig {
   timeoutMs?: number
 }
 
+/** view 类型配置：基础源 + 声明式步骤链（PreprocessStep 同构，join 右表也是数据源 id） */
+export interface DataSourceViewConfig {
+  /** 基础数据源 id（不可指向另一个 view —— 派生源不嵌套，保读取链路可预测） */
+  baseSourceId: string
+  /** 加工步骤链（与看板卡片 bind.steps 同构；先于任何下游聚合执行） */
+  steps: PreprocessStep[]
+}
+
 export interface DataSource {
   id: string
   name: string
@@ -649,17 +663,74 @@ export type ChartKind =
 /** 图表调色板预设（theme = 应用主题色系） */
 export type ChartPalette = 'theme' | 'tableau10' | 'tableau20' | 'monochrome' | 'warm' | 'cool'
 
-/** 卡片取数：kind=datasource 走数据连接器；inline 直接贴静态行集 */
+/** 卡片取数：kind=datasource 走数据连接器；inline 直接贴静态行集；workflow 取工作流最近成功运行输出 */
 export interface WidgetQuery {
-  kind: 'datasource' | 'inline'
+  kind: 'datasource' | 'inline' | 'workflow'
   /** kind=datasource：数据源 id */
   dataSourceId?: string
+  /** kind=workflow：工作流 id */
+  workflowId?: string
+  /** kind=workflow：取输出的节点 key（对应运行记录 context.nodeOutputs 的键） */
+  nodeKey?: string
   /** 数据源读取上限（0 = 不限），复用 readPayload 的 maxRows 语义 */
   maxRows?: number
   /** JSONPath：从 API/JSON 结果里提取行数组（如 $.data.list） */
   dataPath?: string
   /** kind=inline：静态行集 */
   rows?: Array<Record<string, unknown>>
+}
+
+/**
+ * 预处理步骤：行集进聚合前的声明式变换链（filterRows 之后、applyBind 之前执行）。
+ *
+ * 全部是纯行变换算子 —— 看板卡片、报告块、AI 问数、告警共用同一条 runBoardQuery
+ * 管道，步骤在主进程与 tabular.worker 两条取数路径上以同一份纯函数执行（同源口径）。
+ */
+export type PreprocessStep =
+  /** 派生列：受限四则表达式（列名引用、+ - * / ( ) 数字），结果写进 as 列（数值） */
+  | { op: 'derive'; expr: string; as: string }
+  /** 按列去重：该列组合相同的行只保留首行 */
+  | { op: 'dedupe'; keys: string[] }
+  /** 剔除空行：任一 key 列为空（''/null/undefined）的行整行剔除 */
+  | { op: 'dropEmpty'; keys: string[] }
+  /** 列重命名：映射表 {旧名: 新名} */
+  | { op: 'rename'; map: Record<string, string> }
+  /** 明细排序：按列降序/升序（数值宽松比较，不可解析按 0） */
+  | { op: 'sort'; key: string; desc?: boolean }
+  /** 条件过滤：比较运算（数值宽松比较；op=eq/ne 按字符串比较） */
+  | { op: 'filterEx'; key: string; cmp: 'gt' | 'gte' | 'lt' | 'lte' | 'eq' | 'ne'; value: number | string }
+  /**
+   * 表间连接：与另一个数据源的行集按键哈希连接（键按字符串相等匹配，与 filterEx eq 同口径）。
+   * 右侧行集由取数入口预读后经 joinSources 注入（applySteps 保持纯函数）；
+   * select 为空 = 引入右表全部列，prefix 用于右列与左列同名时的命名隔离。
+   */
+  | {
+      op: 'join'
+      rightDataSourceId: string
+      type: 'inner' | 'left' | 'right' | 'full'
+      leftKey: string
+      rightKey: string
+      select?: string[]
+      prefix?: string
+    }
+
+/** 单个 join 步骤的执行诊断（取数结果可选携带，配置抽屉据此展示连接质量） */
+export interface JoinDiag {
+  rightDataSourceId: string
+  type: 'inner' | 'left' | 'right' | 'full'
+  /** 左/右输入行数 */
+  leftRows: number
+  rightRows: number
+  /** 至少匹配到一行右表的左行数 */
+  matchedLeft: number
+  /** 未匹配左行数（left/full 语义下被空值填充的行） */
+  unmatchedLeft: number
+  /** 未匹配右行数（right/full 语义下补入的行） */
+  unmatchedRight: number
+  /** 右表中出现重复的键值个数（一对多会放大行数，是连接翻车最常见原因） */
+  duplicateRightKeys: number
+  /** 连接输出行数 */
+  emitted: number
 }
 
 /** 卡片数据绑定：哪个字段当维度、哪个当指标 */
@@ -670,12 +741,18 @@ export interface WidgetBind {
   value?: string[]
   /** 按维度列拆分系列（Tableau Color 语义）：该列的每个值生成一条系列线 */
   seriesBy?: string
-  /** 聚合方式：行集按 category 分组后对 value 应用（none = 不聚合直取） */
-  agg?: 'sum' | 'avg' | 'max' | 'min' | 'count' | 'none'
+  /** 聚合方式：行集按 category 分组后对 value 应用（none = 不聚合直取；count 去重见 aggDistinct） */
+  agg?: 'sum' | 'avg' | 'max' | 'min' | 'count' | 'none' | 'distinctCount' | 'median'
+  /** 维度排序方向：默认降序（按指标）；asc 升序 / raw 保持行集原序 */
+  categorySort?: 'desc' | 'asc' | 'raw'
   /** 维度取前 N 项（按指标降序），0 = 不截断 */
   topN?: number
   /** 行过滤：简单包含匹配（key 子串 value）；多条件 AND */
   filters?: Array<{ key: string; value: string }>
+  /** 图表下钻：点击维度值后改用该列做新维度（同一列时退化为交叉筛选语义） */
+  drillField?: string
+  /** 预处理步骤链（≤10 步；按序执行，先于聚合） */
+  steps?: PreprocessStep[]
 }
 
 /** 卡片样式 */
@@ -704,6 +781,25 @@ export interface WidgetStyle {
   seriesColors?: string[]
   /** 直角坐标图（线/柱/面积/散点/组合）底部缩放滑块（dataZoom），大维度量时使用 */
   dataZoom?: boolean
+  /** KPI 时间对比：prev = 与上一期（维度倒数第二项）比，yoy = 与去年同期（首个同月项）比 */
+  compare?: 'prev' | 'yoy'
+  /** 对比涨跌颜色反转（绿跌红涨，部分业务口径） */
+  compareInverted?: boolean
+  /* —— 图表坐标轴 / 图例（直角坐标图） —— */
+  /** Y 轴最小值（空 = 自动）；yMin=yMax=同值时 ECharts 自动兜底 */
+  yMin?: number | null
+  /** Y 轴最大值（空 = 自动） */
+  yMax?: number | null
+  /** X 轴类目标签旋转角度（0/15/30/45/90；长类目防重叠） */
+  axisRotate?: number
+  /** 图例显示（多系列图默认开；单系列默认关） */
+  legendShow?: boolean
+  /** 图例位置 */
+  legendPos?: 'top' | 'bottom' | 'right'
+  /** Y 轴目标参考线（markLine）：值 + 标签，虚线横线 */
+  markLine?: { value: number; label?: string } | null
+  /** 关闭图表动画（投屏/截图场景） */
+  animation?: boolean
 }
 
 /**
@@ -766,6 +862,92 @@ export interface BoardWidget {
   items?: Array<{ label: string; field?: string; unit?: string }>
   /** type=iframe：嵌入网页地址 */
   url?: string
+  /* —— 行为扩展（全部可选，旧看板无此字段照常渲染） —— */
+  /** 数据为空时整卡隐藏（展示态生效；编辑态仍显示便于配置） */
+  hideWhenEmpty?: boolean
+  /** 点击卡片跳转：url 外链（window.open）或 boardId 看板内跳 */
+  link?: { url?: string; boardId?: string }
+  /** type=iframe：自动刷新秒数（0 = 不刷新；部分内嵌页会过期） */
+  refreshSec?: number
+  /** type=image：圆角（px；缺省 8） */
+  imageRadius?: number
+  /** type=image：边框开关（hairline 描边，缺省关） */
+  imageBorder?: boolean
+}
+
+/** 看板告警规则：绑定某张数据卡的指标做阈值检查，越限推送（随 layout 落库） */
+export interface BoardAlert {
+  id: string
+  /** 规则名（推送标题用） */
+  name: string
+  /** 绑定的卡片 id（取该卡的 query/bind 聚合出单值；卡片删除则规则跳过） */
+  widgetId: string
+  /** 比较方向：value > max 越上限，value < min 越下限（两者可同时配） */
+  max?: number
+  min?: number
+  /** 检查间隔秒（≥60；缺省 300） */
+  intervalSec?: number
+  /** 飞书群机器人 webhook（空 = 只发桌面 toast） */
+  webhookUrl?: string
+  /** 规则开关 */
+  enabled?: boolean
+}
+
+/** 看板定时快照推送：cron 到点把各数据卡当前值摘成一条飞书卡片消息 */
+export interface BoardSnapshot {
+  /** 飞书群机器人 webhook */
+  webhookUrl?: string
+  /** 推送节奏（cron 表达式，如 0 9 * * * 每天早九点） */
+  cronExpr?: string
+  /** 推送开关 */
+  enabled?: boolean
+}
+
+/** 筛选书签：板级筛选器 + 交叉筛选的组合快照（随看板落库，一键切换） */
+export interface BoardBookmark {
+  id: string
+  name: string
+  /** 应用时恢复的筛选组合（globalFilters + crossFilters 同构） */
+  filters: Array<{ key: string; value: string }>
+  /** 书签是否同时恢复交叉筛选部分（缺省 true；false = 只恢复板级筛选） */
+  withCross?: boolean
+}
+
+/**
+ * AI 搭板变更：对话式搭建的单一变更单元（AI 只出窄描述，
+ * 物化成完整 BoardWidget 在主进程 board-builder.service 完成）。
+ */
+export interface BoardAiChange {
+  op: 'add' | 'update' | 'remove'
+  /** 变更对象卡片标题（add = 新卡标题；update/remove 按标题匹配现有卡） */
+  title: string
+  /** 变更说明（渲染层预览列表展示，一句话） */
+  reason?: string
+  /** update：被改卡当前标题（title 变名时用于定位旧卡；缺省按 title 匹配） */
+  matchTitle?: string
+  /**
+   * 物化产物（op=add/update 时必有，remove 无）：主进程已做字段照抄校验并
+   * 组装好的完整卡片描述 —— add 直接 push 进 draft；update 用它整体替换
+   * 同 id 卡片（id/grid/样式保留）。
+   */
+  widget?: BoardWidget
+}
+
+/** AI 搭板对话一轮的结果：变更清单 + 给用户看的一句话说明 */
+export interface BoardAiPlanResult {
+  reply: string
+  changes: BoardAiChange[]
+}
+
+/** AI 搭板请求：draft + 数据源候选 + 本轮指令 + 对话历史 */
+export interface BoardAiPlanRequest {
+  boardId: string
+  /** 看板当前 draft（主进程自己摘要卡片 + 从 query 识别数据源） */
+  layout: unknown
+  /** 可绑定数据源候选（id + 名称） */
+  sources: Array<{ id: string; name: string }>
+  message: string
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>
 }
 
 /** 看板完整配置：渲染器与配置器的唯一契约 */
@@ -777,6 +959,12 @@ export interface DashboardLayout {
     palette?: ChartPalette
     background?: string
   }
+  /** 数据告警规则（随看板落库；主进程 tick 周期评估） */
+  alerts?: BoardAlert[]
+  /** 定时快照推送（随看板落库；主进程 scheduler tick 按 cron 推送） */
+  snapshot?: BoardSnapshot
+  /** 筛选书签（随看板落库；渲染层一键切换筛选组合） */
+  bookmarks?: BoardBookmark[]
 }
 
 export interface Dashboard {
@@ -797,72 +985,242 @@ export interface BoardQueryRequest {
 }
 
 /* ------------------------------------------------------------------ */
-/* AI 数据分析报告（M9）                                                */
+/* 结构化数据叙事报告（ReportDoc：M9 报告 + P1 叙事文档已合并）           */
 /* ------------------------------------------------------------------ */
 
-/** 报告数据段：一段 = 一次看板同款取数（复用 query/bind 契约，AI 只看聚合后的小表） */
-export interface ReportSection {
-  /** 段落标题（如「月度营收趋势」「渠道占比」） */
-  title: string
-  /** 取数定义：datasource 或 inline，与看板卡片同构 */
-  query: WidgetQuery
-  /** 绑定与聚合：与看板卡片同构 */
-  bind: WidgetBind
+/** 报告文档主题：整体视觉（缺省回落应用主题） */
+export interface ReportDocTheme {
+  /** 图表调色板（同 ChartPalette 语义） */
+  palette?: ChartPalette
+  /** 封面标题（空 = 用报告名称） */
+  heroTitle?: string
+  /** 是否显示报告标题（封面标题区；缺省 = 显示，仅显式 false 隐藏） */
+  showTitle?: boolean
+  /** Hero 区渐变两端色（CSS color；空 = 跟随主题） */
+  heroGradient?: [string, string]
+  /** 正文字体（CSS font-family；空 = 应用默认） */
+  font?: string
+  /** 报告背景色（CSS color；空 = 跟随应用主题） */
+  background?: string
+  /** 报告背景图片（data URL 或 http(s) URL；空 = 无） */
+  backgroundImage?: string
+  /** 背景图铺法（缺省 cover） */
+  backgroundFit?: 'cover' | 'contain' | 'repeat'
+  /** 子块间距（px，0–48；空 = 16） */
+  blockGap?: number
+  /** 子块圆角（px，0–32；空 = 12） */
+  blockRadius?: number
+  /** 子块边框（false = 无边框；空 = 描边） */
+  blockBorder?: boolean
+  /** 子块边框色（CSS color；空 = hairline） */
+  blockBorderColor?: string
 }
 
-/** 报告定义（用户配置态）：数据段 + AI 叙述 + 推送渠道 + 调度节奏 */
-export interface ReportDefinition {
+/**
+ * 报告风格包（Style Pack）：一份纯数据的整体观感描述。
+ *
+ * 这里只存「取值」，不存分支 —— 绿色渐变封面 / 吸顶导航 / 编号章节头 / KPI 卡 /
+ * 页脚色带都只是某个包的组合，换一个包就换一种风格。解析链：
+ * 应用主题 token ← 风格包（本对象）← 文档 theme（本报告微调，优先级最高）。
+ * 缺省字段一律回落应用主题，保证旧报告零改动。
+ */
+export interface ReportStylePack {
+  /** 契约版本（未知版本按 v1 读取；用于将来平滑升级） */
+  version?: number
+  /** 包标识（内置包有 id；用户自定义包可留空，仅作展示） */
+  id?: string
+  /** 展示名（风格选择器） */
+  name?: string
+  /** 语义色覆盖（只作用于报告域，不影响应用外壳） */
+  tokens?: {
+    /** 强调色：结论条 / 洞察条 / 导航下划线 / 页脚 */
+    accent?: string
+    /** 标题与正文主色 */
+    ink?: string
+    /** 次要文字（标签 / 说明 / 时间戳） */
+    inkSoft?: string
+    /** 报告底色（空 = 跟随主题） */
+    surface?: string
+    /** 卡内浅底（编号头 / mini 指标 / 结论框） */
+    chip?: string
+    /** 描边（空 = 跟随主题 hairline） */
+    border?: string
+  }
+  /** 封面 */
+  hero?: {
+    /** plain = 中性底；gradient = 渐变带；none = 不出封面 */
+    mode?: 'plain' | 'gradient' | 'none'
+    /** 渐变两端色（mode=gradient；空 = 用 theme.heroGradient 或主题默认） */
+    gradient?: [string, string]
+    /** 封面标题色（空 = 渐变时白字 / 中性底时主题字色） */
+    titleColor?: string
+    /** 标题对齐（缺省 left） */
+    align?: 'left' | 'center'
+  }
+  /** 章节头 */
+  headings?: {
+    /** 编号章节头（01 / 02 …） */
+    numbered?: boolean
+    /** 头卡：标题区带底色与内距（参考页的分节头卡） */
+    card?: boolean
+    /** 标题左侧强调竖条 */
+    accentBar?: boolean
+  }
+  /** 章节导航 */
+  nav?: {
+    /** none = 无；tabs = 吸顶标签页；auto = 章节 ≤5 出标签页，超出降级纵向流 */
+    mode?: 'none' | 'tabs' | 'auto'
+  }
+  /** 页脚 */
+  footer?: {
+    /** none = 无；band = 色带 */
+    mode?: 'none' | 'band'
+    /** 页脚文案（空 = 「FlowPilot 报告」） */
+    text?: string
+  }
+  /** 块级默认外观（theme 里的同名字段优先，即「本报告微调」压过风格包） */
+  blocks?: {
+    /** 块间距（px） */
+    gap?: number
+    /** 块圆角（px） */
+    radius?: number
+    /** 描边（false = 无） */
+    border?: boolean
+    /** 描边色 */
+    borderColor?: string
+    /** KPI / 迷你指标卡使用浅底（chip） */
+    tint?: boolean
+  }
+}
+
+/** 报告块公共外观：与看板卡片外观同一契约（背景 / 边框 / 圆角 / 内距 / 阴影）。
+ * 块级配置优先于风格包的块默认值；都不配则不给块套壳（内容按块自身形态渲染）。 */
+export interface ReportBlockBase {
+  appearance?: WidgetAppearance | null
+}
+
+/** 块：KPI 大数带（每项独立取数绑定；deltaBind 可选配对比指标） */
+export interface ReportKpiBlock extends ReportBlockBase {
+  kind: 'heroKpis'
+  items: Array<{
+    label: string
+    query: WidgetQuery
+    bind: WidgetBind
+    /** 单位后缀（如 元、%） */
+    unit?: string
+    /** 对比指标（环比/同比另一套 query/bind，渲染为辅助小字） */
+    deltaBind?: { query: WidgetQuery; bind: WidgetBind }
+  }>
+}
+
+/** 块：图表（复用看板图表渲染链 echartsAdapter） */
+export interface ReportChartBlock extends ReportBlockBase {
+  kind: 'chart'
+  chartKind: ChartKind
+  query: WidgetQuery
+  bind: WidgetBind
+  /** 图表下方说明文字 */
+  caption?: string
+}
+
+/** 块：明细表格（复用看板表格渲染语义；P2 可扩展条件格式） */
+export interface ReportTableBlock extends ReportBlockBase {
+  kind: 'table'
+  query: WidgetQuery
+  bind: WidgetBind
+  /** 表格下方说明文字 */
+  caption?: string
+}
+
+/** 块：叙述文字（Markdown/纯文本；AI 结论落这里，数字走绑定不靠 AI 生成） */
+export interface ReportNoteBlock extends ReportBlockBase {
+  kind: 'note'
+  text: string
+}
+
+/** 块：洞察卡组（带强调色的要点卡片，静态文本；AI 结论的卡片化形态） */
+export interface ReportInsightsBlock extends ReportBlockBase {
+  kind: 'insights'
+  items: Array<{
+    /** 强调色（CSS color；空 = 应用强调色） */
+    accent?: string
+    title: string
+    body: string
+  }>
+}
+
+/** 块：迷你指标行（一排小型 label+数值，复用 KPI 取数绑定；无 delta） */
+export interface ReportMiniMetricsBlock extends ReportBlockBase {
+  kind: 'miniMetrics'
+  items: Array<{
+    label: string
+    query: WidgetQuery
+    bind: WidgetBind
+    /** 单位后缀 */
+    unit?: string
+  }>
+}
+
+/** 报告块联合：heroKpis/chart/table/note/insights/miniMetrics */
+export type ReportBlock =
+  | ReportKpiBlock
+  | ReportChartBlock
+  | ReportTableBlock
+  | ReportNoteBlock
+  | ReportInsightsBlock
+  | ReportMiniMetricsBlock
+
+/** 报告章节：标题 + 结论叙述 + 块序列（按序渲染） */
+export interface SectionDoc {
+  title: string
+  subtitle?: string
+  /** 本章结论要点（AI 生成时经数字白名单校验；纯文本条目） */
+  conclusions: string[]
+  blocks: ReportBlock[]
+}
+
+/** 报告文档：结构化叙事的完整契约（渲染器与 AI 生成的唯一真源） */
+export interface ReportDoc {
+  /** 整体主题（空对象 = 全跟随应用主题） */
+  theme: ReportDocTheme
+  /** 整体风格包（空 = 内置默认观感；优先于主题 token，低于 theme 的显式字段） */
+  style?: ReportStylePack
+  /** 章节序列（≤12 章，每章块 ≤30） */
+  sections: SectionDoc[]
+}
+
+/** 报告文档落库实体：文档内容 + 元信息 + 推送/调度配置（M9 报告已并入） */
+export interface ReportDocSummary {
   id: string
   name: string
-  /** 数据段列表（≤10 段） */
-  sections: ReportSection[]
-  /** 叙述深度：insight = L1 单次结构化洞察；template = L0 固定句式（无 AI） */
-  narration: 'insight' | 'template'
-  /** 叙述要求附加语（业务口径说明，拼进 system prompt） */
-  promptHint?: string
-  /** 推送渠道：webhook（飞书群机器人）与 email 至少配一个 */
-  channels: {
-    /** 飞书群机器人 webhook 完整地址；空 = 不推飞书 */
-    webhookUrl?: string
-    /** 邮件收件人（逗号分隔）；空 = 不推邮件（P0 仅落 push 记录标记 unsupported） */
-    email?: string
-  }
+  doc: ReportDoc
+  createdAt: string
+  updatedAt: string
+  /** 推送渠道：飞书群机器人 webhook（空 = 不推送，仅生成留档） */
+  channels: { webhookUrl?: string }
   /** 调度：cronExpr 空 = 不排期（仅手动生成）；armed = 点亮 */
   cronExpr?: string
   scheduleArmed?: boolean
-  createdAt: string
-  updatedAt: string
+  nextRunAt?: string | null
+  lastRunAt?: string | null
 }
 
-/** 报告运行实例（每次生成/推送的留档） */
-export interface ReportRun {
+/** 叙事报告推送留档（每次生成/推送一条） */
+export interface ReportDocRun {
   id: string
-  reportId: string
-  reportName: string
+  reportDocId: string
+  reportDocName: string
   /** 触发方式 */
   trigger: 'manual' | 'cron'
   startedAt: string
   status: 'success' | 'failed'
-  /** narration 实际生效级别：insight（AI 成功）/ template（模板或 AI 失败降级） */
-  narrationLevel: 'insight' | 'template'
-  /** L1 结构化叙述（narrationLevel=insight 时存在） */
-  insight?: {
-    headline: string
-    highlights: string[]
-    anomalies: string[]
-    suggestions: string[]
-  }
-  /** 各段聚合结果（与 sections 一一对应；推送正文由此渲染） */
-  sections: Array<{
-    title: string
-    columns: string[]
-    rows: Array<Record<string, unknown>>
-    /** 本段模板叙述（两级别都生成，AI 失败时唯一叙述来源） */
-    summary: string
-  }>
+  /** 结论实际生效级别：ai（AI 过白名单）/ template（模板或 AI 失败降级） */
+  narrationLevel: 'ai' | 'template'
+  /** 各章推送时点的结论快照 */
+  sections: Array<{ title: string; conclusions: string[] }>
   /** 最终推送正文（Markdown） */
   markdown: string
-  /** 数据指纹（各段行集 hash）；同周期判重 */
+  /** 数据指纹（各块行集 hash）；同周期判重 */
   dataHash: string
   /** 推送结果明细 */
   pushes: Array<{ channel: 'webhook' | 'email'; ok: boolean; message: string; at: string }>

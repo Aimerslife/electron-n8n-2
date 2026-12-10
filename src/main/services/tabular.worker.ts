@@ -6,7 +6,7 @@
  *  1. file / webdav 的表格内容解析（xlsx 用 dense 模式，to_json 快 10 倍）；
  *  2. 按「文件路径 + mtime + size + sheet」缓存解析行集 —— 同一 xlsx 的 7 张卡
  *     只解析一次，第 2 张卡起命中缓存零延迟；
- *  3. 看板单卡取数（readRows → extractRows → filterRows → applyBind），
+ *  3. 看板单卡取数（readRows → extractRows → filterRows → applySteps → applyBind），
  *     24854 行 × 7 卡的过滤/聚合也在这里跑，只把小结果集传回主进程。
  *
  * worker 不加载 electron；密码密文解密留在主进程，worker 只拿明文。
@@ -18,6 +18,7 @@ import { request as undiciRequest } from 'undici'
 import * as XLSX from 'xlsx'
 import type { BoardQueryRequest, WidgetBind } from '@shared/types'
 import { applyBind, filterRows, type BoardResultSet } from '@shared/board-data'
+import { applySteps } from '@shared/board-preprocess'
 import { BOARD_QUERY_ROW_LIMIT } from './board-rows'
 import { parseCsv } from './csv'
 import { extractRows, stringifyRows, type TabularRow } from './board-rows'
@@ -38,6 +39,8 @@ interface QueryRequest {
   reqId: number
   source: { type: 'file' | 'webdav'; config: Record<string, unknown>; password: string }
   request: { widgetId: string; query: BoardQueryRequest['query']; bind: WidgetBind }
+  /** join 预处理步骤右侧行集：主进程预读后随请求下发（dataSourceId → 行集） */
+  joins?: Record<string, Row[]>
 }
 
 type WorkerRequest = ParseRequest | QueryRequest
@@ -60,16 +63,18 @@ let cache: CacheEntry | null = null
 
 /** 缓存键：内容指纹（路径+mtime+size+sheet），文件一变自动失效 */
 async function cacheKeyOf(type: 'file' | 'webdav', config: Record<string, unknown>): Promise<string> {
+  // sheet 必须进键：同一工作簿的不同工作表是两份数据，漏掉会串表
+  const sheet = String(config.sheet ?? '')
   if (type === 'file') {
     const path = String(config.path ?? '')
     try {
       const st = statSync(path)
-      return `${type}:${path}:${st.mtimeMs}:${st.size}`
+      return `${type}:${path}:${st.mtimeMs}:${st.size}:${sheet}`
     } catch {
-      return `${type}:${path}:missing`
+      return `${type}:${path}:missing:${sheet}`
     }
   }
-  return `${type}:${String(config.url ?? '')}`
+  return `${type}:${String(config.url ?? '')}:${sheet}`
 }
 
 async function fetchBuffer(type: 'file' | 'webdav', config: Record<string, unknown>, password: string): Promise<Buffer> {
@@ -183,9 +188,18 @@ async function runQuery(req: QueryRequest): Promise<BoardResultSet> {
         : BOARD_QUERY_ROW_LIMIT
     rawRows = extractRows(result.value.slice(0, maxRows), req.request.query.dataPath)
   }
+  // 与主进程 runBoardQuery 同一管道口径：过滤 → 预处理步骤链（join 右表由主进程注入）→ 聚合
   const filtered = filterRows(rawRows, req.request.bind.filters)
-  const resultSet = applyBind(filtered, req.request.bind)
-  return { ...resultSet, rows: stringifyRows(resultSet.rows) }
+  const joinSources = req.joins ? new Map(Object.entries(req.joins)) : undefined
+  const stepsResult = applySteps(filtered, req.request.bind.steps, joinSources)
+  const preprocessed = Array.isArray(stepsResult) ? stepsResult : stepsResult.rows
+  const joinDiags = Array.isArray(stepsResult) ? undefined : stepsResult.joinDiags
+  const resultSet = applyBind(preprocessed, req.request.bind)
+  return {
+    ...resultSet,
+    rows: stringifyRows(resultSet.rows),
+    ...(joinDiags?.length ? { joinDiags } : {})
+  }
 }
 
 // 常驻 worker：启动完成即发 ready 信号，主线程客户端收到后才发首个请求（握手防死等）

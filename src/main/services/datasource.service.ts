@@ -15,8 +15,9 @@ import { request as undiciRequest } from 'undici'
 // xlsx 是 CJS 包：ESM 主进程里只能走默认导入，命名导入在运行时拿不到
 import XLSX from 'xlsx'
 import type Database from 'better-sqlite3'
-import type { DataSource, DataSourceType } from '@shared/types'
+import type { DataSource, DataSourceType, JoinDiag, PreprocessStep } from '@shared/types'
 import type { DataSourcePreviewResult, DataSourceTestResult } from '@shared/api'
+import { applySteps, isStepsOutcome, type JoinSources } from '@shared/board-preprocess'
 import { dataSourceDao, type DataSourceRow } from '../store/dao/datasource.dao'
 import { workflowDao } from '../store/dao/workflow.dao'
 import { newId, nowIso } from '../utils/id'
@@ -163,13 +164,43 @@ function parseTabularContent(
   throw new Error(`不支持的文件类型：${ext || '(无扩展名)'}，支持 csv / tsv / txt / json / xlsx / xls`)
 }
 
-function readFilePayload(config: Record<string, unknown>, maxRows: number): ReadPayloadResult {
+/**
+ * xlsx/xls 走常驻解析 worker：主进程同步 XLSX.read 一份 2.5 万行工作簿要 4~7 秒，
+ * 期间事件循环完全冻结（卡片配置侧边栏「点字段卡住」的根因：datasource:preview
+ * 每次打开抽屉都会重新解析全表）。worker 侧与看板取数共享 mtime 缓存，看板
+ * 已加载过同一文件时预览近乎零延迟。
+ * 返回 null = worker 不可用/超时，由调用方回退主进程同步读取；
+ * OOM 例外直接上抛：同一大文件在主 isolate 再解析一次会让整个进程退出。
+ */
+async function readSheetViaWorker(
+  type: 'file' | 'webdav',
+  config: Record<string, unknown>,
+  password: string,
+  maxRows: number
+): Promise<ReadPayloadResult | null> {
+  try {
+    const viaWorker = await parseTabularViaWorker({ type, config, password, maxRows })
+    if (!viaWorker) return null
+    return { value: viaWorker.value, total: viaWorker.total }
+  } catch (error) {
+    if (error instanceof Error && error.message === 'TABULAR_WORKER_OOM') {
+      throw new Error('该表格数据源超出解析内存上限，请拆分或截断文件后重试', { cause: error })
+    }
+    return null
+  }
+}
+
+async function readFilePayload(config: Record<string, unknown>, maxRows: number): Promise<ReadPayloadResult> {
   const path = str(config, 'path')
   if (!path) throw new Error('未配置文件路径')
   if (!existsSync(path)) throw new Error(`文件不存在：${path}`)
 
   const ext = extname(path).toLowerCase()
   const isSheet = ext === '.xlsx' || ext === '.xls'
+  if (isSheet) {
+    const viaWorker = await readSheetViaWorker('file', config, '', maxRows)
+    if (viaWorker) return viaWorker
+  }
   return parseTabularContent(
     ext,
     isSheet ? { buffer: readFileSync(path) } : { text: readFileSync(path, 'utf8') },
@@ -256,12 +287,18 @@ async function readWebdavPayload(
     headers.Authorization = `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`
   }
 
+  const isSheet = ext === '.xlsx' || ext === '.xls'
+  if (isSheet) {
+    // 与本地文件同理：大表解析交给 worker（worker 自己下载；失败再回退这里下载 + 同步解析）
+    const viaWorker = await readSheetViaWorker('webdav', config, password, maxRows)
+    if (viaWorker) return viaWorker
+  }
+
   const response = await undiciRequest(url, { headers, headersTimeout: timeoutMs, bodyTimeout: timeoutMs })
   if (response.statusCode >= 400) {
     throw new Error(`WebDAV HTTP ${response.statusCode}：请检查地址与账号凭据`)
   }
   const buffer = Buffer.from(await response.body.arrayBuffer())
-  const isSheet = ext === '.xlsx' || ext === '.xls'
   return parseTabularContent(
     ext,
     isSheet ? { buffer } : { text: buffer.toString('utf8') },
@@ -535,8 +572,114 @@ export function getDataSource(id: string): DataSource | null {
   return row ? toDataSource(row) : null
 }
 
+/* ------------------------------------------------------------------ */
+/* 数据视图（type='view'）：基础源 + 声明式步骤链的派生只读数据集         */
+/* ------------------------------------------------------------------ */
+
+/** view 展开最大深度（当前设计 baseSourceId 不可指向 view，1 层即到底；防御性上限） */
+const VIEW_MAX_DEPTH = 3
+/** join 右表预读行数上限（与 dashboard.service 的 BOARD_QUERY_ROW_LIMIT 同量级） */
+const VIEW_JOIN_ROW_LIMIT = 20000
+
+export interface ExpandedViewResult {
+  rows: Row[]
+  /** join 步骤诊断（视图步骤链含 join 时产生；预览页与卡片管道可一并展示） */
+  joinDiags?: JoinDiag[]
+}
+
+/**
+ * 展开一个数据视图：读基础源全量 → 视图步骤链（join 右表预读 → applySteps）。
+ * 基础源读取复用 readDataSourceById —— file/webdav 仍走 worker 快路径 +
+ * mtime 缓存（xlsx 大表只解析一次），api 轮询缓存继承。
+ */
+export async function expandViewSource(
+  id: string,
+  maxRows = 0,
+  depth = 0
+): Promise<ExpandedViewResult> {
+  if (depth > VIEW_MAX_DEPTH) throw new Error(`数据视图嵌套过深（>${VIEW_MAX_DEPTH}），请检查视图引用链`)
+  const row = dataSourceDao.get(id)
+  if (!row) throw new Error(`数据源不存在：${id}`)
+  if (row.type !== 'view') throw new Error(`数据源 ${row.name} 不是数据视图`)
+  let config: Record<string, unknown>
+  try {
+    config = JSON.parse(row.configJson) as Record<string, unknown>
+  } catch {
+    throw new Error(`数据视图配置损坏：${row.name}`)
+  }
+  const baseId = String(config.baseSourceId ?? '')
+  const steps = Array.isArray(config.steps) ? (config.steps as PreprocessStep[]) : []
+  return expandViewConfig(baseId, steps, row.name, maxRows, depth)
+}
+
+/**
+ * 按展开配置执行：读主源全量 → 步骤链（join 右表预读 → applySteps）。
+ * 落库视图（expandViewSource）与连接向导草稿预览（previewViewDraft）共用同一执行核心，
+ * 保证「向导里看到什么、保存后就是什么」。
+ */
+async function expandViewConfig(
+  baseSourceId: string,
+  steps: PreprocessStep[],
+  viewName: string,
+  maxRows = 0,
+  depth = 0
+): Promise<ExpandedViewResult> {
+  if (depth > VIEW_MAX_DEPTH) throw new Error(`数据视图嵌套过深（>${VIEW_MAX_DEPTH}），请检查视图引用链`)
+  const baseId = String(baseSourceId ?? '')
+  if (!baseId) throw new Error(`数据视图未配置基础数据源：${viewName}`)
+  const base = dataSourceDao.get(baseId)
+  if (!base) throw new Error(`数据视图的基础数据源不存在（可能已被删除）：${viewName}`)
+  if (base.type === 'view') {
+    // 防御性支持嵌套视图（当前 UI 不允许创建，旧数据兜底）；深度护栏防环
+    const nested = await expandViewSource(baseId, 0, depth + 1)
+    return applyViewSteps(nested.rows, { steps }, viewName, maxRows)
+  }
+  // 基础源读取走既有管道：file/webdav 在 readDataSourceById 内部走 worker 快路径
+  const value = await readDataSourceById(baseId, 0)
+  const rows = Array.isArray(value) ? (value as Row[]) : [{ 值: value }]
+  return applyViewSteps(rows, { steps }, viewName, maxRows)
+}
+
+/** 视图步骤链执行：join 右表预读（复用只读继承链）→ applySteps → maxRows 截断 */
+async function applyViewSteps(
+  rows: Row[],
+  config: { steps?: unknown },
+  viewName: string,
+  maxRows = 0
+): Promise<ExpandedViewResult> {
+  const steps = Array.isArray(config.steps) ? (config.steps as PreprocessStep[]) : []
+  if (!steps.length) {
+    return { rows: maxRows > 0 ? rows.slice(0, maxRows) : rows }
+  }
+  // join 右表预读：readDataSourceById 只读继承（api 轮询缓存/门禁/maxRows 全继承）
+  const joins: JoinSources = new Map()
+  for (const step of steps.slice(0, 10)) {
+    if (step.op !== 'join') continue
+    if (joins.has(step.rightDataSourceId)) continue
+    const rightRow = dataSourceDao.get(step.rightDataSourceId)
+    if (!rightRow) throw new Error(`数据视图 ${viewName} 的 join 右表不存在：${step.rightDataSourceId}`)
+    if (rightRow.type === 'view') throw new Error(`数据视图的 join 右表不能是另一个视图：${viewName}`)
+    const rightValue = await readDataSourceById(step.rightDataSourceId, VIEW_JOIN_ROW_LIMIT)
+    joins.set(step.rightDataSourceId, Array.isArray(rightValue) ? (rightValue as Row[]) : [{ 值: rightValue }])
+  }
+  const outcome = applySteps(rows, steps, joins)
+  const out = isStepsOutcome(outcome) ? outcome.rows : outcome
+  return {
+    rows: maxRows > 0 ? out.slice(0, maxRows) : out,
+    ...(isStepsOutcome(outcome) && outcome.joinDiags.length ? { joinDiags: outcome.joinDiags } : {})
+  }
+}
+
 /** 供引擎执行器调用：读数据 + 解密密码；开了轮询的数据源直接吃缓存（零网络延迟） */
 export async function readDataSourceById(id: string, maxRows = 0): Promise<unknown> {
+  // view 类型必须先展开成行集（对下游透明：script 的 source 变量 /
+  // datasource.read 节点拿到的就是加工后的行数组，零改动获得 join 能力）。
+  // 展开内部读基础源走 readDataSourceById —— worker 快路径在那一层生效。
+  const probe = dataSourceDao.get(id)
+  if (probe?.type === 'view') {
+    const expanded = await expandViewSource(id, maxRows)
+    return expanded.rows
+  }
   const cached = pollCache.get(id)
   if (cached && cached.fetchedAt > 0) {
     if (cached.value === null && cached.error) {
@@ -550,10 +693,19 @@ export async function readDataSourceById(id: string, maxRows = 0): Promise<unkno
   const password = isPasswordType(row.type) ? decryptSecret(row.secret) : ''
 
   // 表格类数据源走 worker 解析 + mtime 缓存：xlsx 引擎取数与看板共享同一次解析，
-  // 且主进程事件循环不再被 4~6 秒的同步解析阻塞（worker 不可用时回退同步读取）
+  // 且主进程事件循环不再被 4~6 秒的同步解析阻塞（worker 不可用时回退同步读取）。
+  // 例外：worker 曾内存超限（TABULAR_WORKER_OOM）→ 直接报错，不回退主线程同步读取
+  // （同一份大文件在主 isolate 再爆一次堆 = 应用整体退出）。
   if (row.type === 'file' || row.type === 'webdav') {
-    const viaWorker = await parseTabularViaWorker({ type: row.type, config, password, maxRows })
-    if (viaWorker) return viaWorker.value
+    try {
+      const viaWorker = await parseTabularViaWorker({ type: row.type, config, password, maxRows })
+      if (viaWorker) return viaWorker.value
+    } catch (error) {
+      if (error instanceof Error && error.message === 'TABULAR_WORKER_OOM') {
+        throw new Error('该表格数据源超出解析内存上限，请拆分或截断文件后重试', { cause: error })
+      }
+      throw error
+    }
   }
 
   const result = await readPayload({ type: row.type as DataSourceType, config, password, maxRows })
@@ -707,6 +859,16 @@ export async function testDataSource(input: {
   }
 
   try {
+    // view 类型：展开管道即连通性测试（基础源可达 + 步骤链可执行 = ok）
+    if (type === 'view') {
+      const expanded = await expandViewSource(String(input.id ?? ''), 5)
+      return {
+        ok: true,
+        message: `视图展开成功，数据量 ${expanded.rows.length} 条（抽样 ${Math.min(expanded.rows.length, 5)} 条）`,
+        latencyMs: Date.now() - startedAt,
+        rowCount: expanded.rows.length
+      }
+    }
     const result = await readPayload({ type, config, password, maxRows: 5 })
     const rows = Array.isArray(result.value) ? result.value.length : 1
     return {
@@ -727,6 +889,23 @@ export async function testDataSource(input: {
 export async function previewDataSource(id: string, limit = 50): Promise<DataSourcePreviewResult> {
   const row = dataSourceDao.get(id)
   if (!row) throw new Error(`数据源不存在：${id}`)
+
+  // view 类型：走展开管道（读基础源 → 视图步骤链），join 诊断一并回传展示
+  if (row.type === 'view') {
+    const expanded = await expandViewSource(id, limit)
+    let viewRows = expanded.rows
+    if (viewRows.length && typeof viewRows[0] !== 'object') {
+      viewRows = viewRows.map((item, index) => ({ [`值${index + 1}`]: item as unknown }))
+    }
+    return {
+      columns: deriveColumns(viewRows),
+      rows: viewRows.map((r) => stringifyRow(r)),
+      total: expanded.rows.length,
+      truncated: expanded.rows.length > viewRows.length,
+      ...(expanded.joinDiags?.length ? { joinDiags: expanded.joinDiags } : {})
+    }
+  }
+
   const config = JSON.parse(row.configJson) as Record<string, unknown>
   const password = isPasswordType(row.type) ? decryptSecret(row.secret) : ''
   const result = await readPayload({ type: row.type as DataSourceType, config, password, maxRows: limit })
@@ -750,6 +929,30 @@ export async function previewDataSource(id: string, limit = 50): Promise<DataSou
     rows: rows.map((row) => stringifyRow(row)),
     total: result.total,
     truncated
+  }
+}
+
+/**
+ * 连接向导草稿预览：主源 + 步骤链尚未落库，按同一执行核心实时展开。
+ * 返回结构与 previewDataSource 完全一致（含 join 诊断），前端渲染零分叉。
+ */
+export async function previewViewDraft(input: {
+  baseSourceId: string
+  steps: PreprocessStep[]
+  limit?: number
+}): Promise<DataSourcePreviewResult> {
+  const limit = input.limit ?? 50
+  const expanded = await expandViewConfig(input.baseSourceId, input.steps, '连接预览', limit)
+  let viewRows = expanded.rows
+  if (viewRows.length && typeof viewRows[0] !== 'object') {
+    viewRows = viewRows.map((item, index) => ({ [`值${index + 1}`]: item as unknown }))
+  }
+  return {
+    columns: deriveColumns(viewRows),
+    rows: viewRows.map((r) => stringifyRow(r)),
+    total: expanded.rows.length,
+    truncated: expanded.rows.length > viewRows.length,
+    ...(expanded.joinDiags?.length ? { joinDiags: expanded.joinDiags } : {})
   }
 }
 

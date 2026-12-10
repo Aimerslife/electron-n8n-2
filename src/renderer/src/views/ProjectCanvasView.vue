@@ -52,6 +52,7 @@ import {
   type StepRunState
 } from '@/lib/project-run'
 import { formatRelative, formatTime } from '@/lib/format'
+import { isProjectScheduled } from '@/lib/project-run-state'
 import { useI18n } from 'vue-i18n'
 
 type RunUiStatus = 'idle' | 'running' | 'success' | 'failed' | 'stopped'
@@ -105,6 +106,8 @@ let offRunEventBatch: (() => void) | null = null
 let watchdogTimer: ReturnType<typeof setTimeout> | null = null
 /** 停止请求进行中：避免重复点击，按钮显示“正在停止…” */
 const stopping = ref(false)
+/** 推进排期请求进行中：避免连点重复点亮 */
+const pushing = ref(false)
 
 const canvasNodes = computed(() =>
   store.canvas.nodes.map((node) => ({
@@ -770,15 +773,24 @@ async function stopRun(): Promise<void> {
 }
 
 /**
- * 正式运行（M1「开始」的手动入口）。
+ * 推进排期（原「正式运行」，M1「开始」的手动入口）。
  *
- * 与测试运行的差别只在数据源与落库语义：正式运行跑**发布快照**，
- * 并且不改项目状态（draft→tested 只由测试运行决定）。此前只有 cron 能触发正式运行，
- * 用户想立刻跑一次已发布项目只能等排期，是个明显的缺口。
+ * 用户定案：这个按钮**不发起运行**，只把项目推入排期（点亮 scheduleArmed），
+ * 由调度器按 cron 到点触发 —— 点完实例进入「运行中/排期中」状态，不立刻跑一轮。
+ * 想马上跑一轮正式运行走「测试运行」旁的其它入口（运行面板「立即运行」等）。
+ *
+ * 门槛与调度器 isSchedulable 同口径：已发布 + 定时触发 + 有 cron 表达式。
+ * 发布/保存会把画布退回草稿（快照与画布不一致），此时点亮排期也只是挂起，
+ * 所以先判草稿再点亮，避免用户以为「点了却没生效」。
  */
-async function formalRun(): Promise<void> {
+async function armScheduleRun(): Promise<void> {
+  if (pushing.value) return
   if (store.status !== 'published') {
     ui.toast(t('project.view.toasts.notPublished'), 'warning', t('project.view.toasts.notPublishedDetail'))
+    return
+  }
+  if (store.project?.triggerType !== 'cron' || !store.project?.cronExpr?.trim()) {
+    ui.toast(t('project.view.toasts.scheduleNeedsCron'), 'warning', t('project.view.toasts.scheduleNeedsCronDetail'))
     return
   }
   await store.save()
@@ -788,28 +800,25 @@ async function formalRun(): Promise<void> {
     ui.toast(t('project.view.toasts.validationFailed'), 'warning', first?.message ?? t('project.view.toasts.validationDetail'))
     return
   }
-  // 保存这次改动会把已发布项目退回草稿（快照与画布不再一致）：此时不允许按旧快照「正式运行」
+  // 保存这次改动会把已发布项目退回草稿：排期在草稿态不会触发，先让用户重新发布
   if (store.status !== 'published') {
     ui.toast(t('project.view.toasts.revertedDraft'), 'warning', t('project.view.toasts.revertedDraftDetail'))
     return
   }
+  // 已点亮：不重复写库，如实告知当前排期状态即可
+  if (isProjectScheduled(store.project)) {
+    ui.toast(t('project.view.toasts.scheduleAlready'), 'neutral', t('project.view.toasts.scheduleAlreadyDetail'))
+    return
+  }
 
-  resetRunState()
-  activeIsTest.value = false
-  runStatus.value = 'running'
-  outputOpen.value = true
+  pushing.value = true
   try {
-    const runId = await run.start({ projectId: projectId.value, isTest: false, trigger: 'manual' })
-    activeRunId.value = runId
-    // 运行画面投到内嵌舞台：无头模式就在内嵌浏览器上看运行过程
-    browser.attachRun(runId)
-    ui.toast(t('project.view.toasts.formalStarted'), 'running', t('project.view.toasts.formalStartedDetail'))
-    // 兜底：run:end 事件丢失时由看门狗按库中终态收尾
-    armRunWatchdog(runId)
+    store.project = await api.project.armSchedule(projectId.value, true)
+    ui.toast(t('project.view.toasts.scheduleArmed'), 'success', t('project.view.toasts.scheduleArmedDetail'))
   } catch (error) {
-    runStatus.value = 'failed'
-    runError.value = error instanceof Error ? error.message : String(error)
-    ui.toast(t('project.view.toasts.startFailed'), 'danger', runError.value)
+    ui.toast(t('project.view.toasts.scheduleArmFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    pushing.value = false
   }
 }
 
@@ -979,9 +988,16 @@ async function runExport(): Promise<void> {
             " @click="publish">
           {{ store.status === 'published' ? t('project.view.republish') : t('editor.common.publish') }}
         </UiButton>
-        <UiButton variant="secondary" size="sm" icon="play-circle" :disabled="store.status !== 'published' || running"
-          :loading="running" :title="running ? t('project.view.runLockTitle') : t('project.view.formalTitle')"
-          @click="formalRun">
+        <!-- 推进排期：只把项目推进调度队列（点亮 schedule_armed），到点由 cron 触发；
+             不发起立即执行（想立刻跑一轮走运行面板「立即运行」） -->
+        <UiButton variant="secondary" size="sm" icon="calendar-clock" :disabled="store.status !== 'published' || running"
+          :loading="pushing"
+          :title="running
+              ? t('project.view.runLockTitle')
+              : store.status !== 'published'
+                ? t('project.view.formalDisabled')
+                : t('project.view.formalTitle')
+            " @click="armScheduleRun">
           {{ t('project.view.formalRun') }}
         </UiButton>
         <div

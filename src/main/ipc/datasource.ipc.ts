@@ -1,6 +1,7 @@
 import { CH } from '@shared/channels'
 import {
   zDataSourceCreate,
+  zDataSourceDraftPreview,
   zDataSourcePreview,
   zDataSourceReportTest,
   zDataSourceTest,
@@ -13,6 +14,7 @@ import {
   findDataSourceReferences,
   listDataSources,
   previewDataSource,
+  previewViewDraft,
   removeDataSource,
   reportDataSourceTest,
   testDataSource,
@@ -32,5 +34,10 @@ export function registerDataSourceIpc(): void {
     CH.datasource.preview,
     ({ id, limit }) => previewDataSource(id, limit ?? 50),
     zDataSourcePreview
+  )
+  handle(
+    CH.datasource.draftPreview,
+    (payload) => previewViewDraft({ ...payload, limit: payload.limit ?? 50 }),
+    zDataSourceDraftPreview
   )
 }

@@ -236,6 +236,9 @@ export const api = {
     test: (payload: import('@shared/api').ApiMap['datasource:test']['req']) =>
       invoke(CH.datasource.test, payload),
     preview: (id: string, limit?: number) => invoke(CH.datasource.preview, { id, limit }),
+    draftPreview: (
+      payload: import('@shared/api').ApiMap['datasource:draftPreview']['req']
+    ) => invoke(CH.datasource.draftPreview, payload),
     references: (id: string) => invoke(CH.datasource.references, { id }),
     reportTest: (payload: import('@shared/api').ApiMap['datasource:reportTest']['req']) =>
       invoke(CH.datasource.reportTest, payload)
@@ -249,24 +252,43 @@ export const api = {
     remove: (id: string) => invoke(CH.dashboard.remove, { id }),
     runQuery: (payload: import('@shared/api').ApiMap['dashboard:runQuery']['req']) =>
       invoke(CH.dashboard.runQuery, payload),
-    exportPng: (name: string) => invoke(CH.dashboard.exportPng, { name })
+    exportWidgetPng: (payload: import('@shared/api').ApiMap['dashboard:exportWidgetPng']['req']) =>
+      invoke(CH.dashboard.exportWidgetPng, payload),
+    alertTest: (payload: import('@shared/api').ApiMap['dashboard:alertTest']['req']) =>
+      invoke(CH.dashboard.alertTest, payload),
+    workflowOutput: (workflowId: string) => invoke(CH.dashboard.workflowOutput, { workflowId }),
+    ask: (boardId: string, question: string) => invoke(CH.dashboard.ask, { boardId, question }),
+    snapshotTest: (boardId: string) => invoke(CH.dashboard.snapshotTest, { boardId }),
+    generate: (sourceId: string) => invoke(CH.dashboard.generate, { sourceId }),
+    /** AI 搭板：对话式变更计划（主进程 AI 出方案并物化校验，渲染层预览后应用） */
+    aiPlan: (payload: import('@shared/api').ApiMap['dashboard:aiPlan']['req']) =>
+      invoke(CH.dashboard.aiPlan, payload) as Promise<import('@shared/types').BoardAiPlanResult>
   },
-  report: {
-    list: () => invoke(CH.report.list),
-    create: (payload: import('@shared/api').ApiMap['report:create']['req']) =>
-      invoke(CH.report.create, payload),
-    update: (payload: import('@shared/api').ApiMap['report:update']['req']) =>
-      invoke(CH.report.update, payload),
-    remove: (id: string) => invoke(CH.report.remove, { id }),
-    /** 立即生成（可选触发标记；返回本次运行留档） */
+  reportdoc: {
+    list: () => invoke(CH.reportdoc.list),
+    create: (payload: import('@shared/api').ApiMap['reportdoc:create']['req']) =>
+      invoke(CH.reportdoc.create, payload),
+    update: (payload: import('@shared/api').ApiMap['reportdoc:update']['req']) =>
+      invoke(CH.reportdoc.update, payload),
+    remove: (id: string) => invoke(CH.reportdoc.remove, { id }),
+    /** AI 结论叙述：按章节取数生成 conclusions（level=ai/template） */
+    generateNarration: (id: string, sectionIndex: number) =>
+      invoke(CH.reportdoc.generateNarration, { id, sectionIndex }),
+    /** 内容级导出 PDF：渲染层构建内容 HTML，主进程隐藏窗口渲染后 printToPDF（返回路径，取消 = null） */
+    exportPdf: (name: string, html: string) => invoke(CH.reportdoc.exportPdf, { name, html }),
+    /** 内容级导出交互 HTML：自包含单文件落盘（内嵌 echarts；返回路径，取消 = null） */
+    exportHtml: (name: string, html: string) => invoke(CH.reportdoc.exportHtml, { name, html }),
+    /** 生成并推送一次（返回推送留档） */
     generate: (id: string, trigger?: 'manual' | 'cron') =>
-      invoke(CH.report.generate, { id, trigger: trigger ?? 'manual' }),
-    /** 某报告的运行历史（最新的在前） */
-    runs: (reportId: string, limit?: number) => invoke(CH.report.runs, { reportId, limit }),
-    /** 重推一次历史运行（按报告定义里的渠道再发一遍） */
-    push: (runId: string) => invoke(CH.report.push, { runId }),
+      invoke(CH.reportdoc.generate, { id, trigger: trigger ?? 'manual' }),
+    /** 某文档的推送留档历史（最新的在前） */
+    runs: (reportDocId: string, limit?: number) => invoke(CH.reportdoc.runs, { reportDocId, limit }),
+    /** 重推一次历史留档（按文档当前渠道再发一遍） */
+    push: (runId: string) => invoke(CH.reportdoc.push, { runId }),
     /** 测试飞书 webhook 连通性 */
-    testWebhook: (url: string) => invoke(CH.report.testWebhook, { url })
+    testWebhook: (url: string) => invoke(CH.reportdoc.testWebhook, { url }),
+    /** AI 一键生成报告草稿（不落库；返回 { name, doc } 初稿） */
+    draft: (sourceId: string) => invoke(CH.reportdoc.draft, { sourceId })
   },
   customNode: {
     list: () => invoke(CH.customNode.list),

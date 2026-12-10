@@ -20,6 +20,13 @@ interface RunToastInfo {
   error: string | null
 }
 
+/** 数据告警 toast 信息：severity 决定色条（warn 黄 / danger 红），detail 是指标读数描述 */
+export interface AlertToastInfo {
+  severity: 'warn' | 'danger'
+  title: string
+  detail: string
+}
+
 const WIDTH = 340
 const HEIGHT = 96
 const MARGIN = 16
@@ -49,6 +56,13 @@ function statusMeta(status: RunToastInfo['status']): { label: string; color: str
   }
 }
 
+/** 告警 toast 的元信息：severity 越限等级 → 展示标签与色条颜色 */
+function alertMeta(severity: AlertToastInfo['severity']): { label: string; color: string } {
+  return severity === 'danger'
+    ? { label: '数据告警', color: '#e5615c' }
+    : { label: '数据预警', color: '#f5a623' }
+}
+
 function durationText(ms: number | null): string {
   if (!ms || ms <= 0) return ''
   if (ms < 1000) return `${ms}ms`
@@ -63,6 +77,17 @@ function buildHtml(info: RunToastInfo): string {
   const detail = info.error
     ? escapeHtml(info.error.length > 90 ? `${info.error.slice(0, 90)}…` : info.error)
     : [durationText(info.durationMs), '点击查看详情'].filter(Boolean).join(' · ')
+  return buildToastHtml({ label: meta.label, color: meta.color, name: info.name, detail })
+}
+
+/** 告警 toast：与运行 toast 同壳（自绘窗口），只换文案与色条 */
+function buildAlertHtml(info: AlertToastInfo): string {
+  const meta = alertMeta(info.severity)
+  const detail = escapeHtml(info.detail.length > 110 ? `${info.detail.slice(0, 110)}…` : info.detail)
+  return buildToastHtml({ label: meta.label, color: meta.color, name: info.title, detail })
+}
+
+function buildToastHtml(meta: { label: string; color: string; name: string; detail: string }): string {
   return `<!doctype html>
 <html><head><meta charset="utf-8"><title></title><style>
   html,body{margin:0;padding:0;height:100%;background:transparent;overflow:hidden;
@@ -86,8 +111,8 @@ function buildHtml(info: RunToastInfo): string {
     <div class="bar"></div>
     <div class="body">
       <div class="title"><span class="dot"></span>${meta.label}</div>
-      <div class="name">${escapeHtml(info.name)}</div>
-      <div class="detail">${detail}</div>
+      <div class="name">${meta.name}</div>
+      <div class="detail">${meta.detail}</div>
     </div>
   </div>
   <script>document.body.addEventListener('click',function(){document.title='${FOCUS_TITLE}'});</script>
@@ -143,10 +168,25 @@ export function notifyRunFinished(info: RunToastInfo): void {
   }
 }
 
-function showRunToast(info: RunToastInfo): void {
+/**
+ * 数据告警桌面提醒（board-alert.service 评估到越限时调用）。
+ * 与运行提醒不同：告警「始终弹」——用户正看着看板时更该立刻知道指标越限。
+ * 点击聚焦主窗口（大概率正停在对应看板页）。
+ */
+export function notifyBoardAlert(info: AlertToastInfo): void {
+  try {
+    showRunToast(info)
+  } catch (error) {
+    mainLog.error('数据告警桌面提醒失败', error)
+  }
+}
+
+function showRunToast(info: RunToastInfo | AlertToastInfo): void {
+  const html = 'status' in info ? buildHtml(info) : buildAlertHtml(info)
+  const load = (): string => `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
   // 已有通知条：原地换内容、重置计时（连续多条运行时依次展示最后一条）
   if (toastWin && !toastWin.isDestroyed()) {
-    void toastWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildHtml(info))}`)
+    void toastWin.loadURL(load())
     armAutoClose(toastWin)
     return
   }
@@ -193,7 +233,7 @@ function showRunToast(info: RunToastInfo): void {
 
   wireClickToFocus(win)
   win.setAlwaysOnTop(true, 'screen-saver')
-  void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildHtml(info))}`)
+  void win.loadURL(load())
   win.once('ready-to-show', () => {
     win.showInactive()
     armAutoClose(win)

@@ -33,6 +33,8 @@ const emit = defineEmits<{
   resume: []
   stop: []
   logs: []
+  /** 立即执行：按当前配置手动跑一次（trigger=manual），排期状态不受影响 */
+  runNow: []
   /** 失败运行请求 AI 修复：父组件带 runId 跳聊天页自动诊断 */
   aiFix: []
   /** 人工介入响应（manual.confirm 挂起时的确认 / 拒绝），由父组件转发到运行 store */
@@ -148,7 +150,7 @@ function respond(req: ManualPendingRequest, action: 'confirm' | 'reject'): void 
         </UiBadge>
         <UiBadge v-else tone="success" size="sm">
           <UiStatusDot status="success" :size="6" />
-          {{ t('dashboard.scheduleArmedBadge') }}
+          {{ t('common.projectState.scheduled') }}
         </UiBadge>
       </div>
     </header>
@@ -246,7 +248,7 @@ function respond(req: ManualPendingRequest, action: 'confirm' | 'reject'): void 
       </div>
 
       <div class="flex flex-none items-center gap-[2px]">
-        <!-- 排期形态：暂停实例的排期卡给「继续」；停止按钮 = 停止排期 -->
+        <!-- 排期形态：暂停实例的排期卡给「继续」；立即执行 = 手动跑一次不影响排期；停止按钮 = 停止排期 -->
         <template v-if="scheduleMode">
           <UiIconButton
             v-if="props.instance?.status === 'paused'"
@@ -256,6 +258,12 @@ function respond(req: ManualPendingRequest, action: 'confirm' | 'reject'): void 
             @click="emit('resume')"
           />
           <UiIconButton
+            icon="bolt"
+            size="md"
+            :title="t('runCard.runNow')"
+            @click="emit('runNow')"
+          />
+          <UiIconButton
             icon="power-off"
             size="md"
             :title="t('dashboard.scheduleStopTitle')"
@@ -263,6 +271,14 @@ function respond(req: ManualPendingRequest, action: 'confirm' | 'reject'): void 
           />
         </template>
         <template v-else>
+          <!-- 已结束的实例给「立即执行」（重跑一次，同样不影响排期） -->
+          <UiIconButton
+            v-if="instance && instance.projectId && (instance.status === 'success' || instance.status === 'failed' || instance.status === 'stopped')"
+            icon="bolt"
+            size="md"
+            :title="t('runCard.runNow')"
+            @click="emit('runNow')"
+          />
           <UiIconButton
             v-if="instance && instance.status === 'running'"
             icon="pause"

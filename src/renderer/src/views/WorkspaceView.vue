@@ -4,7 +4,6 @@
  * M3 的「新建工作流」也在这里落地（统一入口 + 类型选择）。
  */
 import ContextBar from '@/components/shell/ContextBar.vue'
-import { createFreshnessGate } from '@/lib/freshness'
 import UiButton from '@/ui/UiButton.vue'
 import UiChip from '@/ui/UiChip.vue'
 import UiInput from '@/ui/UiInput.vue'
@@ -26,6 +25,11 @@ import { useWorkflowStore } from '@/stores/workflow'
 import { useRunStore } from '@/stores/run'
 import { useUiStore } from '@/stores/ui'
 import { api } from '@/lib/api'
+import {
+  isProjectScheduled,
+  resolveProjectRunState,
+  type ProjectRunState
+} from '@/lib/project-run-state'
 import { createNodeFromSpec } from '@shared/node-spec'
 import { formatDuration, formatPercent, formatRelative, formatTime } from '@/lib/format'
 import type { Project, WorkflowGraph, WorkflowSummary, WorkflowType } from '@shared/types'
@@ -72,9 +76,10 @@ const glowWorkflowIds = computed(() => {
     if (instance.workflowId) ids.add(instance.workflowId)
     for (const ref of instance.orchestrated ?? []) ids.add(ref.workflowId)
   }
-  // 排期中的项目（armed）与主页「运行中的实例」一栏同口径：画布引用的工作流同样亮绿光
+  // 排期中的项目（已发布 + cron + 排期启用）与运行面板「运行中」一栏同口径：
+  // 画布引用的工作流同样亮绿光；草稿项目的挂起 armed 不参与（调度器不会触发）
   for (const project of store.projects) {
-    if (project.scheduleArmed !== true) continue
+    if (!isProjectScheduled(project)) continue
     const refs = instanceWorkflowMap.value.get(project.id)
     if (refs) for (const id of refs) ids.add(id)
   }
@@ -97,16 +102,39 @@ function isRunningNow(id: string): boolean {
       (instance.workflowId === id || instance.orchestrated?.some((ref) => ref.workflowId === id))
   )
   if (inLiveInstance) return true
-  // 排期中的项目（armed）画布引用的工作流与主页运行中一栏同口径：也算「在实例内」
+  // 排期中的项目（会按 cron 自动跑）画布引用的工作流与运行面板同口径：也算「在实例内」
   return store.projects.some(
-    (project) =>
-      project.scheduleArmed === true && instanceWorkflowMap.value.get(project.id)?.has(id)
+    (project) => isProjectScheduled(project) && instanceWorkflowMap.value.get(project.id)?.has(id)
   )
 }
 
 const keyword = ref('')
 /** 详情对话框：存 id 而不是对象，关闭时详情组件自行释放 */
 const detailId = ref<string | null>(null)
+
+/* ---------------- 状态刷新（手动） ----------------
+ * 项目状态（发布 / 排期）、工作流运行统计与活跃实例分散在两条数据源：
+ * workflow store 的 summaries/projects 与 run store 的实例投影。
+ * 事件订阅只覆盖运行投影，跨页面的发布/排期改动要等下次激活才重拉，
+ * 这里提供显式入口，一次把两边都拉到最新。
+ */
+const refreshing = ref(false)
+
+async function refreshStatus(): Promise<void> {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    await Promise.all([store.refresh(), run.refresh()])
+  } catch (error) {
+    ui.toast(
+      t('workspace.toast.refreshFailed'),
+      'danger',
+      error instanceof Error ? error.message : String(error)
+    )
+  } finally {
+    refreshing.value = false
+  }
+}
 
 /* ---------------- 运行实例筛选（全部 / 运行中 / 有运行实例 / 从未运行） ----------------
  * 运行实例 = run store 的活跃实例（running/queued/paused，含编排引用清单）；
@@ -239,30 +267,33 @@ const filters = computed(() => [
   { value: 'script' as const, label: t('workspace.filters.script'), count: store.counts.script }
 ])
 
-/** 项目状态是枚举值，界面必须显示本地化文案而不是 `published` 原文 */
-/** 项目当前是否有正式运行在跑（测试运行不算「运行中」） */
-function projectHasActiveRun(projectId: string): boolean {
-  if (projectHasLiveRun(projectId)) return true
-  // 排期中的项目（armed）与主页「运行中的实例」一栏同口径：也算运行中（绿点呼吸）
-  const project = store.projects.find((item) => item.id === projectId)
-  return project?.scheduleArmed === true
+/**
+ * 项目运行态：与运行面板共用 lib/project-run-state.ts 的同一份判定，
+ * 状态文案也统一走 common.projectState —— 两个页面对同一项目必须说同一句话。
+ */
+const projectRunStates = computed(() => {
+  const map = new Map<string, ProjectRunState>()
+  for (const project of store.projects) {
+    map.set(project.id, resolveProjectRunState(project, run.instances))
+  }
+  return map
+})
+
+function projectRunState(projectId: string): ProjectRunState {
+  return projectRunStates.value.get(projectId) ?? 'draft'
 }
 
-/** 项目是否有活跃的正式实例（running/queued/paused）：真实在跑的判定 */
-function projectHasLiveRun(projectId: string): boolean {
-  return run.instances.some(
-    (instance) =>
-      instance.projectId === projectId &&
-      !instance.isTest &&
-      (instance.status === 'running' || instance.status === 'queued' || instance.status === 'paused')
-  )
+/** 状态徽标配色：运行中/排期中=绿、已暂停=橙、待命=中性、未发布=弱化 */
+const PROJECT_STATE_TONE: Record<ProjectRunState, 'success' | 'warning' | 'neutral' | 'muted'> = {
+  running: 'success',
+  paused: 'warning',
+  scheduled: 'success',
+  standby: 'neutral',
+  draft: 'muted'
 }
 
-/** 项目状态标签：运行中（活跃实例或已启用排期，与主页运行中一栏同口径）优先于持久态 */
-function projectStatusLabel(project: { id: string; status: string }): string {
-  if (projectHasActiveRun(project.id)) return t('workspace.projectStatus.running')
-  const key = `workspace.projectStatus.${project.status}`
-  return t(key) === key ? project.status : t(key)
+function projectStatusLabel(projectId: string): string {
+  return t(`common.projectState.${projectRunState(projectId)}`)
 }
 
 /** 最近一次运行的状态同样来自枚举，复用运行面板的状态词条 */
@@ -755,11 +786,18 @@ onMounted(() => store.refresh())
 /**
  * 页面被 KeepAlive 缓存（App.vue 里 max=12）：再次进入不会触发 onMounted，
  * 新建 / 导入的项目会一直不出现。每次激活都重拉一次列表。
+ *
+ * 不用「新鲜度门」：项目卡片上的运行态（运行中 / 排期中 / 待命 / 未发布）
+ * 依赖工作流列表与活跃实例两路数据，跨页面改过发布或排期后立刻切回，
+ * 陈旧快照会与运行面板显示成两个状态。本地廉价读，重拉代价可忽略。
  */
-const activationFresh = createFreshnessGate()
+let firstActivation = true
 onActivated(() => {
-  // 3s 新鲜度门：快速来回切页不重拉（事件订阅已保持数据更新），仅兜底刷新
-  if (activationFresh()) void store.refresh()
+  if (firstActivation) {
+    firstActivation = false
+    return
+  }
+  void Promise.all([store.refresh(), run.refresh()])
 })
 
 function setFilter(value: WorkflowType | 'all'): void {
@@ -784,6 +822,8 @@ function setFilter(value: WorkflowType | 'all'): void {
           clearable style="width: 240px" />
       </div>
       <template #actions>
+        <UiIconButton icon="refresh" :icon-class="refreshing ? 'animate-spin' : undefined"
+          :disabled="refreshing" :title="t('workspace.refreshStatus')" @click="refreshStatus" />
         <UiIconButton icon="check-square" :title="t('workspace.manage.title')" @click="toggleManage" />
         <UiIconButton :icon="store.includeArchived ? 'eye' : 'eye-slash'"
           :title="store.includeArchived ? t('workspace.hideArchived') : t('workspace.showArchived')"
@@ -820,11 +860,13 @@ function setFilter(value: WorkflowType | 'all'): void {
             <div class="flex items-center justify-between gap-[8px]">
               <div class="flex min-w-0 items-center gap-[var(--pad-chip)]">
                 <UiBadge class="flex-none"
-                  :tone="projectHasActiveRun(project.id) ? 'success' : project.status === 'published' ? 'inverse' : 'muted'"
+                  :tone="PROJECT_STATE_TONE[projectRunState(project.id)]"
                   size="sm">
-                  <!-- 运行中：徽标内呼吸绿点（与工作流卡片 wf-run-glow 同款脉动） -->
-                  <span v-if="projectHasActiveRun(project.id)" class="project-run-dot wf-run-glow" />
-                  {{ projectStatusLabel(project) }}
+                  <!-- 运行中 / 排期中：徽标内呼吸绿点（与工作流卡片 wf-run-glow 同款脉动） -->
+                  <span
+                    v-if="projectRunState(project.id) === 'running' || projectRunState(project.id) === 'scheduled'"
+                    class="project-run-dot wf-run-glow" />
+                  {{ projectStatusLabel(project.id) }}
                 </UiBadge>
                 <span class="truncate text-[13px] font-600 text-1" :title="project.name">{{ project.name }}</span>
               </div>
@@ -880,7 +922,9 @@ function setFilter(value: WorkflowType | 'all'): void {
                       ? t('workspace.projects.nextRun', {
                         time: formatTime(project.nextRunAt).slice(5, 16)
                       })
-                      : t('workspace.projects.cronUnscheduled')
+                      : projectRunState(project.id) === 'scheduled'
+                        ? t('workspace.projects.awaitingSchedule')
+                        : t('workspace.projects.cronUnscheduled')
                   }}
                 </template>
                 <template v-else>{{ t('workspace.projects.manual') }}</template>

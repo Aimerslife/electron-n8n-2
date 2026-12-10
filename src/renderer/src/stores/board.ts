@@ -84,6 +84,38 @@ export const useBoardStore = defineStore('board', () => {
     crossFilters.value = []
   }
 
+  /** 书签应用：按 withCross 决定是否恢复交叉筛选段（缺省 true = 全量恢复） */
+  function applyBookmark(filters: Array<{ key: string; value: string }>, withCross?: boolean): void {
+    globalFilters.value = filters.map((f) => ({ ...f }))
+    crossFilters.value = withCross === false ? [] : []
+  }
+
+  /* ---------------- 图表下钻（运行时态，不落库） ----------------
+   * widgetId → 栈：每层记录「下钻用的维度列 + 点选的值」。
+   * useWidgetData 合并时逐层展开成 filters + 末层列替换 category；
+   * 配了 bind.drillField 才启用，清筛选/换看板即清空。 */
+  interface DrillLevel {
+    field: string
+    value: string
+  }
+  const drillStates = ref<Record<string, DrillLevel[]>>({})
+
+  function drillDown(widgetId: string, field: string, value: string): void {
+    const stack = drillStates.value[widgetId] ?? []
+    drillStates.value = { ...drillStates.value, [widgetId]: [...stack, { field, value }] }
+  }
+
+  function drillUp(widgetId: string, levels = 1): void {
+    const stack = drillStates.value[widgetId] ?? []
+    const next = stack.slice(0, Math.max(0, stack.length - levels))
+    drillStates.value = { ...drillStates.value, [widgetId]: next }
+  }
+
+  function clearDrill(widgetId: string): void {
+    if (!drillStates.value[widgetId]?.length) return
+    drillStates.value = { ...drillStates.value, [widgetId]: [] }
+  }
+
   async function refresh(): Promise<void> {
     loading.value = true
     try {
@@ -98,12 +130,14 @@ export const useBoardStore = defineStore('board', () => {
     draft.value = JSON.parse(JSON.stringify(board)) as Dashboard
     dirty.value = false
     clearAllFilters()
+    drillStates.value = {}
   }
 
   function closeDraft(): void {
     draft.value = null
     dirty.value = false
     clearAllFilters()
+    drillStates.value = {}
   }
 
   function markDirty(): void {
@@ -200,6 +234,11 @@ export const useBoardStore = defineStore('board', () => {
     toggleCrossFilter,
     clearCrossFilters,
     clearAllFilters,
+    applyBookmark,
+    drillStates,
+    drillDown,
+    drillUp,
+    clearDrill,
     refresh,
     openInDraft,
     closeDraft,

@@ -72,12 +72,15 @@ const routes: RouteRecordRaw[] = [
     props: true
   },
   {
-    // AI 数据分析报告：列表态（无 id）/ 详情态（带 id）/ 编辑态（?edit=1）
-    path: '/report/:id?',
-    name: 'report',
-    component: () => import('@/views/ReportView.vue'),
+    // 结构化数据叙事报告：列表态（无 id）/ 渲染态（带 id）
+    // 旧 M9 报告入口 /report 已并入，老链接重定向
+    path: '/reportdoc/:id?',
+    name: 'reportdoc',
+    component: () => import('@/views/ReportDocView.vue'),
     props: true
   },
+  // 旧 M9 报告入口已并入叙事报告；老链接带 id 重定向到对应文档
+  { path: '/report/:id?', redirect: (to) => ({ path: `/reportdoc/${to.params.id ?? ''}` }) },
   {
     path: '/settings',
     name: 'settings',

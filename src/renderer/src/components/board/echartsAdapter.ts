@@ -132,10 +132,25 @@ function fmtValue(widget: BoardWidget, value: number): string {
   return formatMetric(value, widget.style)
 }
 
-/** 通用基础 option：字体/配色/提示框对齐应用主题 */
-function baseOption(theme: BoardTheme, colors: string[]): Record<string, unknown> {
+/** 通用基础 option：字体/配色/提示框对齐应用主题；图例/动画读卡片样式 */
+function baseOption(theme: BoardTheme, colors: string[], widget?: BoardWidget): Record<string, unknown> {
+  const legendPos = widget?.style.legendPos ?? 'top'
+  const legend: Record<string, unknown> = {
+    show: widget ? (widget.style.legendShow ?? false) : false,
+    textStyle: { color: theme.subText, fontSize: 11 }
+  }
+  if (legendPos === 'bottom') {
+    legend.bottom = 0
+  } else if (legendPos === 'right') {
+    legend.right = 0
+    legend.orient = 'vertical'
+  } else {
+    legend.top = 0
+  }
   return {
     color: colors,
+    /* animation 缺省 true（ECharts 默认）；投屏/截图场景可关 */
+    animation: widget ? (widget.style.animation ?? true) : true,
     textStyle: { color: theme.text, fontFamily: 'inherit' },
     tooltip: {
       trigger: 'axis',
@@ -143,17 +158,22 @@ function baseOption(theme: BoardTheme, colors: string[]): Record<string, unknown
       borderColor: theme.border,
       textStyle: { color: theme.text, fontSize: 12 }
     } as Record<string, unknown>,
-    legend: { textStyle: { color: theme.subText, fontSize: 11 }, top: 0 },
+    legend,
     grid: { left: 8, right: 12, top: 28, bottom: 4, containLabel: true }
   }
 }
 
 /** 直角坐标系（x/y 轴）公共段；dual=true 时输出左右双值轴（combo 图：柱走左轴、线走右轴） */
 function cartesianAxes(widget: BoardWidget, cats: string[], theme: BoardTheme, dual = false): Record<string, unknown> {
+  const yMin = widget.style.yMin
+  const yMax = widget.style.yMax
+  const rotate = widget.style.axisRotate ?? 0
   const valueAxis = (name: string, position: 'left' | 'right'): Record<string, unknown> => ({
     type: 'value',
     name,
     position,
+    min: position === 'left' && yMin !== null && yMin !== undefined ? yMin : undefined,
+    max: position === 'left' && yMax !== null && yMax !== undefined ? yMax : undefined,
     nameTextStyle: { color: theme.subText, fontSize: 10 },
     axisLabel: { color: theme.subText, fontSize: 10, formatter: (v: number) => fmtValue(widget, v) },
     splitLine: position === 'left' ? { lineStyle: { color: theme.border, opacity: 0.5 } } : { show: false }
@@ -163,7 +183,7 @@ function cartesianAxes(widget: BoardWidget, cats: string[], theme: BoardTheme, d
       xAxis: {
         type: 'category',
         data: cats,
-        axisLabel: { color: theme.subText, fontSize: 10, hideOverlap: true },
+        axisLabel: { color: theme.subText, fontSize: 10, hideOverlap: true, rotate: rotate || undefined },
         axisLine: { lineStyle: { color: theme.border } },
         axisTick: { show: false }
       },
@@ -174,17 +194,38 @@ function cartesianAxes(widget: BoardWidget, cats: string[], theme: BoardTheme, d
     xAxis: {
       type: 'category',
       data: cats,
-      axisLabel: { color: theme.subText, fontSize: 10, hideOverlap: true },
+      axisLabel: { color: theme.subText, fontSize: 10, hideOverlap: true, rotate: rotate || undefined },
       axisLine: { lineStyle: { color: theme.border } },
       axisTick: { show: false }
     },
     yAxis: {
       type: 'value',
       name: widget.style.unit ?? '',
+      min: yMin !== null && yMin !== undefined ? yMin : undefined,
+      max: yMax !== null && yMax !== undefined ? yMax : undefined,
       nameTextStyle: { color: theme.subText, fontSize: 10 },
       axisLabel: { color: theme.subText, fontSize: 10, formatter: (v: number) => fmtValue(widget, v) },
       splitLine: { lineStyle: { color: theme.border, opacity: 0.5 } }
     }
+  }
+}
+
+/** Y 轴目标参考线（markLine）：配了才输出；label 空 = 不带文字 */
+function markLineSeries(widget: BoardWidget): Record<string, unknown> | null {
+  const ml = widget.style.markLine
+  if (!ml || !Number.isFinite(ml.value)) return null
+  return {
+    silent: true,
+    symbol: 'none',
+    lineStyle: { type: 'dashed', width: 1.5, color: '#e11d48' },
+    label: {
+      show: Boolean(ml.label),
+      position: 'insideEndTop',
+      fontSize: 10,
+      color: '#e11d48',
+      formatter: ml.label ?? ''
+    },
+    data: [{ yAxis: ml.value }]
   }
 }
 
@@ -203,7 +244,14 @@ export function chartOption(widget: BoardWidget, data: BoardResultSet, chartKind
   /* —— 饼图族 —— */
   if (chartKind === 'pie') {
     const field = values[0] ?? ''
-    const base = baseOption(theme, colors)
+    const base = baseOption(theme, colors, widget)
+    // 数据极端不均时（如一个大类占 99.5%、其余各类 0.x%），小扇区会被压成看不见的
+    // 细线，整张饼视觉上只有一种颜色 —— 「饼图不能划分不同颜色」的根因就在这里。
+    // 给每个非零扇区保底角度（类别越多保底越小，避免挤占大扇区），保证每类颜色可见。
+    const sliceCount = data.rows.length
+    // 保底角度上限 12°、下限 1.5°，且所有保底合计不超过 72°（=20% 圆），
+    // 类别很多时不至于把真实占比压得失真
+    const minAngle = sliceCount > 1 ? Math.min(12, Math.max(1.5, 72 / sliceCount)) : 0
     return {
       ...base,
       tooltip: { ...(base.tooltip as Record<string, unknown>), trigger: 'item' },
@@ -211,6 +259,9 @@ export function chartOption(widget: BoardWidget, data: BoardResultSet, chartKind
         {
           type: 'pie',
           radius: widget.style.donut ? ['45%', '72%'] : '72%',
+          minAngle,
+          // 标签仍全部显示（小扇区的名称/占比靠标签+引导线识别），
+          // 重叠由 ECharts 的 avoidLabelOverlap（默认开）自动避让
           data: data.rows.map((row) => ({ name: String(row[category] ?? ''), value: toNum(row[field]) })),
           label: { color: theme.subText, fontSize: 11 },
           itemStyle: { borderColor: cssVar('--surface-panel', '#fff'), borderWidth: 2 }
@@ -222,7 +273,7 @@ export function chartOption(widget: BoardWidget, data: BoardResultSet, chartKind
   /* —— 漏斗 —— */
   if (chartKind === 'funnel') {
     const field = values[0] ?? ''
-    const base = baseOption(theme, colors)
+    const base = baseOption(theme, colors, widget)
     return {
       ...base,
       tooltip: { ...(base.tooltip as Record<string, unknown>), trigger: 'item' },
@@ -250,7 +301,7 @@ export function chartOption(widget: BoardWidget, data: BoardResultSet, chartKind
     const total = data.rows.reduce((acc, row) => acc + toNum(row[field]), 0)
     const target = widget.bind.topN && widget.bind.topN > 0 ? widget.bind.topN : 100
     const pct = Math.max(0, Math.min(1, total / target))
-    const base = baseOption(theme, colors)
+    const base = baseOption(theme, colors, widget)
     return {
       ...base,
       tooltip: { ...(base.tooltip as Record<string, unknown>), trigger: 'item' },
@@ -283,7 +334,7 @@ export function chartOption(widget: BoardWidget, data: BoardResultSet, chartKind
 
   /* —— 雷达（category 列 = 指标名；多 value 列 = 多组对比） —— */
   if (chartKind === 'radar') {
-    const base = baseOption(theme, colors)
+    const base = baseOption(theme, colors, widget)
     return {
       ...base,
       tooltip: { ...(base.tooltip as Record<string, unknown>), trigger: 'item' },
@@ -363,7 +414,7 @@ export function chartOption(widget: BoardWidget, data: BoardResultSet, chartKind
   if (chartKind === 'treemap') {
     const field = values[0] ?? ''
     return {
-      tooltip: { ...(baseOption(theme, colors).tooltip as Record<string, unknown>), trigger: 'item', formatter: (p: { name: string; value: number }) => `${p.name}: ${fmtValue(widget, p.value)}` },
+      tooltip: { ...(baseOption(theme, colors, widget).tooltip as Record<string, unknown>), trigger: 'item', formatter: (p: { name: string; value: number }) => `${p.name}: ${fmtValue(widget, p.value)}` },
       series: [
         {
           type: 'treemap',
@@ -396,7 +447,7 @@ export function chartOption(widget: BoardWidget, data: BoardResultSet, chartKind
       running += n
     })
     return {
-      ...baseOption(theme, colors),
+      ...baseOption(theme, colors, widget),
       ...cartesianAxes(widget, cats, theme),
       series: [
         { type: 'bar', stack: 'wf', itemStyle: { color: 'transparent' }, emphasis: { itemStyle: { color: 'transparent' } }, data: helper, barMaxWidth: 28 },
@@ -468,8 +519,14 @@ export function chartOption(widget: BoardWidget, data: BoardResultSet, chartKind
     )
   }
 
+  // Y 轴目标参考线：挂首系列（markLine 属 series 级配置）；配了才注入
+  const ml = markLineSeries(widget)
+  if (ml && series.length) {
+    series[0] = { ...series[0]!, markLine: ml }
+  }
+
   return {
-    ...baseOption(theme, colors),
+    ...baseOption(theme, colors, widget),
     ...cartesianAxes(widget, cats, theme, isCombo),
     series,
     // 底部缩放滑块（style.dataZoom 开关）：大维度量（如日期序列）横向缩放
@@ -479,7 +536,7 @@ export function chartOption(widget: BoardWidget, data: BoardResultSet, chartKind
             { type: 'slider', show: true, xAxisIndex: 0, start: 0, end: 100, height: 16, bottom: 4 },
             { type: 'inside' }
           ],
-          grid: { ...(baseOption(theme, colors).grid as Record<string, unknown>), bottom: 28 }
+          grid: { ...(baseOption(theme, colors, widget).grid as Record<string, unknown>), bottom: 28 }
         }
       : {})
   }

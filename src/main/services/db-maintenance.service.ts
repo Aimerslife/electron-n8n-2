@@ -29,9 +29,12 @@ export function reclaimSpaceAsync(): Promise<void> {
     let worker: Worker
     try {
       // worker 产物是 ESM（项目 type:module），运行时必须带 type:'module'；
-      // @types/node 22 的 WorkerOptions 未声明该字段，用结构兼容的联合类型绕过
+      // @types/node 22 的 WorkerOptions 未声明该字段，用结构兼容的联合类型绕过。
+      // resourceLimits 必须设置：Electron 下 worker isolate 堆耗尽会把整个主进程
+      // FATAL abort（exit 134），设上限后降级为 error 事件 → done(false) 跳过本次回收。
       worker = new Worker(script, {
         type: 'module',
+        resourceLimits: { maxOldGenerationSizeMb: 2048, maxYoungGenerationSizeMb: 64 },
         workerData: { dbPath: getDatabasePath() }
       } as ConstructorParameters<typeof Worker>[1] & { type: 'module' })
     } catch (error) {

@@ -2,15 +2,17 @@
 /**
  * 进度卡：聚合值 / 目标值，条形或环形（donut>0），阈值色沿用 KPI 语义。
  */
-import { computed, toRef } from 'vue'
+import { computed, toRef, watch } from 'vue'
 import type { BoardWidget } from '@shared/types'
 import { useWidgetData } from './useWidgetData'
 import { kpiValue } from './echartsAdapter'
 import UiLoading from '@/ui/UiLoading.vue'
 
 const props = defineProps<{ widget: BoardWidget; refreshKey: number }>()
+const emit = defineEmits<{ emptyChange: [empty: boolean] }>()
 const widget = toRef(props, 'widget')
-const { data, loading, error } = useWidgetData(widget, toRef(props, 'refreshKey'))
+const { data, loading, error, isEmpty } = useWidgetData(widget, toRef(props, 'refreshKey'))
+watch(isEmpty, (v) => emit('emptyChange', v), { immediate: true })
 
 const kpi = computed(() => (data.value ? kpiValue(data.value) : { text: '—', raw: null as number | null }))
 const target = computed(() => (props.widget.target && props.widget.target > 0 ? props.widget.target : 100))

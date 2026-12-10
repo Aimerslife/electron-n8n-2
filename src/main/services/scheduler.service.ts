@@ -18,7 +18,9 @@ import type { Project, ScheduleNotice, SchedulePreview } from '@shared/types'
 import { EVENT_CH } from '@shared/channels'
 import { projectDao, type ProjectScheduleMeta } from '../store/dao/project.dao'
 import { runService } from './run.service'
-import { tickScheduledReports, syncReportSchedules } from './report.service'
+import { syncReportDocSchedules, tickScheduledReportDocs } from './reportdoc.service'
+import { tickBoardAlerts } from './board-alert.service'
+import { tickBoardSnapshots } from './board-snapshot.service'
 import { getSettings } from './config.service'
 import { mainLog } from '../utils/logger'
 import { nowIso } from '../utils/id'
@@ -252,12 +254,30 @@ async function tick(): Promise<void> {
   }
 }
 
-/** 报告调度走同一 tick 节拍：到点 armed 报告串行生成推送（内部自防重入） */
+/** 叙事报告调度走同一 tick 节拍：到点 armed 文档串行生成推送（内部自防重入） */
 async function tickReports(): Promise<void> {
   try {
-    await tickScheduledReports()
+    await tickScheduledReportDocs()
   } catch (error) {
-    mainLog.warn('报告调度 tick 失败', error instanceof Error ? error.message : String(error))
+    mainLog.warn('叙事报告调度 tick 失败', error instanceof Error ? error.message : String(error))
+  }
+}
+
+/** 看板数据告警走同一 tick 节拍：各规则按 intervalSec 排期，未到点零成本跳过（内部自防抖） */
+async function tickAlerts(): Promise<void> {
+  try {
+    await tickBoardAlerts()
+  } catch (error) {
+    mainLog.warn('看板告警 tick 失败', error instanceof Error ? error.message : String(error))
+  }
+}
+
+/** 看板定时快照走同一 tick 节拍：各看板按 snapshot.cronExpr 排期（内存 nextAt），到点推飞书 */
+async function tickSnapshots(): Promise<void> {
+  try {
+    await tickBoardSnapshots()
+  } catch (error) {
+    mainLog.warn('看板快照 tick 失败', error instanceof Error ? error.message : String(error))
   }
 }
 
@@ -265,10 +285,12 @@ export const schedulerService = {
   start(): void {
     if (timer) return
     syncAll()
-    syncReportSchedules()
+    syncReportDocSchedules()
     timer = setInterval(() => {
       void tick()
       void tickReports()
+      void tickAlerts()
+      void tickSnapshots()
     }, TICK_MS)
     /**
      * 首次检查延后 3s：一是让「已到点」的计划立刻补一次，不必等第一个 tick；
@@ -279,6 +301,8 @@ export const schedulerService = {
       checkMissed()
       void tick()
       void tickReports()
+      void tickAlerts()
+      void tickSnapshots()
     }, 3000)
     mainLog.info('调度器已启动', { tickMs: TICK_MS })
   },

@@ -4,7 +4,6 @@
  * 顶部 KPI 芯片 + 运行实例卡片网格 + 最近运行列表。
  */
 import ContextBar from '@/components/shell/ContextBar.vue'
-import { createFreshnessGate } from '@/lib/freshness'
 import RunCard from '@/components/run/RunCard.vue'
 import UiButton from '@/ui/UiButton.vue'
 import UiBadge from '@/ui/UiBadge.vue'
@@ -28,6 +27,7 @@ import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
 import { formatDuration, formatRelative } from '@/lib/format'
 import { cnCron } from '@/lib/cron'
+import { isProjectScheduled } from '@/lib/project-run-state'
 import dayjs from 'dayjs'
 import type { Project, RunInstance, RunRecord, WorkspaceStats } from '@shared/types'
 
@@ -122,7 +122,7 @@ const publishedRows = computed<PublishedRow[]>(() => {
   }
   const taken = new Set(activeInstances.value.map((instance) => instance.projectId).filter(Boolean))
   return projects.value
-    .filter((project) => project.status === 'published' && !project.scheduleArmed && !taken.has(project.id))
+    .filter((project) => project.status === 'published' && !isProjectScheduled(project) && !taken.has(project.id))
     .map((project) => ({ project, instance: pausedByProject.get(project.id) ?? null }))
 })
 
@@ -145,7 +145,7 @@ const scheduledProjects = computed<ScheduledRow[]>(() => {
   }
   const taken = new Set(activeInstances.value.map((instance) => instance.projectId).filter(Boolean))
   return projects.value
-    .filter((project) => project.scheduleArmed === true && !taken.has(project.id))
+    .filter((project) => isProjectScheduled(project) && !taken.has(project.id))
     .map((project) => ({ project, instance: pausedByProject.get(project.id) ?? null }))
 })
 
@@ -179,26 +179,28 @@ const unifiedCards = computed<Array<{ key: string; instance?: RunInstance; proje
 function scheduleText(project: Project): string {
   if (!project.cronExpr) return t('dashboard.standbyManual')
   // 排期已启用：如实显示排期状态与下次触发时刻（调度器持续重算 nextRunAt），
-  // 否则 armed 项目在实例管理弹窗里会误标「排期未启用，不会自动运行」
-  if (project.scheduleArmed && project.nextRunAt) {
+  // 判定与卡片归属同一口径（isProjectScheduled），避免「排期未启用」与「排期中」互相矛盾
+  if (isProjectScheduled(project) && project.nextRunAt) {
     return `${cnCron(project.cronExpr)} · ${t('dashboard.standbyNext', { time: dayjs(project.nextRunAt).format('HH:mm') })}`
   }
   return `${project.cronExpr}${t('dashboard.scheduleOffHint')}`
 }
 
-/** 立即运行：已发布项目按快照正式运行 */
-async function runProject(project: Project): Promise<void> {
+/** 立即运行：已发布项目按快照正式运行（trigger=manual，不改变排期状态） */
+async function runProject(projectOrId: Project | string): Promise<void> {
   // 实例广播前的启动空窗也由 store 兜住，防止连点产生同一项目的重复实例
-  if (run.isProjectBusy(project.id)) {
-    ui.toast(t('dashboard.standbyBusy'), 'warning', project.name)
+  const id = typeof projectOrId === 'string' ? projectOrId : projectOrId.id
+  if (run.isProjectBusy(id)) {
+    const project = projects.value.find((p) => p.id === id)
+    ui.toast(t('dashboard.standbyBusy'), 'warning', project?.name ?? id)
     return
   }
-  startingId.value = project.id
+  startingId.value = id
   try {
-    await run.start({ projectId: project.id, isTest: false, trigger: 'manual' })
+    await run.start({ projectId: id, isTest: false, trigger: 'manual' })
     scope.value = 'running'
     await Promise.all([run.refresh(), loadStats(), refreshProjects()])
-    ui.toast(t('dashboard.started'), 'running', project.name)
+    ui.toast(t('dashboard.started'), 'running', projects.value.find((p) => p.id === id)?.name ?? '')
   } catch (error) {
     ui.toast(t('dashboard.startFailed'), 'danger', error instanceof Error ? error.message : String(error))
   } finally {
@@ -251,12 +253,12 @@ const controlProjects = computed(() =>
  * 单列出来（不与「待命」行混合）：开关默认开 = 保持自动运行；关掉 = 停止排期（回待命）。
  */
 const scheduledControlRows = computed(() =>
-  controlProjects.value.filter((project) => project.scheduleArmed)
+  controlProjects.value.filter((project) => isProjectScheduled(project))
 )
 
-/** 纯待命项目（排期未启用）：开关默认关，打开 = 应用时启动一轮 */
+/** 纯待命项目（排期未启用 / 配置尚不构成可调度条件）：开关默认关，打开 = 应用时启动一轮 */
 const standbyControlRows = computed(() =>
-  controlProjects.value.filter((project) => !project.scheduleArmed)
+  controlProjects.value.filter((project) => !isProjectScheduled(project))
 )
 
 function openControl(): void {
@@ -339,7 +341,7 @@ async function applyControl(): Promise<void> {
       (instance) => instance.status === 'paused' && (desiredInstance[instance.runId] ?? true)
     )
     const starts = projectSnapshot.filter(
-      (project) => desiredProject[project.id] && !project.scheduleArmed
+      (project) => desiredProject[project.id] && !isProjectScheduled(project)
     )
     const launches: Array<{ name: string; execute: () => Promise<void> }> = [
       ...resumes.map((instance) => ({
@@ -423,16 +425,51 @@ async function loadStats(): Promise<void> {
   stats.value = await api.app.stats()
 }
 
+/**
+ * 手动刷新：一次把「实例投影 + 项目台账 + 统计」全部拉最新。
+ *
+ * 只刷 stats 是不够的 —— 卡片墙的归属（运行中 / 排期 / 待命）由实例与项目两路数据
+ * 共同决定，跨页面改过发布或排期后只刷统计，卡片仍然停在旧状态（「刷新了也没用」）。
+ */
+const refreshing = ref(false)
+
+async function refreshAll(): Promise<void> {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    await Promise.all([run.refresh(), loadStats(), refreshProjects()])
+  } catch (error) {
+    ui.toast(
+      t('dashboard.refreshFailed'),
+      'danger',
+      error instanceof Error ? error.message : String(error)
+    )
+  } finally {
+    refreshing.value = false
+  }
+}
+
 async function bootstrap(): Promise<void> {
   await Promise.all([run.refresh(), log.refresh(), loadStats(), refreshProjects()])
 }
 
 onMounted(() => void bootstrap())
-// KeepAlive 缓存页面再进入时不触发 onMounted：重拉项目与实例，避免看到过期的发布/运行台账。
-// 3s 新鲜度门：快速来回切页不重拉（run/log 事件订阅已保持数据更新），仅兜底。
-const activationFresh = createFreshnessGate()
+/**
+ * KeepAlive 缓存页面再进入时不触发 onMounted：每次激活都重拉项目与实例。
+ *
+ * 不用「新鲜度门」：卡片归属（运行中 / 排期 / 待命）由实例与项目两路数据决定，
+ * 跨页面发布或改排期后立刻切回来，陈旧快照会显示成另一个状态 —— 正是
+ * 「两个面板状态没对齐」的来源。project:list / run:instances 都是本地廉价读，
+ * 每次激活重拉的代价远小于显示错误状态。
+ */
+let firstActivation = true
 onActivated(() => {
-  if (activationFresh()) void bootstrap()
+  // 首次挂载后紧跟的激活与 onMounted 重复，跳过这一次
+  if (firstActivation) {
+    firstActivation = false
+    return
+  }
+  void bootstrap()
 })
 
 async function stop(runId: string): Promise<void> {
@@ -510,7 +547,8 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
         ]" />
       </div>
       <template #actions>
-        <UiIconButton icon="refresh" :title="t('dashboard.refresh')" @click="loadStats()" />
+        <UiIconButton icon="refresh" :icon-class="refreshing ? 'animate-spin' : undefined"
+          :disabled="refreshing" :title="t('dashboard.refresh')" @click="refreshAll" />
         <!-- 实例管理：展开面板，逐项暂停或启动仍可控制的实例 -->
         <!-- 主 CTA 用金属发光按钮（UiLaunchButton 的 pill 形态） -->
         <!-- <UiButton variant="secondary" size="sm" icon="box" @click="router.push('/workspace')">
@@ -576,11 +614,13 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
               v-if="row.instance" :instance="row.instance"
               @pause="pause(row.instance.runId)" @resume="resume(row.instance.runId)"
               @stop="stop(row.instance.runId)" @respond="respond(row.instance.runId, $event)"
+              @run-now="row.instance.projectId && runProject(row.instance.projectId)"
               @ai-fix="router.push({ path: '/chat', query: { aiFixRun: row.instance.runId } })"
               @logs="router.push({ path: '/logs', query: { runId: row.instance.runId } })"
             />
             <RunCard
               v-else-if="row.project" :schedule="row.project"
+              @run-now="runProject(row.project)"
               @stop="stopSchedule(row.project)"
               @logs="router.push({ path: '/logs', query: {} })"
             />
@@ -618,8 +658,8 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
             <div class="flex min-w-0 items-center gap-[8px]">
               <UiStatusDot :status="row.instance ? 'paused' : 'idle'" :size="6" />
               <span class="overflow-hidden text-ellipsis whitespace-nowrap text-1">{{ row.project.name }}</span>
-              <UiBadge v-if="row.instance" tone="warning" size="sm">{{ t('dashboard.status.paused') }}</UiBadge>
-              <UiBadge v-else tone="neutral" size="sm">{{ t('dashboard.standbyBadge') }}</UiBadge>
+              <UiBadge v-if="row.instance" tone="warning" size="sm">{{ t('common.projectState.paused') }}</UiBadge>
+              <UiBadge v-else tone="neutral" size="sm">{{ t('common.projectState.standby') }}</UiBadge>
             </div>
 
             <span class="overflow-hidden text-ellipsis whitespace-nowrap font-[var(--font-mono)] text-[11px] text-2">
@@ -803,7 +843,7 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
                 </span>
                 <UiBadge tone="success" size="sm">
                   <UiStatusDot status="success" :size="6" />
-                  {{ t('dashboard.controlRun') }}
+                  {{ t('common.projectState.scheduled') }}
                 </UiBadge>
                 <span class="shrink-0 whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
                   {{ scheduleText(project) }}
@@ -834,7 +874,7 @@ const STATUS_LABEL = computed<Record<string, string>>(() => ({
                 <span class="overflow-hidden text-ellipsis whitespace-nowrap text-[12.5px] font-500 text-1">
                   {{ project.name }}
                 </span>
-                <UiBadge tone="neutral" size="sm">{{ t('dashboard.standbyBadge') }}</UiBadge>
+                <UiBadge tone="neutral" size="sm">{{ t('common.projectState.standby') }}</UiBadge>
                 <span class="shrink-0 whitespace-nowrap font-[var(--font-mono)] text-[11px] text-3">
                   {{ scheduleText(project) }}
                 </span>

@@ -3,14 +3,16 @@
  * 多指标卡（kpiGrid）：一卡 2~6 个 mini KPI 网格排布。
  * 每项 = label + 聚合值（items[].field 取列聚合；无 field 时依次取结果列）。
  */
-import { computed, toRef } from 'vue'
+import { computed, toRef, watch } from 'vue'
 import type { BoardWidget } from '@shared/types'
 import { useWidgetData } from './useWidgetData'
 import UiLoading from '@/ui/UiLoading.vue'
 
 const props = defineProps<{ widget: BoardWidget; refreshKey: number }>()
+const emit = defineEmits<{ emptyChange: [empty: boolean] }>()
 const widget = toRef(props, 'widget')
-const { data, loading, error } = useWidgetData(widget, toRef(props, 'refreshKey'))
+const { data, loading, error, isEmpty } = useWidgetData(widget, toRef(props, 'refreshKey'))
+watch(isEmpty, (v) => emit('emptyChange', v), { immediate: true })
 
 function toNum(value: unknown): number | null {
   const parsed = Number(String(value ?? '').replace(/[,\s￥$€£%]/g, ''))

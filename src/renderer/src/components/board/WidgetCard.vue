@@ -3,8 +3,11 @@
  * 卡片壳：类型分发（数据卡 + 叙事卡）+ 编辑态工具条 + 外观系统。
  * 外观解析链 widget.appearance → 板级 defaults → 主题默认（lib/board-style.ts）；
  * 标题由壳层统一渲染（含副标题/对齐/分隔线），内容组件不再重复画标题。
+ * hideWhenEmpty：数据卡上报空态后展示态整卡隐藏（编辑态保留便于配置）。
+ * link：卡片点击跳转（外链 window.open / 站内看板路由）。
  */
-import { computed, toRef } from 'vue'
+import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import type { BoardWidget } from '@shared/types'
 import WidgetKpi from './WidgetKpi.vue'
 import WidgetChart from './WidgetChart.vue'
@@ -22,18 +25,39 @@ const props = defineProps<{
   widget: BoardWidget
   refreshKey: number
   editing: boolean
+  /** 该卡正在导出图片：临时收起工具条，避免按钮被截进 PNG */
+  exporting?: boolean
 }>()
 
 const emit = defineEmits<{
   config: []
   duplicate: []
   remove: []
+  copyConfig: []
+  exportImage: []
 }>()
 
 const board = useBoardStore()
+const router = useRouter()
 const appearance = computed(() => resolveAppearance(props.widget.appearance, board.draft))
 const shellStyle = computed(() => appearanceStyle(appearance.value))
 const innerStyle = computed(() => (appearance.value.padding > 0 ? { padding: `${appearance.value.padding}px` } : {}))
+
+/** 空态上报（数据子组件 emit；hideWhenEmpty 且非编辑态时整卡不渲染） */
+const emptyReported = ref(false)
+function onEmptyChange(v: boolean): void {
+  emptyReported.value = v
+}
+const hiddenByEmpty = computed(() => props.widget.hideWhenEmpty && !props.editing && emptyReported.value)
+
+/** 卡片点击跳转（编辑态不触发；外链新开窗口，boardId 走站内路由） */
+function onClick(): void {
+  if (props.editing) return
+  const link = props.widget.link
+  if (!link) return
+  if (link.url) window.open(link.url, '_blank', 'noopener')
+  else if (link.boardId) void router.push(`/board/${link.boardId}`)
+}
 
 /** 标题对齐 → Uno 类（UNO 安全属性，静态映射避免扫描缺失） */
 const TITLE_ALIGN: Record<string, string> = {
@@ -45,17 +69,25 @@ const TITLE_ALIGN: Record<string, string> = {
 
 <template>
   <div
+    v-if="!hiddenByEmpty"
     class="board-card group relative h-full w-full overflow-hidden transition-shadow"
     :class="editing && 'board-card--editing'"
     :style="shellStyle"
+    @click="onClick"
   >
-    <!-- 编辑态工具条 -->
-    <div v-if="editing"
+    <!-- 悬浮工具条：编辑态给全套操作；展示态只留「导出为图片」一个入口 -->
+    <div
+      v-if="!exporting"
       class="absolute right-1 top-1 z-10 flex gap-0.5 rounded-md p-0.5 opacity-0 transition-opacity group-hover:opacity-100"
-      style="background: var(--surface-panel)">
-      <UiIconButton icon="cog" size="sm" :title="$t('board.configWidget')" @click="emit('config')" />
-      <UiIconButton icon="copy" size="sm" :title="$t('board.duplicate')" @click="emit('duplicate')" />
-      <UiIconButton icon="trash" size="sm" :title="$t('board.removeWidget')" @click="emit('remove')" />
+      style="background: var(--surface-panel)"
+    >
+      <template v-if="editing">
+        <UiIconButton icon="cog" size="sm" :title="$t('board.configWidget')" @click="emit('config')" />
+        <UiIconButton icon="copy" size="sm" :title="$t('board.duplicate')" @click="emit('duplicate')" />
+        <UiIconButton icon="clipboard" size="sm" :title="$t('board.copyConfig')" @click.stop="emit('copyConfig')" />
+        <UiIconButton icon="trash" size="sm" :title="$t('board.removeWidget')" @click="emit('remove')" />
+      </template>
+      <UiIconButton icon="download" size="sm" :title="$t('board.exportWidgetPng')" @click.stop="emit('exportImage')" />
     </div>
 
     <!-- 壳层标题区（titleShow 显式 false 才隐藏；副标题/对齐/分隔线） -->
@@ -72,15 +104,15 @@ const TITLE_ALIGN: Record<string, string> = {
 
     <!-- 内容区（padding 外观生效；内容组件只管数据渲染） -->
     <div class="min-h-0 flex-1" :style="innerStyle">
-      <WidgetKpi v-if="widget.type === 'kpi'" :widget="widget" :refresh-key="refreshKey" :hide-title="appearance.titleShow" />
-      <WidgetChart v-else-if="widget.type === 'chart'" :widget="widget" :refresh-key="refreshKey" :hide-title="appearance.titleShow" />
-      <WidgetTable v-else-if="widget.type === 'table'" :widget="widget" :refresh-key="refreshKey" :hide-title="appearance.titleShow" />
+      <WidgetKpi v-if="widget.type === 'kpi'" :widget="widget" :refresh-key="refreshKey" :hide-title="appearance.titleShow" @empty-change="onEmptyChange" />
+      <WidgetChart v-else-if="widget.type === 'chart'" :widget="widget" :refresh-key="refreshKey" :hide-title="appearance.titleShow" @empty-change="onEmptyChange" />
+      <WidgetTable v-else-if="widget.type === 'table'" :widget="widget" :refresh-key="refreshKey" :hide-title="appearance.titleShow" @empty-change="onEmptyChange" />
       <WidgetText v-else-if="widget.type === 'text'" :widget="widget" />
       <WidgetImage v-else-if="widget.type === 'image'" :widget="widget" />
-      <WidgetProgress v-else-if="widget.type === 'progress'" :widget="widget" :refresh-key="refreshKey" />
-      <WidgetKpiGrid v-else-if="widget.type === 'kpiGrid'" :widget="widget" :refresh-key="refreshKey" />
+      <WidgetProgress v-else-if="widget.type === 'progress'" :widget="widget" :refresh-key="refreshKey" @empty-change="onEmptyChange" />
+      <WidgetKpiGrid v-else-if="widget.type === 'kpiGrid'" :widget="widget" :refresh-key="refreshKey" @empty-change="onEmptyChange" />
       <WidgetIframe v-else-if="widget.type === 'iframe'" :widget="widget" />
-      <WidgetTable v-else :widget="widget" :refresh-key="refreshKey" :hide-title="appearance.titleShow" />
+      <WidgetTable v-else :widget="widget" :refresh-key="refreshKey" :hide-title="appearance.titleShow" @empty-change="onEmptyChange" />
     </div>
   </div>
 </template>

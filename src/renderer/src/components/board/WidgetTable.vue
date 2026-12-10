@@ -4,18 +4,23 @@
  * 分页（10/20/50）+ 卡内全局搜索 + 条件格式（数值 ≥ 阈值染黄/红，语义同 KPI）。
  * 全局搜索在前端 computed 预过滤（不依赖 PrimeVue filters API，版本兼容性稳）。
  */
-import { computed, ref, toRef } from 'vue'
+import { computed, ref, toRef, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { BoardWidget } from '@shared/types'
 import { useWidgetData } from './useWidgetData'
 import { formatCell } from '@shared/board-format'
+import { inferColumnTypes } from '@shared/column-type'
 import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
 import UiLoading from '@/ui/UiLoading.vue'
 import UiInput from '@/ui/UiInput.vue'
 
 const props = defineProps<{ widget: BoardWidget; refreshKey: number; hideTitle?: boolean }>()
+const emit = defineEmits<{ emptyChange: [empty: boolean] }>()
 const widget = toRef(props, 'widget')
-const { data, loading, error } = useWidgetData(widget, toRef(props, 'refreshKey'))
+const { t } = useI18n()
+const { data, loading, error, isEmpty } = useWidgetData(widget, toRef(props, 'refreshKey'))
+watch(isEmpty, (v) => emit('emptyChange', v), { immediate: true })
 
 const columns = computed(() => data.value?.columns ?? [])
 const rows = computed(() => data.value?.rows ?? [])
@@ -67,6 +72,21 @@ function isDateColumn(col: string): boolean {
   const sample = String(rows.value[0]?.[col] ?? '')
   return /\d{4}[-/]\d{1,2}/.test(sample) && !Number.isNaN(new Date(sample).getTime())
 }
+
+/* —— 列类型徽标（复用预览页 inferColumnTypes，同源口径） —— */
+const columnTypes = computed(() => inferColumnTypes(columns.value, rows.value))
+const TYPE_I18N: Record<string, string> = {
+  numeric: 'board.colNum',
+  temporal: 'board.colDate',
+  boolean: 'board.colBool',
+  text: 'board.colText'
+}
+function typeTag(col: string): string {
+  return t(TYPE_I18N[columnTypes.value[col] ?? 'text'] ?? '')
+}
+function isNumericType(col: string): boolean {
+  return columnTypes.value[col] === 'numeric'
+}
 </script>
 
 <template>
@@ -103,6 +123,8 @@ function isDateColumn(col: string): boolean {
       size="small"
       scrollable
       scroll-height="100%"
+      resizable-columns
+      column-resize-mode="fit"
       class="board-table min-h-0 flex-1"
       :pt="{ root: { style: { height: '100%' } } }"
       :paginator="filteredRows.length > 10"
@@ -111,7 +133,13 @@ function isDateColumn(col: string): boolean {
       :paginator-template="'RowsPerPageDropdown FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink'"
       data-pc-section="root"
     >
-      <Column v-for="col in columns" :key="col" :field="col" :header="col" sortable>
+      <Column v-for="col in columns" :key="col" :field="col" sortable :class="isNumericType(col) ? 'text-right' : ''">
+        <template #header>
+          <div class="flex min-w-0 items-center gap-1">
+            <span class="min-w-0 truncate" :title="col">{{ col }}</span>
+            <span class="board-col-tag flex-none">{{ typeTag(col) }}</span>
+          </div>
+        </template>
         <template #body="{ data: row }">
           <span class="tabular-nums" :class="cellTone(row[col])">{{ formatCell(row[col], props.widget.style, isDateColumn(col)) }}</span>
         </template>
@@ -123,6 +151,39 @@ function isDateColumn(col: string): boolean {
 <style scoped>
 .board-table :deep(.p-datatable-table-container) {
   height: 100%;
+}
+/* sticky 表头必须有不透明底：scrollable 模式下表头浮在行集上方，
+   透明背景会让滚动行从表头文字下穿过（视觉上「移动数据重叠」） */
+.board-table :deep(.p-datatable-thead > tr > th),
+.board-table :deep(.p-datatable-header-cell) {
+  background: var(--surface-panel);
+  border-bottom: 1px solid var(--border-default);
+}
+/* 列类型徽标：小描边 chip，跟数据源预览同语义 */
+.board-col-tag {
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border-default);
+  color: var(--text-tertiary, var(--text-secondary));
+  font-weight: 500;
+  white-space: nowrap;
+}
+/* 表头收缩链路：列名 truncate 生效 + 徽标/排序图标不换行 */
+.board-table :deep(.p-datatable-thead th) {
+  overflow: hidden;
+}
+.board-table :deep(.p-datatable-column-header-content) {
+  min-width: 0;
+  overflow: hidden;
+}
+.board-table :deep(.p-datatable-thead .p-datatable-sort-icon) {
+  flex: none;
+}
+/* 可调列宽的拖拽把手可见性 */
+.board-table :deep(.p-datatable-column-resizer) {
+  display: block;
 }
 .board-table :deep(th) {
   font-size: 11px;

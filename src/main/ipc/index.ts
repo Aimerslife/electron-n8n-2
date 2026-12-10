@@ -10,7 +10,7 @@ import { registerCustomNodeIpc } from './custom-node.ipc'
 import { registerHttpIpc } from './http.ipc'
 import { registerAiIpc } from './ai.ipc'
 import { registerChatSessionIpc } from './chat-session.ipc'
-import { registerReportIpc } from './report.ipc'
+import { registerReportDocIpc } from './reportdoc.ipc'
 import { mainLog } from '../utils/logger'
 
 /**
@@ -31,6 +31,6 @@ export function registerAllIpc(): void {
   registerHttpIpc()
   registerAiIpc()
   registerChatSessionIpc()
-  registerReportIpc()
+  registerReportDocIpc()
   mainLog.info('IPC 路由注册完成')
 }

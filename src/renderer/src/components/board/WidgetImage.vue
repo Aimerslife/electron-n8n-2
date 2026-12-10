@@ -9,6 +9,12 @@ const props = defineProps<{ widget: BoardWidget }>()
 
 const fit = computed(() => props.widget.imageFit ?? 'contain')
 const src = computed(() => (props.widget.src ?? '').trim())
+/** 圆角（缺省 8px）与 hairline 边框开关 */
+const imgStyle = computed(() => ({
+  objectFit: fit.value,
+  borderRadius: `${props.widget.imageRadius ?? 8}px`,
+  ...(props.widget.imageBorder ? { border: '1px solid var(--border-default)' } : {})
+}))
 const broken = ref(false)
 </script>
 
@@ -18,7 +24,7 @@ const broken = ref(false)
       v-if="src && !broken"
       :src="src"
       class="h-full w-full select-none"
-      :style="{ objectFit: fit }"
+      :style="imgStyle"
       alt=""
       draggable="false"
       @error="broken = true"

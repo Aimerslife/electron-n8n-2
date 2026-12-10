@@ -11,7 +11,8 @@
  * 真实实现不受影响：typecheck 与应用运行仍走原模块。
  */
 import { build } from 'esbuild'
-import { readdirSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /**
@@ -180,6 +181,25 @@ const stubDao = {
   }
 }
 
+/**
+ * 渲染层 `@/` 别名：tsconfig.web.json 的 paths 只在类型检查期生效，esbuild 不认。
+ * 测试用例按相对路径 import 渲染层模块时，模块内部的 `@/lib/...` 仍需解析，
+ * 这里把 `@/` 映射到 src/renderer/src 并补齐 .ts / .vue 扩展。
+ */
+const rendererRoot = fileURLToPath(new URL('../src/renderer/src/', import.meta.url))
+const aliasRenderer = {
+  name: 'alias-renderer-for-tests',
+  setup(b) {
+    b.onResolve({ filter: /^@\// }, (args) => {
+      const base = join(rendererRoot, args.path.slice(2))
+      for (const candidate of [base, `${base}.ts`, `${base}.vue`, join(base, 'index.ts')]) {
+        if (existsSync(candidate)) return { path: candidate }
+      }
+      return { path: base }
+    })
+  }
+}
+
 await build({
   entryPoints: testEntries,
   bundle: true,
@@ -188,7 +208,7 @@ await build({
   outdir: 'out',
   outExtension: { '.js': '.mjs' },
   alias: { '@shared': './src/shared' },
-  plugins: [stubBrowser, stubLogger, stubElectron, stubAiService, stubDao],
+  plugins: [aliasRenderer, stubBrowser, stubLogger, stubElectron, stubAiService, stubDao],
   // electron 不能留 external：留了就按原样 import，纯 node 下命名导出 SyntaxError
   // undici（sandbox/executors/http 的 fetch 实现）是纯 node cjs 包：external 走真包，
   // 打进 ESM bundle 会因 cjs 动态 require 直接崩（Dynamic require of node:assert）
