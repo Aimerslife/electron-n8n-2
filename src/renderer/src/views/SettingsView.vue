@@ -37,6 +37,7 @@ type Category =
   | 'playwright'
   | 'sandbox'
   | 'ai'
+  | 'feishu'
   | 'dataAgent'
   | 'env'
   | 'mcp'
@@ -50,6 +51,7 @@ const CATEGORIES: Array<{ key: Category; icon: IconName }> = [
   { key: 'playwright', icon: 'lock' },
   { key: 'sandbox', icon: 'code' },
   { key: 'ai', icon: 'sparkles' },
+  { key: 'feishu', icon: 'send' },
   { key: 'dataAgent', icon: 'database' },
   { key: 'env', icon: 'shield' },
   { key: 'mcp', icon: 'server' },
@@ -80,6 +82,14 @@ const themeItems = computed(() => [
   { value: 'light', label: t('settings.appearance.light'), icon: 'sun' as IconName },
   { value: 'dark', label: t('settings.appearance.dark'), icon: 'moon' as IconName },
   { value: 'chipGray', label: t('settings.appearance.chipGray'), icon: 'palette' as IconName }
+])
+
+/** 桌面提醒弹窗位置（工作区四角）：默认右下 = 历史行为 */
+const toastPositionItems = computed(() => [
+  { value: 'bottom-right', label: t('settings.appearance.posBottomRight') },
+  { value: 'bottom-left', label: t('settings.appearance.posBottomLeft') },
+  { value: 'top-right', label: t('settings.appearance.posTopRight') },
+  { value: 'top-left', label: t('settings.appearance.posTopLeft') }
 ])
 
 /**
@@ -191,6 +201,65 @@ async function testAi(): Promise<void> {
     aiTestResult.value = { ok: false, text: error instanceof Error ? error.message : String(error) }
   } finally {
     aiTesting.value = false
+  }
+}
+
+/* ---------------- 飞书应用机器人：私聊推个人（全局唯一凭据） ---------------- */
+
+const feishuEnabled = ref(false)
+const feishuAppId = ref('')
+const feishuSecretInput = ref('')
+const feishuSaving = ref(false)
+const feishuTesting = ref(false)
+const feishuTestResult = ref<{ ok: boolean; text: string } | null>(null)
+/** 渲染层只见密文有无（明文永不回显） */
+const feishuHasSecret = computed(() => Boolean(settings.settings?.feishuApp?.appSecretEnc))
+
+watch(active, (key) => {
+  if (key !== 'feishu') return
+  feishuEnabled.value = settings.settings?.feishuApp?.enabled ?? false
+  feishuAppId.value = settings.settings?.feishuApp?.appId ?? ''
+  feishuSecretInput.value = ''
+  feishuTestResult.value = null
+})
+
+/**
+ * 保存飞书应用机器人：App ID / 开关每次全量提交；
+ * Secret 走最小暴露（输入了新值才带 appSecret，留空 = 保持现有密文）。清除走专门按钮。
+ */
+async function saveFeishu(clearSecret = false): Promise<void> {
+  feishuSaving.value = true
+  try {
+    const feishuApp: Record<string, unknown> = {
+      enabled: feishuEnabled.value,
+      appId: feishuAppId.value.trim()
+    }
+    if (clearSecret) feishuApp.appSecret = ''
+    else if (feishuSecretInput.value.trim()) feishuApp.appSecret = feishuSecretInput.value.trim()
+    await settings.update({ feishuApp } as never)
+    feishuSecretInput.value = ''
+    ui.toast(t('settings.feishu.saved'), 'success')
+  } catch (error) {
+    ui.toast(t('settings.toast.saveFailed'), 'danger', error instanceof Error ? error.message : String(error))
+  } finally {
+    feishuSaving.value = false
+  }
+}
+
+/** 测试凭据：只验证能否换到 tenant_access_token，不发消息 */
+async function testFeishu(): Promise<void> {
+  if (feishuTesting.value) return
+  feishuTesting.value = true
+  feishuTestResult.value = null
+  try {
+    const r = await api.feishu.test({})
+    feishuTestResult.value = r.ok
+      ? { ok: true, text: t('settings.feishu.testOk', { ms: r.latencyMs }) }
+      : { ok: false, text: r.message || t('settings.feishu.testFail') }
+  } catch (error) {
+    feishuTestResult.value = { ok: false, text: error instanceof Error ? error.message : String(error) }
+  } finally {
+    feishuTesting.value = false
   }
 }
 
@@ -784,6 +853,30 @@ async function cancelKernelDownload(): Promise<void> {
               <code class="font-[var(--font-mono)] text-[11px] opacity-70">#efefef</code>
             </button>
           </div>
+          <!-- 运行弹窗：是否显示 + 弹出位置（与数据告警共用同一自绘 toast） -->
+          <div
+            class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[var(--pad-row)] py-[var(--pad-panel-md)]"
+          >
+            <div class="flex min-w-0 flex-col gap-[3px]">
+              <span class="text-[12px] font-500 text-1">{{ t('settings.appearance.runNotify') }}</span>
+              <span class="text-[11px] text-3">{{ t('settings.appearance.runNotifyHint') }}</span>
+            </div>
+            <UiToggle
+              :model-value="settings.settings.runNotify"
+              @update:model-value="patch('runNotify', $event)"
+            />
+          </div>
+          <UiField
+            :label="t('settings.appearance.runNotifyPosition')"
+            :hint="t('settings.appearance.runNotifyPositionHint')"
+          >
+            <UiSelect
+              block
+              :model-value="settings.settings.runNotifyPosition"
+              :options="toastPositionItems"
+              @update:model-value="patch('runNotifyPosition', $event)"
+            />
+          </UiField>
         </section>
 
         <!-- 存储位置 -->
@@ -907,18 +1000,6 @@ async function cancelKernelDownload(): Promise<void> {
               @update:model-value="patch('maxDownloadSizeMb', Number($event))"
             />
           </UiField>
-          <div
-            class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[var(--pad-row)] py-[var(--pad-panel-md)]"
-          >
-            <div class="flex min-w-0 flex-col gap-[3px]">
-              <span class="text-[12px] font-500 text-1">{{ t('settings.resource.runNotify') }}</span>
-              <span class="text-[11px] text-3">{{ t('settings.resource.runNotifyHint') }}</span>
-            </div>
-            <UiToggle
-              :model-value="settings.settings.runNotify"
-              @update:model-value="patch('runNotify', $event)"
-            />
-          </div>
         </section>
 
         <!-- Playwright -->
@@ -1156,6 +1237,70 @@ async function cancelKernelDownload(): Promise<void> {
             :class="aiTestResult.ok ? 'text-[var(--state-success-text)]' : 'text-[var(--state-danger-text)]'"
           >
             {{ aiTestResult.text }}
+          </p>
+        </section>
+
+        <!-- 飞书应用机器人：报告/告警/快照私聊推个人的统一凭据 -->
+        <section v-if="active === 'feishu'" class="flex max-w-[640px] flex-col gap-[18px]">
+          <h2 class="mb-[2px] text-[16px] font-600">{{ t('settings.feishu.title') }}</h2>
+          <p class="m-0 text-[12px] leading-[1.6] text-3">{{ t('settings.feishu.intro') }}</p>
+          <div
+            class="flex items-center justify-between gap-[16px] border border-hairline rounded-[var(--r-card)] bg-surface px-[var(--pad-row)] py-[var(--pad-panel-md)]"
+          >
+            <div class="flex min-w-0 flex-col gap-[2px]">
+              <span class="text-[12px] font-500 text-1">{{ t('settings.feishu.enabled') }}</span>
+              <span class="text-[11px] text-3">{{ t('settings.feishu.enabledHint') }}</span>
+            </div>
+            <UiToggle
+              v-model="feishuEnabled"
+              :label="t('settings.feishu.enabled')"
+              :disabled="feishuSaving"
+            />
+          </div>
+          <UiField :label="t('settings.feishu.appId')" :hint="t('settings.feishu.appIdHint')">
+            <UiInput v-model="feishuAppId" mono block :placeholder="t('settings.feishu.appIdPlaceholder')" />
+          </UiField>
+          <UiField :label="t('settings.feishu.appSecret')">
+            <div class="flex items-center gap-[8px]">
+              <UiInput
+                v-model="feishuSecretInput"
+                type="password"
+                block
+                :placeholder="
+                  feishuHasSecret ? t('settings.feishu.secretSetPlaceholder') : t('settings.feishu.secretPlaceholder')
+                "
+              />
+              <UiBadge :tone="feishuHasSecret ? 'success' : 'neutral'" size="sm">
+                {{ feishuHasSecret ? t('settings.feishu.secretConfigured') : t('settings.feishu.secretMissing') }}
+              </UiBadge>
+            </div>
+          </UiField>
+          <p class="m-0 text-[11px] leading-[1.6] text-3">{{ t('settings.feishu.encryptedHint') }}</p>
+          <p class="m-0 text-[11px] leading-[1.6] text-3">{{ t('settings.feishu.scopeHint') }}</p>
+          <div class="flex items-center gap-[8px]">
+            <UiButton variant="primary" size="sm" icon="check" :loading="feishuSaving" @click="saveFeishu()">
+              {{ t('settings.feishu.save') }}
+            </UiButton>
+            <UiButton variant="secondary" size="sm" :loading="feishuTesting" @click="testFeishu">
+              {{ t('settings.feishu.test') }}
+            </UiButton>
+            <UiButton
+              v-if="feishuHasSecret"
+              variant="danger"
+              size="sm"
+              icon="eraser"
+              :loading="feishuSaving"
+              @click="saveFeishu(true)"
+            >
+              {{ t('settings.feishu.clearSecret') }}
+            </UiButton>
+          </div>
+          <p
+            v-if="feishuTestResult"
+            class="m-0 font-[var(--font-mono)] text-[11px] leading-[1.6]"
+            :class="feishuTestResult.ok ? 'text-[var(--state-success-text)]' : 'text-[var(--state-danger-text)]'"
+          >
+            {{ feishuTestResult.text }}
           </p>
         </section>
 

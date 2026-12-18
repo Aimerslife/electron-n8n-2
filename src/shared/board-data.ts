@@ -27,11 +27,41 @@ export function toNumber(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
-/** 简单包含匹配过滤（多条件 AND）；key 缺失的行视为不匹配 */
-export function filterRows(rows: Row[], filters: WidgetBind['filters']): Row[] {
-  if (!filters?.length) return rows
+/** 列名探测的采样行数：大表只扫前若干行，避免逐行取键 */
+const SCHEMA_SAMPLE_ROWS = 50
+
+function sampleColumns(rows: Row[]): Set<string> {
+  const columns = new Set<string>()
+  const limit = Math.min(rows.length, SCHEMA_SAMPLE_ROWS)
+  for (let i = 0; i < limit; i++) {
+    const row = rows[i]
+    if (!row) continue
+    for (const key of Object.keys(row)) columns.add(key)
+  }
+  return columns
+}
+
+/**
+ * 简单包含匹配过滤（多条件 AND）。
+ *
+ * 缺列语义：默认忽略「行集里根本没有这一列」的筛选条件 —— 板级筛选器与图表交叉筛选
+ * 是整块看板共享的，某张卡只绑了别的字段时，不能因为该列不存在就把它的数据整卡清空。
+ * strict=true 走旧口径（缺列即不匹配），给调用方显式指定字段的场景（数据工具脚本）。
+ */
+export function filterRows(
+  rows: Row[],
+  filters: WidgetBind['filters'],
+  options?: { strict?: boolean }
+): Row[] {
+  if (!filters?.length || !rows.length) return rows
+  let active = filters
+  if (!options?.strict) {
+    const columns = sampleColumns(rows)
+    active = filters.filter(({ key }) => columns.has(key))
+  }
+  if (!active.length) return rows
   return rows.filter((row) =>
-    filters.every(({ key, value }) => String(row[key] ?? '').includes(value))
+    active.every(({ key, value }) => String(row[key] ?? '').includes(value))
   )
 }
 

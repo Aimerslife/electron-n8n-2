@@ -402,7 +402,9 @@ export async function executeDataTool(
         if (denied) return denied
         const source = ctx.allowed.get(id)!
         const all = await datasetOf(ctx, id)
-        const filtered = filterRows(all, filtersArg(args))
+        // 工具里的 filters 由模型显式拼出：保持旧口径（缺列即不匹配），
+        // 不启用看板那套「缺列自动忽略」——否则字段名写错会静默返回全量行。
+        const filtered = filterRows(all, filtersArg(args), { strict: true })
         const available = deriveColumns(filtered)
         const wanted = strListArg(args, 'columns').filter((key) => available.includes(key))
         const columns = wanted.length ? wanted : available
@@ -436,7 +438,9 @@ export async function executeDataTool(
         if (denied) return denied
         const source = ctx.allowed.get(id)!
         const all = await datasetOf(ctx, id)
-        const filtered = filterRows(all, filtersArg(args))
+        // 工具里的 filters 由模型显式拼出：保持旧口径（缺列即不匹配），
+        // 不启用看板那套「缺列自动忽略」——否则字段名写错会静默返回全量行。
+        const filtered = filterRows(all, filtersArg(args), { strict: true })
         const available = deriveColumns(filtered)
         const category = strArg(args, 'category')
         const values = strListArg(args, 'values').filter((key) => available.includes(key))

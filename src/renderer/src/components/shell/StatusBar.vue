@@ -67,6 +67,13 @@ const memoryText = computed(() => {
       <span class="inline-flex items-center gap-[var(--pad-chip)] whitespace-nowrap tabular">
         Playwright {{ settings.appInfo?.playwrightVersion ?? '—' }}
       </span>
+      <span
+        class="inline-flex items-center gap-[var(--pad-chip)] whitespace-nowrap font-500 tabular text-body"
+        :title="`FlowPilot v${settings.appInfo?.appVersion ?? '—'}`"
+      >
+        <UiIcon name="ethereum" />
+        <span>v{{ settings.appInfo?.appVersion ?? '—' }}</span>
+      </span>
     </div>
   </footer>
 </template>

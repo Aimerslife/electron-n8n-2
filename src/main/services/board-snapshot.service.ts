@@ -9,11 +9,12 @@
  * webhook 发不了图片（image_key 上传需要应用凭证，自建机器人没有），数值摘要反而是
  * 手机上一眼能读完的形态。
  */
-import type { BoardWidget } from '@shared/types'
+import type { BoardWidget, ReportPushTarget } from '@shared/types'
 import { kpiValueOf } from '@shared/board-data'
 import { dashboardDao } from '../store/dao/dashboard.dao'
 import { runBoardQuery } from './dashboard.service'
 import { pushWebhook } from './reportdoc.service'
+import { sendCardToTargets } from './feishu-app.service'
 import { nextOccurrence } from './scheduler.service'
 import { mainLog } from '../utils/logger'
 
@@ -26,28 +27,40 @@ const ROWS_PER_CARD = 3
 interface SnapshotEntry {
   boardId: string
   boardName: string
-  webhookUrl: string
+  /** 群 webhook（与私聊接收人可同时配置，至少一个存在才会被收集） */
+  webhookUrl?: string
+  /** 飞书私聊接收人 */
+  targets?: ReportPushTarget[]
   cronExpr: string
   widgets: BoardWidget[]
 }
 
-/** 展开所有启用快照推送的看板 */
+function hasTargets(targets: ReportPushTarget[] | undefined): boolean {
+  return (targets ?? []).some((t) => t.enabled !== false && t.openId.trim())
+}
+
+/** 展开所有启用快照推送的看板（webhook 或私聊接收人至少配一个） */
 function collectSnapshotBoards(): SnapshotEntry[] {
   const out: SnapshotEntry[] = []
   for (const board of dashboardDao.list()) {
-    let layout: { widgets?: BoardWidget[]; snapshot?: { webhookUrl?: string; cronExpr?: string; enabled?: boolean } } = {}
+    let layout: {
+      widgets?: BoardWidget[]
+      snapshot?: { webhookUrl?: string; targets?: ReportPushTarget[]; cronExpr?: string; enabled?: boolean }
+    } = {}
     try {
       layout = JSON.parse(board.layoutJson) as typeof layout
     } catch {
       continue
     }
     const snapshot = layout.snapshot
-    if (!snapshot?.enabled || !snapshot.webhookUrl?.trim() || !snapshot.cronExpr?.trim()) continue
+    if (!snapshot?.enabled || !snapshot.cronExpr?.trim()) continue
+    if (!snapshot.webhookUrl?.trim() && !hasTargets(snapshot.targets)) continue
     const widgets = (layout.widgets ?? []).filter((w) => DATA_TYPES.has(w.type))
     out.push({
       boardId: board.id,
       boardName: board.name,
-      webhookUrl: snapshot.webhookUrl.trim(),
+      webhookUrl: snapshot.webhookUrl?.trim() || undefined,
+      targets: snapshot.targets,
       cronExpr: snapshot.cronExpr.trim(),
       widgets
     })
@@ -107,12 +120,23 @@ function scheduleKey(entry: SnapshotEntry): string {
 
 async function pushSnapshot(entry: SnapshotEntry): Promise<void> {
   const markdown = await buildSnapshotMarkdown(entry)
-  const result = await pushWebhook(entry.webhookUrl, markdown, `📊 看板快照：${entry.boardName}`, 'blue')
-  if (!result.ok) {
-    mainLog.warn('看板快照推送失败', { board: entry.boardName, error: result.message })
-  } else {
-    mainLog.info('看板快照已推送', { board: entry.boardName })
+  const title = `📊 看板快照：${entry.boardName}`
+  let ok = true
+  if (entry.webhookUrl) {
+    const result = await pushWebhook(entry.webhookUrl, markdown, title, 'blue')
+    if (!result.ok) {
+      ok = false
+      mainLog.warn('看板快照群推送失败', { board: entry.boardName, error: result.message })
+    }
   }
+  const results = await sendCardToTargets(entry.targets, title, markdown, 'blue')
+  for (const r of results) {
+    if (!r.ok) {
+      ok = false
+      mainLog.warn('看板快照私聊推送失败', { board: entry.boardName, target: r.name, error: r.message })
+    }
+  }
+  if (ok) mainLog.info('看板快照已推送', { board: entry.boardName })
 }
 
 /** scheduler tick 调用：全部快照快扫（到点才真实取数推送，未到点零成本） */
@@ -139,32 +163,52 @@ export async function tickBoardSnapshots(): Promise<void> {
 
 /**
  * 快照测试（配置弹窗「立即推送」按钮）：按落库配置立即取数推一次，不碰排期状态。
- * 测试不要求开关已打开（先测通再启用更顺手），但 webhook 必须已保存落库。
+ * 测试不要求开关已打开（先测通再启用更顺手），但至少要有群 webhook 或私聊接收人已保存落库。
  */
 export async function testBoardSnapshot(boardId: string): Promise<{ ok: boolean; message: string }> {
   const row = dashboardDao.get(boardId)
   if (!row) return { ok: false, message: '看板不存在' }
-  let layout: { name?: string; widgets?: BoardWidget[]; snapshot?: { webhookUrl?: string; cronExpr?: string } } = {}
+  let layout: {
+    name?: string
+    widgets?: BoardWidget[]
+    snapshot?: { webhookUrl?: string; targets?: ReportPushTarget[]; cronExpr?: string }
+  } = {}
   try {
     layout = JSON.parse(row.layoutJson) as typeof layout
   } catch {
     return { ok: false, message: '看板配置损坏，无法推送' }
   }
   const webhookUrl = layout.snapshot?.webhookUrl?.trim()
-  if (!webhookUrl) return { ok: false, message: '请先填写飞书 Webhook 并保存看板' }
+  const targets = layout.snapshot?.targets
+  if (!webhookUrl && !hasTargets(targets)) return { ok: false, message: '请先填写飞书 Webhook 或私聊接收人并保存看板' }
   const entry: SnapshotEntry = {
     boardId,
     boardName: row.name,
-    webhookUrl,
+    webhookUrl: webhookUrl || undefined,
+    targets,
     cronExpr: layout.snapshot?.cronExpr?.trim() ?? '',
     widgets: (layout.widgets ?? []).filter((w) => DATA_TYPES.has(w.type))
   }
   try {
     const markdown = await buildSnapshotMarkdown(entry)
-    const result = await pushWebhook(entry.webhookUrl, markdown, `📊 看板快照：${entry.boardName}`, 'blue')
-    return result.ok
-      ? { ok: true, message: `已推送（${entry.widgets.length} 张数据卡）` }
-      : { ok: false, message: `推送失败：${result.message}` }
+    const title = `📊 看板快照：${entry.boardName}`
+    const parts: string[] = []
+    let allOk = true
+    if (entry.webhookUrl) {
+      const result = await pushWebhook(entry.webhookUrl, markdown, title, 'blue')
+      allOk = allOk && result.ok
+      parts.push(result.ok ? '群 webhook 成功' : `群 webhook 失败：${result.message}`)
+    }
+    if (hasTargets(entry.targets)) {
+      const results = await sendCardToTargets(entry.targets, title, markdown, 'blue')
+      const okCount = results.filter((r) => r.ok).length
+      const failNames = results.filter((r) => !r.ok).map((r) => r.name)
+      allOk = allOk && okCount === results.length
+      parts.push(`私聊 ${okCount}/${results.length} 成功${failNames.length ? `（失败：${failNames.join('、')}）` : ''}`)
+    }
+    return allOk
+      ? { ok: true, message: `已推送（${entry.widgets.length} 张数据卡）；${parts.join('；')}` }
+      : { ok: false, message: `推送失败：${parts.join('；')}` }
   } catch (error) {
     return { ok: false, message: `推送失败：${error instanceof Error ? error.message : String(error)}` }
   }

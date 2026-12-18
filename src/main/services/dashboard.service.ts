@@ -12,7 +12,12 @@ import { BOARD_QUERY_ROW_LIMIT, extractRows, stringifyRows } from './board-rows'
 import { boardQueryViaWorker } from './tabular-client'
 import { dashboardDao, type DashboardRow } from '../store/dao/dashboard.dao'
 import { runDao } from '../store/dao/run.dao'
-import { readPayload, readDataSourceById, expandViewSource } from './datasource.service'
+import {
+  readPayload,
+  readDataSourceById,
+  expandViewSource,
+  dataSourcePasswordOf
+} from './datasource.service'
 import { dataSourceDao } from '../store/dao/datasource.dao'
 import { newId, nowIso } from '../utils/id'
 
@@ -77,6 +82,8 @@ export function updateDashboard(input: {
     refreshSec: input.refreshSec,
     updatedAt: nowIso()
   })
+  // 看板保存后卡片配置/数据源引用可能变了，缓存里的旧结果立即作废
+  invalidateBoardQueryCache()
   return toDashboard(dashboardDao.get(input.id)!)
 }
 
@@ -160,6 +167,9 @@ export async function runBoardQuery(request: BoardQueryRequest): Promise<BoardRe
     const source = dataSourceDao.get(id)
     if (!source) throw new Error(`数据源不存在：${id}`)
     const config = JSON.parse(source.configJson) as Record<string, unknown>
+    // WebDAV / API Basic 等需要密码的连接器：与 readDataSourceById 走同一套解密口径，
+    // 这里漏传会静默 401（卡片报错但数据源页连接测试是通的）
+    const password = dataSourcePasswordOf(source.type, source.secret)
 
     // join 右侧行集主进程预读一次：worker 快路径结构化克隆下发、同步回退路径直接复用，
     // 两条路径共享同一次读取（连接器只读门禁 / 密码 / maxRows 上限全部继承）。
@@ -175,7 +185,7 @@ export async function runBoardQuery(request: BoardQueryRequest): Promise<BoardRe
     if (TABULAR_SOURCE_TYPES.has(source.type)) {
       try {
         const viaWorker = await boardQueryViaWorker(
-          { type: source.type as 'file' | 'webdav', config, password: '' },
+          { type: source.type as 'file' | 'webdav', config, password },
           request,
           joinPayload
         )
@@ -217,6 +227,7 @@ export async function runBoardQuery(request: BoardQueryRequest): Promise<BoardRe
       const result = await readPayload({
         type: source.type as Parameters<typeof readPayload>[0]['type'],
         config,
+        password,
         maxRows
       })
       value = result.value

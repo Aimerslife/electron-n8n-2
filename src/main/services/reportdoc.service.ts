@@ -19,6 +19,7 @@ import type {
   ReportDoc,
   ReportDocRun,
   ReportDocSummary,
+  ReportPushTarget,
   SectionDoc,
   WidgetBind,
   WidgetQuery
@@ -29,6 +30,8 @@ import { reportDocDao } from '../store/dao/reportdoc.dao'
 import { getDb } from '../store/db'
 import { runBoardQuery } from './dashboard.service'
 import { aiConfigured, chatCompletion, type ChatMessage } from './ai.service'
+import { buildFeishuCard, feishuAppConfigured, sendCardToTargets, sendMediaToTargets, type FeishuOutboundMedia } from './feishu-app.service'
+import { inlineEcharts, renderReportHtml, renderReportImage, renderReportPdf } from './report-render.service'
 import { nextOccurrence } from './scheduler.service'
 import { columnDigest, profileColumns, type ColumnProfile } from './board-generate.service'
 import { getDataSource, previewDataSource } from './datasource.service'
@@ -44,6 +47,10 @@ const AI_TIMEOUT_MS = 90_000
 
 interface DocChannels {
   webhookUrl?: string
+  /** 飞书私聊接收人（应用机器人统一凭据 + 各自 open_id） */
+  targets?: ReportPushTarget[]
+  /** 推送形式（缺省 card；image/pdf/html 只影响私聊，群 webhook 仍发卡片） */
+  format?: 'card' | 'image' | 'pdf' | 'html'
 }
 
 function toSummary(row: ReportDocRow): ReportDocSummary {
@@ -434,19 +441,7 @@ export async function pushWebhook(url: string, markdown: string, title: string, 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         msg_type: 'interactive',
-        card: {
-          config: { wide_screen_mode: true },
-          header: {
-            template: headerTemplate,
-            title: { tag: 'plain_text', content: title }
-          },
-          elements: [
-            {
-              tag: 'div',
-              text: { tag: 'lark_md', content: markdown.slice(0, 9000) }
-            }
-          ]
-        }
+        card: buildFeishuCard(title, markdown, headerTemplate)
       }),
       headersTimeout: 15_000,
       bodyTimeout: 15_000
@@ -480,6 +475,89 @@ export async function testWebhook(url: string): Promise<{ ok: boolean; message: 
     'FlowPilot 报告通道测试'
   )
   return { ...result, latencyMs: Date.now() - startedAt }
+}
+
+/** 文件名安全化（临时附件名用；与导出对话框同款） */
+function safeFileName(name: string): string {
+  return (name || 'report').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 80)
+}
+
+/** 渲染推送附件：图片 = 整页长图；pdf = 报告 PDF；html = 自包含交互 HTML */
+async function buildPushMedia(
+  doc: ReportDocSummary,
+  format: 'image' | 'pdf' | 'html'
+): Promise<FeishuOutboundMedia> {
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+  const base = `${safeFileName(doc.name)}-${stamp}`
+  if (format === 'image') {
+    const buffer = await renderReportImage(doc)
+    // 超长报告截图会退化为 JPEG，扩展名按 PNG 魔数判定（飞书按 MIME 校验）
+    const isPng = buffer[0] === 0x89 && buffer[1] === 0x50
+    return { kind: 'image', buffer, fileName: `${base}.${isPng ? 'png' : 'jpg'}` }
+  }
+  if (format === 'pdf') {
+    return { kind: 'pdf', buffer: await renderReportPdf(doc), fileName: `${base}.pdf` }
+  }
+  // HTML 附件必须内联 echarts：对方下载后离线打开也要有可交互图表
+  return { kind: 'html', buffer: Buffer.from(inlineEcharts(await renderReportHtml(doc)), 'utf8'), fileName: `${base}.html` }
+}
+
+/**
+ * 统一投递：群 webhook + 飞书私聊逐人（各自独立成败，一个失败不影响其它渠道）。
+ * 群 webhook 只支持卡片（飞书自定义机器人没有文件消息）；私聊按 channels.format
+ * 发卡片 / 整页图片 / PDF 附件 / HTML 附件，附件渲染或上传失败时降级回卡片。
+ * 私聊结果逐条入留档（channel='feishu'，message 前缀接收人名），
+ * 便于推送历史里直接看出「谁收到了 / 谁没收」。
+ */
+async function deliverPush(
+  doc: ReportDocSummary,
+  markdown: string,
+  title: string,
+  headerTemplate = 'blue'
+): Promise<ReportDocRun['pushes']> {
+  const channels = doc.channels
+  const pushes: ReportDocRun['pushes'] = []
+  const webhookUrl = channels.webhookUrl?.trim()
+  if (webhookUrl) {
+    const result = await pushWebhook(webhookUrl, markdown, title, headerTemplate)
+    pushes.push({ channel: 'webhook', ...result, at: nowIso() })
+  }
+
+  const format = channels.format ?? 'card'
+  const mediaTargets = (channels.targets ?? []).filter((t) => t.enabled !== false && t.openId.trim())
+  // 只有「选了非卡片形式 + 有私聊接收人 + 应用机器人可用」才走附件链路；
+  // 其余情形保持原来的卡片语义（含「未配置」的明确报错）
+  let results: Array<{ name: string; ok: boolean; message: string }>
+  if (format === 'card' || !mediaTargets.length || !feishuAppConfigured()) {
+    results = await sendCardToTargets(channels.targets, title, markdown, headerTemplate)
+  } else {
+    try {
+      const media = await buildPushMedia(doc, format)
+      results = await sendMediaToTargets(channels.targets, media, { title, markdown, headerTemplate })
+    } catch (error) {
+      // 报告渲染失败不该让用户一无所获：降级发卡片并注明原因。
+      // ok 保持 false —— 用户选了附件形式却没收到附件，不能报成功。
+      const reason = error instanceof Error ? error.message : String(error)
+      const fallback = await sendCardToTargets(channels.targets, title, markdown, headerTemplate)
+      results = fallback.map((r) => ({
+        name: r.name,
+        ok: false,
+        message: r.ok
+          ? `报告渲染失败（${reason}）；已降级为卡片送达`
+          : `报告渲染失败（${reason}）；卡片也未送达：${r.message}`
+      }))
+    }
+  }
+  for (const r of results) {
+    pushes.push({ channel: 'feishu', ok: r.ok, message: `${r.name}：${r.message}`, at: nowIso() })
+  }
+  return pushes
+}
+
+/** 是否至少配置了一个推送对象（webhook 或启用的私聊接收人） */
+function hasAnyChannel(channels: DocChannels): boolean {
+  if (channels.webhookUrl?.trim()) return true
+  return (channels.targets ?? []).some((t) => t.enabled !== false && t.openId.trim())
 }
 
 /* ------------------------------------------------------------------ */
@@ -564,15 +642,21 @@ export async function generateDocRun(reportDocId: string, trigger: 'manual' | 'c
       }
     }
 
-    // 3. 推送
-    const pushes: ReportDocRun['pushes'] = []
-    const webhookUrl = doc.channels.webhookUrl?.trim()
-    if (webhookUrl) {
-      const result = await pushWebhook(webhookUrl, markdown, `📊 ${doc.name}`)
-      pushes.push({ channel: 'webhook', ...result, at: nowIso() })
-    }
+    // 3. 推送（群 webhook + 飞书私聊逐人，各自独立成败）
+    // 附件（图片/PDF/HTML）用带本次 AI 结论快照的文档构建，保证与 markdown/留档一致
+    const pushes = await deliverPush(
+      { ...doc, doc: { ...doc.doc, sections: withRunConclusions(doc, sectionSnapshots) } },
+      markdown,
+      `📊 ${doc.name}`
+    )
     if (!pushes.length) {
-      pushes.push({ channel: 'webhook', ok: true, message: '未配置推送渠道，已保存到推送历史', at: nowIso() })
+      // 没有接收人 ≠ 推送成功：明确报错语义，否则用户只看到「成功」却什么都没收到
+      pushes.push({
+        channel: 'webhook',
+        ok: false,
+        message: '未配置推送接收人（群 webhook 或飞书私聊），本次只生成留档未发送；请到报告设置里添加接收人',
+        at: nowIso()
+      })
     }
 
     // 4. 留档终态
@@ -618,6 +702,17 @@ function pruneRuns(reportDocId: string): void {
   }
 }
 
+/** 用本次运行的结论快照替换章节结论（附件导出与 markdown 同源，避免用库里旧结论） */
+function withRunConclusions(
+  doc: ReportDocSummary,
+  snapshots: ReportDocRun['sections']
+): SectionDoc[] {
+  return doc.doc.sections.map((section, sIdx) => {
+    const snapshot = snapshots[sIdx]
+    return snapshot ? { ...section, conclusions: snapshot.conclusions } : section
+  })
+}
+
 /** 重推历史运行：把已生成的 markdown 按当前渠道再发一遍（不改状态，只追加推送记录） */
 export async function repushDocRun(runId: string): Promise<ReportDocRun> {
   const run = reportDocDao.getRun(runId)
@@ -626,12 +721,22 @@ export async function repushDocRun(runId: string): Promise<ReportDocRun> {
   const row = reportDocDao.get(run.reportDocId)
   if (!row) throw new Error(`报告文档不存在：${run.reportDocId}`)
   const doc = toSummary(row)
-  const webhookUrl = doc.channels.webhookUrl?.trim()
-  if (!webhookUrl) throw new Error('该报告未配置飞书 webhook 渠道，无法推送')
-  const result = await pushWebhook(webhookUrl, run.markdown, `📊 ${doc.name}`)
+  if (!hasAnyChannel(doc.channels)) throw new Error('该报告未配置推送渠道（飞书群 webhook 或私聊接收人），无法推送')
+  // 附件用留档里的章节结论重建（markdown 就是那次运行生成的），重推内容与历史一致
+  let snapshots: ReportDocRun['sections'] = []
+  try {
+    snapshots = JSON.parse(run.sectionsJson || '[]') as ReportDocRun['sections']
+  } catch {
+    snapshots = []
+  }
+  const results = await deliverPush(
+    { ...doc, doc: { ...doc.doc, sections: withRunConclusions(doc, snapshots) } },
+    run.markdown,
+    `📊 ${doc.name}`
+  )
   const pushes: ReportDocRun['pushes'] = [
     ...(run.pushesJson ? (JSON.parse(run.pushesJson) as ReportDocRun['pushes']) : []),
-    { channel: 'webhook', ...result, at: nowIso() }
+    ...results
   ]
   reportDocDao.updateRun(runId, { pushesJson: JSON.stringify(pushes) })
   const updated = reportDocDao.getRun(runId)

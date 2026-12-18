@@ -87,6 +87,21 @@ function typeTag(col: string): string {
 function isNumericType(col: string): boolean {
   return columnTypes.value[col] === 'numeric'
 }
+
+/** 表格排版（style.table*）：以 CSS 变量下发给 :deep 规则，未配时各变量回落原值 */
+const tableVars = computed(() => {
+  const s = props.widget.style
+  const vars: Record<string, string> = {}
+  if (s.tableHeaderSize && s.tableHeaderSize > 0) vars['--tbl-head-size'] = `${s.tableHeaderSize}px`
+  if (s.tableHeaderColor) vars['--tbl-head-color'] = s.tableHeaderColor
+  if (s.tableHeaderBg) vars['--tbl-head-bg'] = s.tableHeaderBg
+  if (s.tableCellSize && s.tableCellSize > 0) vars['--tbl-cell-size'] = `${s.tableCellSize}px`
+  if (s.tableDensity) {
+    vars['--tbl-cell-pad'] = s.tableDensity === 'compact' ? '2px 6px' : s.tableDensity === 'relaxed' ? '10px 12px' : '6px 8px'
+  }
+  if (s.tableZebra) vars['--tbl-zebra-bg'] = 'var(--surface-chip)'
+  return vars
+})
 </script>
 
 <template>
@@ -126,6 +141,7 @@ function isNumericType(col: string): boolean {
       resizable-columns
       column-resize-mode="fit"
       class="board-table min-h-0 flex-1"
+      :style="tableVars"
       :pt="{ root: { style: { height: '100%' } } }"
       :paginator="filteredRows.length > 10"
       :rows="10"
@@ -156,7 +172,7 @@ function isNumericType(col: string): boolean {
    透明背景会让滚动行从表头文字下穿过（视觉上「移动数据重叠」） */
 .board-table :deep(.p-datatable-thead > tr > th),
 .board-table :deep(.p-datatable-header-cell) {
-  background: var(--surface-panel);
+  background: var(--tbl-head-bg, var(--surface-panel));
   border-bottom: 1px solid var(--border-default);
 }
 /* 列类型徽标：小描边 chip，跟数据源预览同语义 */
@@ -185,17 +201,25 @@ function isNumericType(col: string): boolean {
 .board-table :deep(.p-datatable-column-resizer) {
   display: block;
 }
-.board-table :deep(th) {
-  font-size: 11px;
-  color: var(--text-secondary);
+/* 特异度必须压过 PrimeVue 的 .p-datatable-sm .p-datatable-tbody > tr > td（0,2,3）：
+   主题是运行时注入、源码顺序在我之后，权重相同就会被压回去（实测字号/行高密度失效）。
+   .board-table 与 .p-datatable 都挂在根元素上，多加一个类即可稳赢（0,3,3）。 */
+.board-table.p-datatable :deep(.p-datatable-thead > tr > th) {
+  font-size: var(--tbl-head-size, 11px);
+  color: var(--tbl-head-color, var(--text-secondary));
   white-space: nowrap;
 }
-.board-table :deep(td) {
-  font-size: 12px;
+.board-table.p-datatable :deep(.p-datatable-tbody > tr > td) {
+  font-size: var(--tbl-cell-size, 12px);
+  padding: var(--tbl-cell-pad, 6px 8px);
   white-space: nowrap;
   max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 斑马纹：只染偶数行（表头与首行不动，避免与 hover 高亮打架） */
+.board-table :deep(.p-datatable-tbody > tr:nth-child(even)) {
+  background: var(--tbl-zebra-bg, transparent);
 }
 /* 分页器紧凑化（卡片内空间有限） */
 .board-table :deep(.p-paginator) {

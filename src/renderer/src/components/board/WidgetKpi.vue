@@ -85,6 +85,23 @@ const tone = computed(() => {
   if (warn !== undefined && raw >= warn) return 'is-warn'
   return ''
 })
+
+/** 主数值字号/颜色（style.valueSize / valueColor；未配走原 clamp 与主题色） */
+const valueStyle = computed(() => {
+  const s = props.widget.style
+  const style: Record<string, string> = {}
+  if (s.valueSize && s.valueSize > 0) style.fontSize = `${s.valueSize}px`
+  // 阈值配色优先于自定义色：红黄是语义信号，不能被一次调色盖掉
+  if (s.valueColor && !tone.value) style.color = s.valueColor
+  return style
+})
+
+/** 辅助行字号（对比/目标/迷你指标；缺省 11px） */
+const auxStyle = computed(() =>
+  props.widget.style.labelSize && props.widget.style.labelSize > 0
+    ? { fontSize: `${props.widget.style.labelSize}px` }
+    : {}
+)
 </script>
 
 <template>
@@ -93,22 +110,22 @@ const tone = computed(() => {
     <div v-if="loading" class="mt-1"><UiLoading :size="16" /></div>
     <div v-else-if="error" class="mt-1 text-xs" style="color: var(--state-danger)">{{ error }}</div>
     <div v-else class="mt-1 flex items-baseline gap-1">
-      <span class="kpi-value truncate font-bold tabular-nums">{{ display }}</span>
+      <span class="kpi-value truncate font-bold tabular-nums" :style="valueStyle">{{ display }}</span>
       <span v-if="widget.style.unit" class="kpi-unit text-xs font-medium">{{ widget.style.unit }}</span>
     </div>
-    <div v-if="compare && !loading && !error" class="kpi-compare mt-0.5 flex items-center gap-1 text-[11px]">
+    <div v-if="compare && !loading && !error" class="kpi-compare mt-0.5 flex items-center gap-1 text-[11px]" :style="auxStyle">
       <span class="kpi-compare-badge font-semibold" :class="compareInverted ? (compareTone === 'is-up' ? 'is-down' : compareTone === 'is-down' ? 'is-up' : '') : compareTone">
         {{ compareArrow }} {{ compareText }}
       </span>
       <span class="truncate" style="color: var(--text-secondary)">{{ widget.style.compare === 'yoy' ? '同比' : '环比' }}</span>
     </div>
     <!-- 目标达成率：实际/目标 + 达成 % -->
-    <div v-if="targetInfo && !loading && !error" class="kpi-target mt-0.5 flex items-center gap-1 text-[11px]">
+    <div v-if="targetInfo && !loading && !error" class="kpi-target mt-0.5 flex items-center gap-1 text-[11px]" :style="auxStyle">
       <span style="color: var(--text-secondary)">{{ t('board.targetOf', { target: formatMetric(targetInfo.target, props.widget.style) }) }}</span>
       <span class="kpi-target-pct font-semibold">{{ targetInfo.text }}</span>
     </div>
     <!-- 副指标行：主数下方一排 label+值 小字 -->
-    <div v-if="miniItems.length && !loading && !error" class="kpi-minis mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+    <div v-if="miniItems.length && !loading && !error" class="kpi-minis mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]" :style="auxStyle">
       <span v-for="it in miniItems" :key="it.label" class="kpi-mini inline-flex items-baseline gap-0.5">
         <span style="color: var(--text-tertiary, var(--text-secondary))">{{ it.label }}</span>
         <span class="font-semibold tabular-nums" style="color: var(--text-secondary)">{{ it.text }}{{ it.unit }}</span>

@@ -8,6 +8,7 @@ import {
   zClipboardWrite,
   zEnvRename,
   zEnvSet,
+  zFeishuTest,
   zPathPayload,
   zSettingPatch,
   zUrlPayload
@@ -16,6 +17,7 @@ import { handle } from './handle'
 import { getAppInfo, getWorkspaceStats } from '../services/info.service'
 import { getSettings, resetSettings, updateSettings } from '../services/config.service'
 import { encryptApiKey } from '../services/ai.service'
+import { encryptAppSecret, resetFeishuTokenCache, testFeishuApp } from '../services/feishu-app.service'
 import { updaterService } from '../services/updater.service'
 import { clearGlobalEnvVars, listGlobalEnvVars, renameGlobalEnvVar, setGlobalEnvVar } from '../services/env-vars.service'
 import { mcpService } from '../services/mcp.service'
@@ -77,7 +79,20 @@ function normalizeSettingsPatch(
     : opts.dropSecrets
       ? { ...current.mcp, token: '' }
       : current.mcp
-  return { ...patch, ai, mcp }
+  const feishuApp = patch.feishuApp
+    ? {
+        enabled: patch.feishuApp.enabled ?? current.feishuApp.enabled,
+        appId: patch.feishuApp.appId ?? current.feishuApp.appId,
+        // 明文 appSecret 只在这一刻存在：加密后写 appSecretEnc；空串 = 清除
+        appSecretEnc:
+          patch.feishuApp.appSecret === undefined
+            ? current.feishuApp.appSecretEnc
+            : encryptAppSecret(patch.feishuApp.appSecret)
+      }
+    : opts.dropSecrets
+      ? { ...current.feishuApp, appSecretEnc: '' }
+      : current.feishuApp
+  return { ...patch, ai, mcp, feishuApp }
 }
 
 function currentWindow(): BrowserWindow | null {
@@ -206,6 +221,8 @@ export function registerAppIpc(): void {
   handle(CH.setting.update, (patch) => {
     const next = updateSettings(normalizeSettingsPatch(patch))
     mcpService.applySettings(next)
+    // 凭据/开关可能变了：丢弃进程内飞书令牌，下一次发送用新凭据换
+    resetFeishuTokenCache()
     return getSettings()
   }, zSettingPatch)
   // 重置偏好设置时连全局变量一起清空（与 AI 密钥随 clear() 归零的语义一致）
@@ -213,6 +230,7 @@ export function registerAppIpc(): void {
     clearGlobalEnvVars()
     const next = resetSettings()
     mcpService.applySettings(next)
+    resetFeishuTokenCache()
     return next
   })
   handle(CH.env.list, () => ({ keys: listGlobalEnvVars() }))
@@ -233,7 +251,8 @@ export function registerAppIpc(): void {
     const safe: AppSettings = {
       ...getSettings(),
       ai: { ...getSettings().ai, apiKeyEnc: '', apiKeyEncByModel: {} },
-      mcp: { ...getSettings().mcp, token: '' }
+      mcp: { ...getSettings().mcp, token: '' },
+      feishuApp: { ...getSettings().feishuApp, appSecretEnc: '' }
     }
     await writeFile(result.filePath, JSON.stringify(safe, null, 2), 'utf8')
     return result.filePath
@@ -287,8 +306,12 @@ export function registerAppIpc(): void {
     // 令牌为空会自动重新生成本机令牌
     const next = updateSettings(normalizeSettingsPatch(patch, { dropSecrets: true }))
     mcpService.applySettings(next)
+    resetFeishuTokenCache()
     return getSettings()
   })
+
+  // 飞书应用机器人连通性测试：不传 openId = 只验证凭据；传了则真发一条私聊测试卡片
+  handle(CH.feishu.test, ({ openId }) => testFeishuApp(openId), zFeishuTest)
 
   /**
    * M9「检查更新」断链收口：类型、设置项、通道、渲染层 api 早已就绪，唯独缺这个 handler。

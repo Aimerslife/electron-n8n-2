@@ -129,6 +129,28 @@ import Bookmark from '@primeicons/vue/bookmark'
 import BookmarkFill from '@primeicons/vue/bookmark-fill';
 import Star from '@primeicons/vue/star'
 import StarFill from '@primeicons/vue/star-fill'
+import ChartBar from '@primeicons/vue/chart-bar'
+import ChartPie from '@primeicons/vue/chart-pie'
+import ChartScatter from '@primeicons/vue/chart-scatter'
+import Table from '@primeicons/vue/table'
+import Dollar from '@primeicons/vue/dollar'
+import MoneyBill from '@primeicons/vue/money-bill'
+import Percentage from '@primeicons/vue/percentage'
+import ShoppingCart from '@primeicons/vue/shopping-cart'
+import Users from '@primeicons/vue/users'
+import Tag from '@primeicons/vue/tag'
+import Truck from '@primeicons/vue/truck'
+import Filter from '@primeicons/vue/filter'
+import Flag from '@primeicons/vue/flag'
+import Calculator from '@primeicons/vue/calculator'
+import Wallet from '@primeicons/vue/wallet'
+import Briefcase from '@primeicons/vue/briefcase'
+import Megaphone from '@primeicons/vue/megaphone'
+import Heart from '@primeicons/vue/heart'
+import ThumbsUp from '@primeicons/vue/thumbs-up'
+import Building from '@primeicons/vue/building'
+import ListCheck from '@primeicons/vue/list-check'
+import Wrench from '@primeicons/vue/wrench'
 
 export const ICONS = {
   /* ---- 媒体 ---- */
@@ -267,7 +289,31 @@ export const ICONS = {
   times: Times,
   sun: Sun,
   moon: Moon,
-  circle: Circle
+  circle: Circle,
+
+  /* ---- 看板标题图标（数据/业务语义词表，卡片标题可任选其一）---- */
+  'chart-bar': ChartBar,
+  'chart-pie': ChartPie,
+  'chart-scatter': ChartScatter,
+  table: Table,
+  dollar: Dollar,
+  'money-bill': MoneyBill,
+  percentage: Percentage,
+  'shopping-cart': ShoppingCart,
+  users: Users,
+  tag: Tag,
+  truck: Truck,
+  filter: Filter,
+  flag: Flag,
+  calculator: Calculator,
+  wallet: Wallet,
+  briefcase: Briefcase,
+  megaphone: Megaphone,
+  heart: Heart,
+  'thumbs-up': ThumbsUp,
+  building: Building,
+  'list-check': ListCheck,
+  wrench: Wrench
 } as const
 
 /** 可用的图标名。`UiIcon` 的 name 走这个联合类型，拼错即为编译期错误。 */

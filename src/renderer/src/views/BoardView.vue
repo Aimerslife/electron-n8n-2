@@ -9,10 +9,14 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { GridLayout, GridItem } from 'grid-layout-plus'
-import type { BoardAiChange, BoardAiPlanResult, BoardAlert, BoardBookmark, BoardSnapshot, BoardWidget, Dashboard, DataSource } from '@shared/types'
+import type { BoardAiChange, BoardAiPlanResult, BoardAlert, BoardBookmark, BoardSnapshot, BoardWidget, Dashboard, DataSource, ReportPushTarget, WidgetAppearance } from '@shared/types'
 import { useBoardStore } from '@/stores/board'
 import { useUiStore } from '@/stores/ui'
+import { useSettingsStore } from '@/stores/settings'
 import { formatRelative } from '@/lib/format'
+import { cleanPushTargets } from '@/lib/push-targets'
+import { boardBackground } from '@/lib/board-style'
+import { resolveBackgroundAlpha } from '@shared/report/report-style'
 import ContextBar from '@/components/shell/ContextBar.vue'
 import UiButton from '@/ui/UiButton.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
@@ -24,11 +28,14 @@ import UiDialog from '@/ui/UiDialog.vue'
 import UiField from '@/ui/UiField.vue'
 import UiColorPicker from '@/ui/UiColorPicker.vue'
 import UiSegmented from '@/ui/UiSegmented.vue'
+import UiSlider from '@/ui/UiSlider.vue'
 import UiIcon from '@/ui/UiIcon.vue'
 import UiToggle from '@/ui/UiToggle.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import FeishuTargetList from '@/components/common/FeishuTargetList.vue'
 import WidgetCard from '@/components/board/WidgetCard.vue'
 import WidgetConfigDrawer from '@/components/board/WidgetConfigDrawer.vue'
+import WidgetAppearanceForm from '@/components/board/WidgetAppearanceForm.vue'
 import { api } from '@/lib/api'
 import { renderMarkdown } from '@/lib/simple-md'
 
@@ -38,6 +45,9 @@ const { t } = useI18n()
 const router = useRouter()
 const board = useBoardStore()
 const ui = useUiStore()
+const settings = useSettingsStore()
+/** 飞书应用机器人是否启用（未启用时接收人列表给引导，不做硬阻断） */
+const feishuAppReady = computed(() => Boolean(settings.settings?.feishuApp?.enabled))
 
 /* ---------------- 列表态 ---------------- */
 
@@ -314,6 +324,18 @@ async function pasteWidgetConfig(): Promise<void> {
 
 async function saveBoard(): Promise<void> {
   if (!board.draft) return
+  // 告警名称必填（schema 要求非空）：被清空时整板保存会被拦截，这里提前给出可读提示
+  if ((board.draft.layout.alerts ?? []).some((alert) => !alert.name.trim())) {
+    ui.toast(t('board.alertTitle'), 'neutral', t('board.alertNameRequired'))
+    return
+  }
+  // 落库前清洗私聊接收人（空 open_id 行丢弃、名称兜底），避免空行触发 schema 校验失败
+  for (const alert of board.draft.layout.alerts ?? []) {
+    alert.targets = cleanPushTargets(alert.targets)
+  }
+  if (board.draft.layout.snapshot) {
+    board.draft.layout.snapshot.targets = cleanPushTargets(board.draft.layout.snapshot.targets)
+  }
   saving.value = true
   try {
     await board.save()
@@ -480,16 +502,96 @@ const addOptions = computed(() => [
 
 const boardDefaults = computed(() => board.draft?.layout.defaults ?? {})
 
-/** 板底色应用到画布容器（未配置走主题凹陷画布色） */
+/** 板底色应用到画布容器（未配置走主题凹陷画布色；配了透明度则与沉底色混合） */
 const boardBgStyle = computed(() => ({
-  background: boardDefaults.value.background || 'var(--surface-sunken)'
+  background: boardBackground(boardDefaults.value.background, boardDefaults.value.backgroundOpacity)
 }))
+
+/** 板底色透明度读数（0–100；缺省 100 = 不透明） */
+const boardBgOpacityPct = computed(() => Math.round(resolveBackgroundAlpha(boardDefaults.value.backgroundOpacity) * 100))
+
+/** 没配板底色时透明度无意义（画布走主题沉底）—— 滑杆置灰 */
+const boardBgOpacityDisabled = computed(() => !boardDefaults.value.background)
+
+/** 拖到 100 即删键：不残留「等于默认」的字段 */
+function patchBoardBgOpacity(value: number): void {
+  const pct = Math.min(100, Math.max(0, Math.round(value)))
+  patchDefaults({ backgroundOpacity: pct >= 100 ? undefined : pct })
+}
 
 function patchDefaults(part: Partial<NonNullable<Dashboard['layout']['defaults']>>): void {
   if (!board.draft) return
   if (!board.draft.layout.defaults) board.draft.layout.defaults = {}
   Object.assign(board.draft.layout.defaults, part)
   board.markDirty()
+}
+
+/** 板级默认外观 patch（与卡片 setAppearance 同语义：空值删键 = 回落主题） */
+function patchDefaultAppearance(part: Partial<WidgetAppearance>): void {
+  if (!board.draft) return
+  const next = { ...(board.draft.layout.defaults?.appearance ?? {}) } as Record<string, unknown>
+  for (const [k, v] of Object.entries(part)) {
+    if (v === '' || v === null || v === undefined) delete next[k]
+    else next[k] = v
+  }
+  patchDefaults({ appearance: next as WidgetAppearance })
+}
+
+/** 板级密度 → 网格间距（grid-layout-plus 的 [横, 纵] 外边距；缺省 normal = 12px） */
+const gridMargin = computed<[number, number]>(() => {
+  const density = boardDefaults.value.density ?? 'normal'
+  if (density === 'compact') return [6, 6]
+  if (density === 'relaxed') return [20, 20]
+  return [12, 12]
+})
+
+/**
+ * 样式预设（对齐 Tableau 工作簿主题）：一次写入外观 + 调色板 + 板底色 + 密度。
+ * 落在 defaults 上，只有未单独配外观的卡片跟随 —— 已配过的卡片不受影响。
+ */
+const STYLE_PRESETS: Array<{ id: string; appearance: WidgetAppearance; palette: NonNullable<Dashboard['layout']['defaults']>['palette']; background?: string; density: 'compact' | 'normal' | 'relaxed' }> = [
+  {
+    id: 'aura',
+    appearance: { bgMode: 'theme', borderWidth: 1, radius: 8, shadow: 'none', titleShow: true, titleSize: 12, titleWeight: 'medium' },
+    palette: 'theme',
+    density: 'normal'
+  },
+  {
+    id: 'soft',
+    appearance: { bgMode: 'theme', borderWidth: 0, radius: 14, shadow: 'md', titleShow: true, titleSize: 13, titleWeight: 'semibold' },
+    palette: 'theme',
+    density: 'normal'
+  },
+  {
+    id: 'dark',
+    appearance: { bgMode: 'solid', bgColor: '#0b1220', borderWidth: 1, borderColor: '#1e293b', radius: 10, shadow: 'none', titleShow: true, titleSize: 13, titleColor: '#e2e8f0' },
+    palette: 'cool',
+    background: '#020617',
+    density: 'compact'
+  },
+  {
+    id: 'print',
+    appearance: { bgMode: 'transparent', borderWidth: 1, borderColor: '#94a3b8', radius: 2, shadow: 'none', titleShow: true, titleSize: 12, titleColor: '#0f172a', titleWeight: 'semibold' },
+    palette: 'tableau10',
+    background: '#ffffff',
+    density: 'relaxed'
+  },
+  {
+    id: 'compact',
+    appearance: { bgMode: 'theme', borderWidth: 1, radius: 6, shadow: 'none', titleShow: true, titleSize: 11, padding: 6 },
+    palette: 'theme',
+    density: 'compact'
+  }
+]
+
+function applyStylePreset(preset: (typeof STYLE_PRESETS)[number]): void {
+  patchDefaults({
+    appearance: { ...preset.appearance },
+    palette: preset.palette,
+    background: preset.background,
+    density: preset.density
+  })
+  ui.toast(t('board.presetApplied'), 'success')
 }
 
 const paletteOptions = computed(() =>
@@ -511,7 +613,8 @@ function addAlert(): void {
   const widget = alertableWidgets.value[0]
   board.draft.layout.alerts.push({
     id: `a${Date.now().toString(36)}`,
-    name: '',
+    // 预置可读默认名：schema 要求 name 非空，留空会让整块看板保存失败
+    name: t('board.alertNewName', { n: board.draft.layout.alerts.length + 1 }),
     widgetId: widget?.id ?? '',
     intervalSec: 300,
     enabled: true
@@ -1023,7 +1126,7 @@ async function testSnapshot(): Promise<void> {
 
       <!-- 画布行：左侧画布 + 右侧卡片配置侧边栏（侧边栏仅编辑态且有选中卡片时出现） -->
       <div class="flex min-h-0 flex-1">
-        <div class="min-h-0 flex-1 overflow-y-auto p-3" :class="exportingWidgetId ? 'board-capturing' : ''" :style="boardBgStyle">
+        <div class="min-h-0 flex-1 overflow-y-auto p-3" :class="exportingWidgetId ? 'board-capturing' : ''" :style="boardBgStyle" data-testid="board-canvas">
           <!-- 编辑态：添加卡片工具条 -->
           <div v-if="editing" class="mb-2 flex items-center gap-2">
             <span class="text-xs" style="color: var(--text-secondary)">{{ t('board.addWidget') }}:</span>
@@ -1036,7 +1139,7 @@ async function testSnapshot(): Promise<void> {
             v-model:layout="gridLayout"
             :col-num="12"
             :row-height="36"
-            :margin="[12, 12]"
+            :margin="gridMargin"
             :is-draggable="editing"
             :is-resizable="editing"
             :vertical-compact="true"
@@ -1107,6 +1210,14 @@ async function testSnapshot(): Promise<void> {
               @update:model-value="(v: string) => patchDefaults({ background: v || undefined })"
             />
           </UiField>
+          <UiField :label="t('board.cfgBoardBgOpacity')" :hint="t('board.cfgBoardBgOpacityHint')">
+            <UiSlider
+              :model-value="boardBgOpacityPct"
+              :disabled="boardBgOpacityDisabled"
+              data-testid="board-bg-opacity"
+              @update:model-value="patchBoardBgOpacity"
+            />
+          </UiField>
           <UiField :label="t('board.cfgDefaultPalette')">
             <UiSelect
               :model-value="boardDefaults.palette ?? 'theme'"
@@ -1116,53 +1227,32 @@ async function testSnapshot(): Promise<void> {
           </UiField>
 
           <div class="h-px" style="background: var(--border-default)"></div>
+
+          <!-- 样式预设：一次套用外观 + 调色板 + 板底色 + 密度（Tableau 工作簿主题的等价物） -->
+          <div class="text-[11px] font-600" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.secPreset') }}</div>
+          <div class="flex flex-wrap gap-1.5">
+            <UiButton v-for="p in STYLE_PRESETS" :key="p.id" size="sm" variant="secondary" @click="applyStylePreset(p)">
+              {{ t(`board.preset_${p.id}`) }}
+            </UiButton>
+          </div>
+
+          <div class="h-px" style="background: var(--border-default)"></div>
           <div class="text-[11px] font-600" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.secDefaultAppearance') }}</div>
 
-          <UiField :label="t('board.cfgBgMode')">
+          <!-- 默认外观：与卡片「样式」Tab 共用同一套表单（compact 隐去副标题/图标等内容型字段） -->
+          <WidgetAppearanceForm :value="boardDefaults.appearance ?? {}" compact @patch="patchDefaultAppearance" />
+
+          <UiField :label="t('board.cfgDensity')">
             <UiSegmented
-              :model-value="boardDefaults.appearance?.bgMode ?? 'theme'"
+              block
+              :model-value="boardDefaults.density ?? 'normal'"
               :items="[
-                { label: t('board.bgTheme'), value: 'theme' },
-                { label: t('board.bgSolid'), value: 'solid' },
-                { label: t('board.bgGradient'), value: 'gradient' },
-                { label: t('board.bgTransparent'), value: 'transparent' }
+                { label: t('board.densityCompact'), value: 'compact' },
+                { label: t('board.densityNormal'), value: 'normal' },
+                { label: t('board.densityRelaxed'), value: 'relaxed' }
               ]"
               size="sm"
-              @update:model-value="(v: string) => patchDefaults({ appearance: { ...boardDefaults.appearance, bgMode: v as 'theme' | 'solid' | 'gradient' | 'transparent' } })"
-            />
-          </UiField>
-          <UiField v-if="boardDefaults.appearance?.bgMode === 'solid'" :label="t('board.cfgBgColor')">
-            <UiColorPicker
-              :model-value="boardDefaults.appearance?.bgColor ?? ''"
-              :theme-fallback="false"
-              @update:model-value="(v: string) => patchDefaults({ appearance: { ...boardDefaults.appearance, bgColor: v } })"
-            />
-          </UiField>
-          <div class="grid grid-cols-2 gap-2">
-            <UiField :label="t('board.cfgRadius')">
-              <UiInput
-                :model-value="String(boardDefaults.appearance?.radius ?? 8)"
-                type="number"
-                @update:model-value="(v: string) => patchDefaults({ appearance: { ...boardDefaults.appearance, radius: Math.max(0, Number(v) || 0) } })"
-              />
-            </UiField>
-            <UiField :label="t('board.cfgShadow')">
-              <UiSelect
-                :model-value="boardDefaults.appearance?.shadow ?? 'sm'"
-                :options="[
-                  { label: t('board.shadowNone'), value: 'none' },
-                  { label: t('board.shadowSm'), value: 'sm' },
-                  { label: t('board.shadowMd'), value: 'md' },
-                  { label: t('board.shadowLg'), value: 'lg' }
-                ]"
-                @update:model-value="(v: string) => patchDefaults({ appearance: { ...boardDefaults.appearance, shadow: v as 'none' | 'sm' | 'md' | 'lg' } })"
-              />
-            </UiField>
-          </div>
-          <UiField :label="t('board.cfgBorderColor')">
-            <UiColorPicker
-              :model-value="boardDefaults.appearance?.borderColor ?? ''"
-              @update:model-value="(v: string) => patchDefaults({ appearance: { ...boardDefaults.appearance, borderColor: v } })"
+              @update:model-value="(v: string) => patchDefaults({ density: v as NonNullable<Dashboard['layout']['defaults']>['density'] })"
             />
           </UiField>
           <div class="text-[11px]" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.defaultsHint') }}</div>
@@ -1232,6 +1322,13 @@ async function testSnapshot(): Promise<void> {
                 @update:model-value="(v: string) => patchAlert(alert.id, { webhookUrl: v || undefined })"
               />
             </UiField>
+            <UiField :label="t('feishu.pushLabel')">
+              <FeishuTargetList
+                :model-value="alert.targets ?? []"
+                :app-ready="feishuAppReady"
+                @update:model-value="(v: ReportPushTarget[]) => patchAlert(alert.id, { targets: v })"
+              />
+            </UiField>
             <div class="flex items-center gap-2">
               <UiButton size="sm" variant="secondary" :loading="testingAlertId === alert.id" @click="testAlert(alert)">
                 <UiIcon name="exclamation-triangle" :size="12" /> {{ t('board.alertTest') }}
@@ -1278,6 +1375,13 @@ async function testSnapshot(): Promise<void> {
               :model-value="snapshotDraft.webhookUrl ?? ''"
               :placeholder="'https://open.feishu.cn/open-apis/bot/v2/hook/…'"
               @update:model-value="(v: string) => patchSnapshot({ webhookUrl: v || undefined })"
+            />
+          </UiField>
+          <UiField :label="t('feishu.pushLabel')">
+            <FeishuTargetList
+              :model-value="snapshotDraft.targets ?? []"
+              :app-ready="feishuAppReady"
+              @update:model-value="(v: ReportPushTarget[]) => patchSnapshot({ targets: v })"
             />
           </UiField>
           <UiField :label="t('board.snapshotCron')">

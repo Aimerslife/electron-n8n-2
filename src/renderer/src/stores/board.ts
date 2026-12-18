@@ -215,10 +215,20 @@ export const useBoardStore = defineStore('board', () => {
     await refresh()
   }
 
-  /** 改名 / 改自动刷新：直接落库（非画布编辑范畴） */
+  /**
+   * 改名 / 改自动刷新：直接落库（非画布编辑范畴）。
+   *
+   * 只回写本次改动的元字段，不能用返回的整份看板覆盖 draft —— draft 里可能还有
+   * 未保存的卡片编辑（拖拽、配置抽屉改动），整体替换会把这些改动静默丢掉。
+   */
   async function patchMeta(id: string, patch: { name?: string; refreshSec?: number }): Promise<void> {
     const saved = await api.dashboard.update({ id, ...patch })
-    if (draft.value?.id === id) draft.value = { ...saved }
+    const draftBoard = draft.value
+    if (draftBoard?.id === id) {
+      if (patch.name !== undefined) draftBoard.name = saved.name
+      if (patch.refreshSec !== undefined) draftBoard.refreshSec = saved.refreshSec
+      draftBoard.updatedAt = saved.updatedAt
+    }
     await refresh()
   }
 

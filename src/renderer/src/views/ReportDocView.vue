@@ -16,6 +16,7 @@ import type {
   ReportBlock,
   ReportDoc,
   ReportDocSummary,
+  ReportPushTarget,
   ReportStylePack,
   SectionDoc,
   WidgetBind,
@@ -27,6 +28,7 @@ import { formatMetric } from '@shared/board-format'
 import { api } from '@/lib/api'
 import { renderMarkdown } from '@/lib/simple-md'
 import { buildReportHtml } from '@/lib/report-export'
+import { EXPORT_LIGHT_THEME } from '@shared/report/chart-option'
 import {
   REPORT_BLOCK_ICONS as BLOCK_ICON,
   REPORT_BLOCK_KINDS,
@@ -39,10 +41,12 @@ import {
   REPORT_STYLE_LIMITS,
   reportBackgroundCss,
   reportCssVars,
+  reportTitleVisible,
   resolveReportStyle,
   type ReportBackgroundFit
 } from '@/lib/report-style'
 import { formatRelative } from '@/lib/format'
+import { cleanPushTargets } from '@/lib/push-targets'
 import {
   BUILTIN_PACKS,
   builtinPack,
@@ -53,6 +57,7 @@ import {
 } from '@/lib/report-pack'
 import { useUiStore } from '@/stores/ui'
 import { useWorkflowStore } from '@/stores/workflow'
+import { useSettingsStore } from '@/stores/settings'
 import ContextBar from '@/components/shell/ContextBar.vue'
 import UiButton from '@/ui/UiButton.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
@@ -66,7 +71,9 @@ import UiBadge from '@/ui/UiBadge.vue'
 import UiIcon from '@/ui/UiIcon.vue'
 import UiToggle from '@/ui/UiToggle.vue'
 import UiColorPicker from '@/ui/UiColorPicker.vue'
+import UiSlider from '@/ui/UiSlider.vue'
 import UiCronBuilder from '@/ui/UiCronBuilder.vue'
+import FeishuTargetList from '@/components/common/FeishuTargetList.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ReportDocChart from '@/components/board/ReportDocChart.vue'
 
@@ -74,6 +81,24 @@ const props = defineProps<{ id?: string }>()
 
 const { t } = useI18n()
 const router = useRouter()
+/** 飞书应用机器人是否已启用（未启用时接收人列表给引导，不做硬阻断） */
+const settings = useSettingsStore()
+const feishuAppReady = computed(() => Boolean(settings.settings?.feishuApp?.enabled))
+/** 当前报告是否有任一可达接收人（群 webhook 或启用的私聊）——生成前提示用 */
+const hasPushChannel = computed(() => {
+  const ch = current.value?.channels
+  if (ch?.webhookUrl?.trim()) return true
+  return Boolean(cleanPushTargets(ch?.targets)?.some((t) => t.enabled !== false))
+})
+
+/** 私聊推送形式选项（报告级统一选择；群 webhook 不受影响） */
+const pushFormatOptions = computed(() => [
+  { label: t('reportdoc.pushFormatCard'), value: 'card' },
+  { label: t('reportdoc.pushFormatImage'), value: 'image' },
+  { label: t('reportdoc.pushFormatPdf'), value: 'pdf' },
+  { label: t('reportdoc.pushFormatHtml'), value: 'html' }
+])
+
 const ui = useUiStore()
 const workflowStore = useWorkflowStore()
 
@@ -169,7 +194,7 @@ function docMeta(item: ReportDocSummary) {
     blocks,
     blockCount,
     sources,
-    hasWebhook: Boolean(item.channels?.webhookUrl)
+    hasChannel: Boolean(item.channels?.webhookUrl) || Boolean(cleanPushTargets(item.channels?.targets)?.length)
   }
 }
 
@@ -308,36 +333,57 @@ async function genNarration(sIdx: number): Promise<void> {
 
 /* ---------------- 保存 / 导出 ---------------- */
 
-async function save(): Promise<void> {
-  if (!current.value) return
+/**
+ * 落库当前编辑态（不关抽屉、不弹成功 toast）。
+ *
+ * 生成推送会先调它：主进程读的是数据库里的 channels，
+ * 用户「在抽屉里加了接收人但没点保存就直接点生成」会静默不发任何消息——
+ * 这是最容易踩的坑，所以生成前自动补一次保存。
+ * 返回 false = 校验/请求失败（失败原因已 toast）。
+ */
+async function persist(): Promise<boolean> {
+  if (!current.value) return false
   if (!current.value.doc.sections.length) {
     ui.toast(t('reportdoc.noSections'), 'neutral')
-    return
+    return false
   }
   const name = current.value.name.trim()
   if (!name) {
     ui.toast(t('reportdoc.titleRequired'), 'neutral')
-    return
-  }  saving.value = true
+    return false
+  }
+  saving.value = true
   try {
+    // 落库前清洗私聊接收人：空 open_id 行丢弃、名称兜底（schema 要求 name 非空）
+    const channels = {
+      webhookUrl: current.value.channels?.webhookUrl,
+      targets: cleanPushTargets(current.value.channels?.targets),
+      format: current.value.channels?.format ?? 'card'
+    }
     const updated = await api.reportdoc.update({
       id: current.value.id,
       name,
       doc: current.value.doc,
-      channels: current.value.channels,
+      channels,
       cronExpr: current.value.cronExpr,
       scheduleArmed: current.value.scheduleArmed
     })
     current.value = updated
     dirty.value = false
     clearCache()
-    closeDrawers()
-    ui.toast(t('reportdoc.saved'), 'success')
+    return true
   } catch (error) {
     ui.toast(t('reportdoc.saveFail'), 'danger', error instanceof Error ? error.message : String(error))
+    return false
   } finally {
     saving.value = false
   }
+}
+
+async function save(): Promise<void> {
+  if (!(await persist())) return
+  closeDrawers()
+  ui.toast(t('reportdoc.saved'), 'success')
 }
 
 const exporting = ref(false)
@@ -348,7 +394,10 @@ function exportContext() {
   return {
     chartData: chartData.value,
     kpiViews: kpiViews.value,
-    miniViews: miniViews.value
+    miniViews: miniViews.value,
+    // 导出页永远是白底纸张：图表文字/描边固定走浅色常量，
+    // 用应用主题（暗黑下是浅色字）会在白底上直接看不见
+    theme: EXPORT_LIGHT_THEME
   }
 }
 
@@ -387,12 +436,17 @@ const generating = ref(false)
 
 async function generatePush(): Promise<void> {
   if (!current.value) return
+  // 主进程按数据库里的 channels/targets 投递：编辑态未保存就先落库，
+  // 否则「加了接收人直接点生成」会静默一条都不发。
+  if (dirty.value && !(await persist())) return
   generating.value = true
   try {
     const run = await api.reportdoc.generate(current.value.id)
+    // 报告生成成功 ≠ 送达成功：只要有一条投递失败（含「未配置接收人」）就按失败色提示原因
+    const allOk = run.status === 'success' && run.pushes.every((p) => p.ok)
     ui.toast(
       run.status === 'success' ? t('reportdoc.genOk') : t('reportdoc.genFail'),
-      run.status === 'success' ? 'success' : 'danger',
+      allOk ? 'success' : 'danger',
       run.pushes.at(-1)?.message
     )
     void loadRuns()
@@ -413,7 +467,14 @@ interface DocRunView {
   narrationLevel: 'ai' | 'template'
   markdown: string
   error?: string
-  pushes: Array<{ ok: boolean; message: string }>
+  pushes: Array<{ channel?: string; ok: boolean; message: string }>
+}
+
+/** 推送渠道标签：群 webhook / 飞书私聊（逐人一条） */
+function channelLabel(channel?: string): string {
+  if (channel === 'feishu') return t('feishu.pushLabel')
+  if (channel === 'email') return 'Email'
+  return 'Webhook'
 }
 
 const runs = ref<DocRunView[]>([])
@@ -1008,8 +1069,13 @@ const packVars = computed<Record<string, string>>(() => packTokenVars(pack.value
 
 /** 封面：theme.heroGradient（本报告微调）优先于风格包 */
 const heroGradient = computed(() => current.value?.doc.theme.heroGradient ?? pack.value.hero.gradient)
+/**
+ * 是否显示标题区：与导出共用一个判定（reportTitleVisible，仅显式 false 隐藏），
+ * 保证「预览里关掉、导出还在」不会发生。
+ */
+const titleVisible = computed(() => reportTitleVisible(current.value?.doc.theme))
 const heroMode = computed<'plain' | 'gradient' | 'none'>(() =>
-  heroGradient.value ? 'gradient' : pack.value.hero.mode
+  !titleVisible.value ? 'none' : heroGradient.value ? 'gradient' : pack.value.hero.mode
 )
 const heroStyle = computed<Record<string, string>>(() => {
   const style: Record<string, string> = { borderColor: 'var(--border-default)' }
@@ -1224,6 +1290,23 @@ const previewBgStyle = computed<Record<string, string>>(() =>
   reportBackgroundCss(reportStyle.value, 'var(--surface-sunken)')
 )
 
+/** 背景透明度读数（0–100；缺省 100 = 不透明） */
+const bgOpacityPct = computed(() => Math.round(reportStyle.value.backgroundOpacity * 100))
+
+/** 没有背景色也没有背景图时透明度无意义 —— 滑杆置灰，避免用户调了却看不到变化 */
+const bgOpacityDisabled = computed(
+  () => !reportStyle.value.background && !reportStyle.value.backgroundImage
+)
+
+/** 拖到 100 就删键：主题里不残留「等于默认」的字段，导出输出与未配置时逐字一致 */
+function patchBgOpacity(value: number): void {
+  const pct = Math.min(
+    REPORT_STYLE_LIMITS.backgroundOpacity.max,
+    Math.max(REPORT_STYLE_LIMITS.backgroundOpacity.min, Math.round(value))
+  )
+  patchTheme({ backgroundOpacity: pct >= 100 ? undefined : pct })
+}
+
 /** 章节卡样式：圆角 / 边框宽度与颜色由整体样式决定；内容块外观走同一套 --rd-* 变量 */
 const sectionCardStyle = computed<Record<string, string>>(() => {
   const style = reportStyle.value
@@ -1287,6 +1370,7 @@ function resetReportStyle(): void {
     background: undefined,
     backgroundImage: undefined,
     backgroundFit: undefined,
+    backgroundOpacity: undefined,
     blockGap: undefined,
     blockRadius: undefined,
     blockBorder: undefined,
@@ -1397,7 +1481,7 @@ onActivated(async () => {
             >
               <UiIcon :name="(BLOCK_ICON[kind] ?? 'th-large') as never" :size="11" /> {{ n }}
             </span>
-            <span v-if="docMeta(item).hasWebhook" class="rd-chip" :title="t('reportdoc.channels')">
+            <span v-if="docMeta(item).hasChannel" class="rd-chip" :title="t('reportdoc.channels')">
               <UiIcon name="send" :size="11" />
             </span>
           </div>
@@ -1439,11 +1523,10 @@ onActivated(async () => {
     <!-- 详情态：章节拼接流 + 右侧停靠编辑面板。渲染态 = 成品阅读；编辑态 = 同一棵 DOM 开启交互：
          点章节卡在右侧面板编辑该章节；主题/渠道/排期/推送记录收进「设置」面板（面板参与布局，非弹层）。 -->
     <template v-else>
-      <div class="flex min-h-0 flex-1 overflow-hidden">
-        <!-- 左列：顶栏 + 章节拼接流；右侧编辑面板打开时本列收窄（面板参与布局，非覆盖弹层） -->
-        <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <!-- 顶栏：渲染态 = 阅读工具；编辑态 = 名称输入 + 保存 -->
-        <div class="flex flex-none items-center gap-2 px-3 py-2">
+      <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <!-- 顶栏：渲染态 = 阅读工具；编辑态 = 名称输入 + 保存。
+           横贯全宽 —— 右侧停靠面板从顶栏下方的边线开始，不与顶栏并排。 -->
+      <div class="flex flex-none items-center gap-2 px-3 py-2">
           <UiIconButton icon="chevron-left" :title="t('reportdoc.back')" @click="exitDoc" />
           <div v-if="!editing" class="truncate text-sm font-semibold" style="color: var(--text-primary)">
             {{ current.name }}
@@ -1457,6 +1540,15 @@ onActivated(async () => {
           <span v-if="editing && dirty" class="text-xs" style="color: var(--state-warning)">● {{ t('board.unsavedTip') }}</span>
           <UiBadge v-if="current.scheduleArmed && !editing" tone="success">
             {{ t('reportdoc.armedTag') }}<template v-if="nextRunText(current.nextRunAt)"> · {{ t('reportdoc.nextRun') }} {{ nextRunText(current.nextRunAt) }}</template>
+          </UiBadge>
+          <UiBadge
+            v-if="!editing && !hasPushChannel"
+            tone="warning"
+            icon="send"
+            data-testid="rd-no-channel"
+            :title="t('reportdoc.noChannelHint')"
+          >
+            {{ t('reportdoc.noChannel') }}
           </UiBadge>
           <div class="flex-1"></div>
           <UiIconButton icon="sync" size="sm" :title="t('reportdoc.refreshData')" :disabled="refreshingData" @click="loadSectionData" />
@@ -1485,6 +1577,9 @@ onActivated(async () => {
           </template>
         </div>
 
+        <!-- 下方双列壳：左列 = 章节拼接流（面板打开时本列收窄）；右列 = 停靠编辑面板 -->
+        <div class="flex min-h-0 flex-1 overflow-hidden">
+        <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
         <!-- 主体：章节拼接流（渲染态阅读 / 编辑态点卡片在右侧面板编辑） -->
         <div
           ref="previewPane"
@@ -2029,6 +2124,13 @@ onActivated(async () => {
                 <div class="cfg-extra">
                   <div class="mb-3 text-sm font-semibold" style="color: var(--text-primary)">{{ t('reportdoc.theme') }}</div>
                   <div class="flex flex-col gap-3">
+                    <UiToggle
+                      :model-value="titleVisible"
+                      :label="t('reportdoc.showTitle')"
+                      show-label
+                      data-testid="rd-show-title"
+                      @update:model-value="(v: boolean) => patchTheme({ showTitle: v ? undefined : false })"
+                    />
                     <UiField :label="t('reportdoc.heroTitle')" :hint="t('reportdoc.heroTitleHint')">
                       <UiInput
                         :model-value="current.doc.theme.heroTitle ?? ''"
@@ -2109,6 +2211,14 @@ onActivated(async () => {
                         @update:model-value="(v: string | number) => patchTheme({ backgroundFit: v as ReportBackgroundFit })"
                       />
                     </UiField>
+                    <UiField :label="t('reportdoc.styleBgOpacity')" :hint="t('reportdoc.styleBgOpacityHint')">
+                      <UiSlider
+                        :model-value="bgOpacityPct"
+                        :disabled="bgOpacityDisabled"
+                        data-testid="rd-style-bg-opacity"
+                        @update:model-value="patchBgOpacity"
+                      />
+                    </UiField>
                     <div class="grid grid-cols-2 gap-3">
                       <UiField :label="t('reportdoc.styleGap')">
                         <UiInput
@@ -2173,6 +2283,36 @@ onActivated(async () => {
                       </UiButton>
                     </div>
                   </UiField>
+                  <UiField
+                    class="mt-3"
+                    :label="t('reportdoc.dmTitle')"
+                    :hint="t('reportdoc.dmHint')"
+                  >
+                    <FeishuTargetList
+                      :model-value="current.channels?.targets ?? []"
+                      :app-ready="feishuAppReady"
+                      @update:model-value="(v: ReportPushTarget[]) => { if (current) { if (!current.channels) current.channels = {}; current.channels.targets = v; markDirty() } }"
+                    />
+                  </UiField>
+                  <UiField
+                    class="mt-3"
+                    :label="t('reportdoc.pushFormat')"
+                    :hint="t('reportdoc.pushFormatHint')"
+                  >
+                    <UiSelect
+                      :model-value="current.channels?.format ?? 'card'"
+                      class="w-full"
+                      :options="pushFormatOptions"
+                      @update:model-value="(v: string | number) => { if (current) { if (!current.channels) current.channels = {}; current.channels.format = String(v) as 'card' | 'image' | 'pdf' | 'html'; markDirty() } }"
+                    />
+                  </UiField>
+                  <div
+                    v-if="!hasPushChannel"
+                    class="mt-2 text-xs leading-relaxed"
+                    style="color: var(--state-warning)"
+                  >
+                    {{ t('reportdoc.noChannelHint') }}
+                  </div>
                 </div>
 
                 <!-- 定时排期 -->
@@ -2225,6 +2365,19 @@ onActivated(async () => {
                         />
                       </div>
                       <div v-if="expandedRunId === run.id" class="mt-2 border-t pt-2" style="border-color: var(--border-default)">
+                        <!-- 推送结果逐条：群 webhook / 飞书私聊逐人 -->
+                        <div v-if="run.pushes?.length" class="mb-2 flex flex-col gap-1">
+                          <div
+                            v-for="(p, i) in run.pushes"
+                            :key="i"
+                            class="flex items-center gap-1.5 text-[11px]"
+                            :title="p.message"
+                          >
+                            <span :style="{ color: p.ok ? 'var(--state-success)' : 'var(--state-danger)' }">●</span>
+                            <span class="flex-none" style="color: var(--text-tertiary)">{{ channelLabel(p.channel) }}</span>
+                            <span class="truncate" style="color: var(--text-secondary)">{{ p.message }}</span>
+                          </div>
+                        </div>
                         <pre class="m-0 max-h-64 overflow-auto whitespace-pre-wrap text-[12px]" style="color: var(--text-secondary)">{{ run.markdown }}</pre>
                       </div>
                     </div>
@@ -2337,6 +2490,7 @@ onActivated(async () => {
             </UiField>
           </template>
         </div>
+        </div>
       </div>
     </template>
 
@@ -2360,6 +2514,11 @@ onActivated(async () => {
 /* ---------------- 编辑态：章节拼接卡（点击在右侧面板编辑） ---------------- */
 
 /* 章节卡：渲染态纯阅读；编辑态 hover 浮起 + 右上角工具条常显（低透明度，hover 提亮） */
+/* 卡片必须是 .sec-tools 的定位祖先：否则 absolute 工具条会逃到 .ig-wrap 的右上角，
+   在右侧停靠面板打开时压在面板标题栏上（截图报障）。 */
+.sec-card {
+  position: relative;
+}
 .sec-card-edit {
   cursor: pointer;
   transition: box-shadow 0.15s ease, border-color 0.15s ease;
@@ -2372,6 +2531,7 @@ onActivated(async () => {
   position: absolute;
   top: 10px;
   right: 12px;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -2385,6 +2545,10 @@ onActivated(async () => {
 .sec-card-edit:hover .sec-tools,
 .sec-tools:focus-within {
   opacity: 1;
+}
+/* 工具条常驻右上角：章节标题让出工具条宽度，长标题不会从按钮底下穿过 */
+.sec-card-edit .rd-sec-head {
+  padding-right: 108px;
 }
 
 /* 编辑态：内容块顶部操作栏（类型徽标 + 排序/复制/删除，常显 —— 不再靠 hover 才出现） */

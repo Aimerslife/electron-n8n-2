@@ -42,6 +42,18 @@
     </div>
 
     <div class="mt-auto flex flex-col items-center gap-[8px]">
+      <!-- 设置：贴在轨道底部、位于开关灯上方 -->
+      <button
+        class="flex h-[35px] w-[35px] cursor-pointer items-center justify-center border-0 rounded-[var(--r-inner)] bg-transparent text-[16px] text-body transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1 focus-ring"
+        :class="settingsActive && '!bg-[var(--surface-selected)] !text-[var(--text-primary)] hover:!bg-[var(--surface-selected)] hover:!text-[var(--text-primary)]'"
+        :title="t('nav.settings')"
+        :aria-label="t('nav.settings')"
+        type="button"
+        @click="openSettings"
+      >
+        <UiIcon name="cog" size="14" />
+      </button>
+
       <!-- 开关灯：机器人灯光全局开关（开 = 全应用橙色背光点亮） -->
       <button
         class="flex h-[35px] w-[35px] cursor-pointer items-center justify-center border-0 rounded-[var(--r-inner)] bg-transparent text-[16px] text-body transition-colors duration-[var(--t-fast)] hover:bg-subtle hover:text-1 focus-ring"
@@ -65,14 +77,6 @@
       >
         <UiIcon :name="themeMeta.icon" size="14" />
       </button>
-
-      <!-- 版本头像（32px 圆形）：Aura 轨道底部的收尾元素 -->
-      <div
-        class="mt-[4px] flex h-[32px] w-[32px] cursor-default items-center justify-center text-[11px] font-600 tabular text-2"
-        :title="`FlowPilot v${version}`"
-      >
-        {{ version.split('.').slice(0, 2).join('.') }}
-      </div>
     </div>
   </nav>
 </template>
@@ -87,14 +91,12 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { cycleTheme, nextTheme } from '@/design/theme'
 import { useRobotStore } from '@/stores/robot'
-import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import UiIcon from '@/ui/UiIcon.vue'
 import type { IconName } from '@/ui/icons'
 
 const route = useRoute()
 const router = useRouter()
-const settings = useSettingsStore()
 const ui = useUiStore()
 const robot = useRobotStore()
 
@@ -113,13 +115,13 @@ const items: RailItem[] = [
   { key: 'logs', labelKey: 'nav.logs', icon: 'clipboard', to: '/logs', match: '/logs' },
   { key: 'datasources', labelKey: 'nav.datasources', icon: 'database', to: '/datasources', match: '/datasources' },
   { key: 'board', labelKey: 'nav.board', icon: 'chart-line', to: '/board', match: '/board' },
-  { key: 'reportdoc', labelKey: 'nav.report', icon: 'file-pdf', to: '/reportdoc', match: '/reportdoc' },
-  { key: 'settings', labelKey: 'nav.settings', icon: 'cog', to: '/settings', match: '/settings' }
+  { key: 'reportdoc', labelKey: 'nav.report', icon: 'file-pdf', to: '/reportdoc', match: '/reportdoc' }
 ]
 
 const activeKey = computed(() => items.find((i) => route.path.startsWith(i.match))?.key ?? '')
 
-const version = computed(() => settings.appInfo?.appVersion ?? '0.0.0')
+/** 设置项已从主轨道移到底部（位于开关灯上方），这里单独算激活态 */
+const settingsActive = computed(() => route.path.startsWith('/settings'))
 
 /**
  * 三态循环「下一个主题」的图标与提示：按钮表达的是「点下去会切到哪」，
@@ -145,6 +147,11 @@ function openLab(): void {
 /** AI 聊天独立页 */
 function goChat(): void {
   void router.push('/chat')
+}
+
+/** 设置页（轨道底部入口） */
+function openSettings(): void {
+  void router.push('/settings')
 }
 
 /** 开关灯：翻转机器人电源全局事实源（Lab 页动画 / store 兜底渐变各自接管体验） */

@@ -1,3 +1,6 @@
+// 便携模式必须最先：exe 旁有 data/ 时把 userData/日志等全部重定向到程序旁，
+// 后续所有模块（electron-log 在导入期初始化路径）读 userData 都拿到重定向后的值
+import './portable'
 import { BrowserWindow, app, session } from 'electron'
 import { registerAllIpc } from './ipc'
 import { closeDatabase, initDatabase } from './store/db'

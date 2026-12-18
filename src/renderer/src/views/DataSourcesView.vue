@@ -4,7 +4,7 @@
  * 类型：file（CSV/JSON/Excel）/ api（HTTP 拉取）/ sqlite / mysql / postgres / webdav。
  * 安全：SQL 类密码只在保存时经 safeStorage 加密落盘，回显只提示「已设置」。
  */
-import type { DataSource, DataSourceType, PreprocessStep } from '@shared/types'
+import type { DataSource, DataSourceReference, DataSourceType, PreprocessStep } from '@shared/types'
 import type { DataSourcePreviewResult, DataSourceTestResult } from '@shared/api'
 import type { PreviewColumnType } from '@shared/column-type'
 import { inferColumnTypes } from '@shared/column-type'
@@ -674,9 +674,17 @@ const filteredCount = computed(() => {
 
 /* ---------------- 删除 ---------------- */
 
+/** 引用者类型词条：删除确认框里按「工作流 / 看板 / 报告 / 数据视图」标注来源 */
+const REF_KIND_KEY: Record<DataSourceReference['kind'], string> = {
+  workflow: 'datasource.remove.kindWorkflow',
+  dashboard: 'datasource.remove.kindDashboard',
+  report: 'datasource.remove.kindReport',
+  view: 'datasource.remove.kindView'
+}
+
 async function askRemove(item: DataSource): Promise<void> {
-  // 删除前引用检查：仍被工作流引用时在确认框里追加提示（查询失败按无引用处理，不阻塞删除）
-  let references: Array<{ workflowId: string; workflowName: string }>
+  // 删除前引用检查：工作流 / 看板 / 报告 / 视图任一在用都提示（查询失败按无引用处理，不阻塞删除）
+  let references: DataSourceReference[]
   try {
     references = await api.datasource.references(item.id)
   } catch {
@@ -688,7 +696,7 @@ async function askRemove(item: DataSource): Promise<void> {
       '\n' +
       t('datasource.remove.references', { count: references.length }) +
       '\n' +
-      references.map((ref) => `· ${ref.workflowName}`).join('\n')
+      references.map((ref) => `· [${t(REF_KIND_KEY[ref.kind])}] ${ref.name}`).join('\n')
   }
   removeTarget.value = item
   removeMessage.value = message

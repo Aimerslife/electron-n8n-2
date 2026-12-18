@@ -79,7 +79,12 @@ export const useSettingsStore = defineStore('settings', () => {
           ...(current?.ai?.apiKeyEnc ? { apiKeyEnc: current.ai.apiKeyEnc } : {}),
           ...(current?.ai?.apiKeyEncByModel ? { apiKeyEncByModel: current.ai.apiKeyEncByModel } : {})
         },
-        mcp: { ...next.mcp, ...(current?.mcp?.token ? { token: current.mcp.token } : {}) }
+        mcp: { ...next.mcp, ...(current?.mcp?.token ? { token: current.mcp.token } : {}) },
+        // 飞书 App Secret 密文同样在广播里被清空：保留本地值，否则设置页「已配置」会闪回未配置
+        feishuApp: {
+          ...next.feishuApp,
+          ...(current?.feishuApp?.appSecretEnc ? { appSecretEnc: current.feishuApp.appSecretEnc } : {})
+        }
       }
       setThemeMode(next.theme)
       applyLocale(next.locale)

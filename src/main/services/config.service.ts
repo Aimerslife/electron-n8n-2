@@ -9,18 +9,22 @@ import Store from 'electron-store'
 import type { AppSettings } from '@shared/types'
 import { EVENT_CH } from '@shared/channels'
 import { mainLog } from '../utils/logger'
+import { portableDataDir } from '../portable'
 
 let store: Store<AppSettings> | null = null
 
 function defaultSettings(): AppSettings {
-  const documents = app.getPath('documents')
+  const portable = portableDataDir()
   return {
     // 默认亮色：Aura 的主形态是「纸白画布」，暗色是它的表面逻辑反转版本。
     // 注意这里是首启默认值的唯一真源 —— 渲染层的 readInitial() 只负责设置加载前的首帧。
     locale: 'zh-CN',
     theme: 'light',
-    workspaceDir: join(documents, 'FlowPilot'),
-    downloadDir: join(app.getPath('downloads'), 'FlowPilot'),
+    // 便携模式：工作区与下载目录落在程序旁 data/ 下（数据随程序走）；
+    // 常规模式沿用系统目录。已存在的 config.json 里的显式路径始终优先。
+    workspaceDir: portable ? join(portable, 'workspace') : join(app.getPath('documents'), 'FlowPilot'),
+    downloadDir: portable ? join(portable, 'downloads') : join(app.getPath('downloads'), 'FlowPilot'),
+    // browserDir 基于 userData（便携模式下已被 setPath 重定向到 data/userdata），自动跟随
     browserDir: join(app.getPath('userData'), 'browsers'),
     maxConcurrentRuns: 3,
     maxPagesPerProject: 4,
@@ -31,6 +35,8 @@ function defaultSettings(): AppSettings {
     loopIntervalMs: 0,
     // 运行结束桌面提醒默认开：主窗口收起时用户看不到界面，需要结果通知
     runNotify: true,
+    // 弹窗位置默认右下：与历史行为一致（旧 config.json 缺键时由 getSettings 浅合并兜底）
+    runNotifyPosition: 'bottom-right',
     // 专家模式默认关：普通用户先看到简单形态；技术性参数随开关显示
     expertMode: false,
     memoryLimitMb: 2048,
@@ -48,7 +54,9 @@ function defaultSettings(): AppSettings {
     /** MCP 服务器默认关闭；令牌留空 = 首次启用时自动生成 */
     mcp: { enabled: false, port: 39315, token: '' },
     /** 数据分析 Agent 默认拒绝：未授权时聊天页给引导，不静默读任何数据源 */
-    dataAgent: { allowAll: false, dataSourceIds: [] }
+    dataAgent: { allowAll: false, dataSourceIds: [] },
+    /** 飞书应用机器人默认未配置：私聊推送跳过，群 webhook 不受影响 */
+    feishuApp: { enabled: false, appId: '', appSecretEnc: '' }
   }
 }
 
@@ -139,7 +147,8 @@ export function publicSettings(payload: AppSettings): AppSettings {
   return {
     ...payload,
     ai: { ...payload.ai, apiKeyEnc: '', apiKeyEncByModel: {} },
-    mcp: { ...payload.mcp, token: '' }
+    mcp: { ...payload.mcp, token: '' },
+    feishuApp: { ...payload.feishuApp, appSecretEnc: '' }
   }
 }
 

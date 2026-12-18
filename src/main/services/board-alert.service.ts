@@ -14,6 +14,7 @@ import { kpiValueOf } from '@shared/board-data'
 import { dashboardDao } from '../store/dao/dashboard.dao'
 import { runBoardQuery } from './dashboard.service'
 import { pushWebhook } from './reportdoc.service'
+import { sendCardToTargets } from './feishu-app.service'
 import { notifyBoardAlert } from './run-notify'
 import { mainLog } from '../utils/logger'
 
@@ -119,6 +120,19 @@ async function checkRule(entry: { alert: BoardAlert; widget: BoardWidget; boardI
       if (!r.ok) mainLog.warn('告警飞书推送失败', { alert: alert.name, error: r.message })
     })
   }
+  // 飞书私聊逐人推送（与 webhook 并行；单人失败只记日志，不影响其它人）
+  if (alert.targets?.length) {
+    void sendCardToTargets(
+      alert.targets,
+      `🔴 数据告警：${alert.name}`,
+      `${detail}\n\n> 规则：${alert.name} · 检查间隔 ${(alert.intervalSec ?? 300) / 60} 分钟`,
+      'red'
+    ).then((results) => {
+      for (const r of results) {
+        if (!r.ok) mainLog.warn('告警飞书私聊推送失败', { alert: alert.name, target: r.name, error: r.message })
+      }
+    })
+  }
   mainLog.info('数据告警触发', { alert: alert.name, value: raw, severity })
 }
 
@@ -160,12 +174,30 @@ export async function testBoardAlert(alert: BoardAlert, widget: BoardWidget, boa
   notifyBoardAlert({ severity, title: alert.name, detail })
 
   const webhookUrl = alert.webhookUrl?.trim()
-  if (webhookUrl) {
-    const push = await pushWebhook(webhookUrl, detail, `🔴 数据告警：${alert.name}`, 'red')
+  const hasTargets = (alert.targets ?? []).some((t) => t.enabled !== false && t.openId.trim())
+  if (webhookUrl || hasTargets) {
+    const body = detail
+    const title = `🔴 数据告警：${alert.name}`
+    const parts: string[] = []
+    if (webhookUrl) {
+      const push = await pushWebhook(webhookUrl, body, title, 'red')
+      parts.push(`群 webhook 推送${push.ok ? '成功' : `失败：${push.message}`}`)
+    }
+    if (hasTargets) {
+      const results = await sendCardToTargets(alert.targets, title, body, 'red')
+      const okCount = results.filter((r) => r.ok).length
+      const failNames = results.filter((r) => !r.ok).map((r) => r.name)
+      parts.push(
+        okCount === results.length && failNames.length === 0
+          ? `私聊推送成功（${okCount} 人）`
+          : `私聊推送 ${okCount}/${results.length} 成功${failNames.length ? `（失败：${failNames.join('、')}）` : ''}`
+      )
+    }
+    const allOk = parts.every((p) => !p.includes('失败'))
     return {
-      ok: push.ok,
-      message: `已触发（当前值 ${valueText}，越${overMax ? '上' : '下'}限）；飞书推送${push.ok ? '成功' : `失败：${push.message}`}`
+      ok: allOk,
+      message: `已触发（当前值 ${valueText}，越${overMax ? '上' : '下'}限）；${parts.join('；')}`
     }
   }
-  return { ok: true, message: `已触发（当前值 ${valueText}，越${overMax ? '上' : '下'}限），桌面提醒已弹出（未配飞书 webhook）` }
+  return { ok: true, message: `已触发（当前值 ${valueText}，越${overMax ? '上' : '下'}限），桌面提醒已弹出（未配推送渠道）` }
 }

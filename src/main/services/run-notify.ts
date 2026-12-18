@@ -1,7 +1,8 @@
 /**
  * 运行结束桌面提醒（主进程自绘 toast）：
  * 主窗口收起（最小化 / 隐藏）时运行结束，在桌面右下角弹出结果通知条，
- * 点击通知聚焦主窗口。设置页「资源」分类的 runNotify 开关控制启停。
+ * 点击通知聚焦主窗口。设置页「外观」分类的 runNotify 开关控制启停，
+ * runNotifyPosition（工作区四角）控制弹出位置。
  *
  * 为什么不用系统 Notification：Windows 上免安装（electron.exe 直跑）的系统
  * toast 依赖开始菜单快捷方式与 AUMID 注册，开发态经常不显示、不可控；
@@ -181,6 +182,18 @@ export function notifyBoardAlert(info: AlertToastInfo): void {
   }
 }
 
+/** 按设置算弹窗左上角坐标：工作区（扣掉任务栏）四角内缩 MARGIN，默认右下 = 历史行为 */
+function toastOrigin(): { x: number; y: number } {
+  const { workArea } = screen.getPrimaryDisplay()
+  const position = getSettings().runNotifyPosition ?? 'bottom-right'
+  return {
+    x: position.endsWith('right')
+      ? workArea.x + workArea.width - WIDTH - MARGIN
+      : workArea.x + MARGIN,
+    y: position.startsWith('top') ? workArea.y + MARGIN : workArea.y + workArea.height - HEIGHT - MARGIN
+  }
+}
+
 function showRunToast(info: RunToastInfo | AlertToastInfo): void {
   const html = 'status' in info ? buildHtml(info) : buildAlertHtml(info)
   const load = (): string => `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
@@ -191,12 +204,12 @@ function showRunToast(info: RunToastInfo | AlertToastInfo): void {
     return
   }
 
-  const { workArea } = screen.getPrimaryDisplay()
+  const { x, y } = toastOrigin()
   const win = new BrowserWindow({
     width: WIDTH,
     height: HEIGHT,
-    x: workArea.x + workArea.width - WIDTH - MARGIN,
-    y: workArea.y + workArea.height - HEIGHT - MARGIN,
+    x,
+    y,
     frame: false,
     transparent: true,
     resizable: false,

@@ -601,6 +601,8 @@ export const zSettingPatch = z
     loopIntervalMs: z.number().int().min(0).max(60_000),
     /** 运行结束桌面提醒：主窗口收起时弹出（自绘 toast，见 main/services/run-notify.ts） */
     runNotify: z.boolean(),
+    /** 桌面提醒弹窗位置：工作区四角，默认右下 = 历史行为 */
+    runNotifyPosition: z.enum(['bottom-right', 'bottom-left', 'top-right', 'top-left']),
     /** 专家模式（默认关）：关闭时隐藏技术性参数，界面保持简单形态 */
     expertMode: z.boolean(),
     memoryLimitMb: z.number().int().min(0),
@@ -633,9 +635,22 @@ export const zSettingPatch = z
         allowAll: z.boolean(),
         dataSourceIds: z.array(z.string().min(1).max(64)).max(500)
       })
+      .optional(),
+    /** 飞书应用机器人：明文 appSecret 仅存在于本次传输，主进程加密后写 appSecretEnc，传空串即清除 */
+    feishuApp: z
+      .object({
+        enabled: z.boolean().optional(),
+        appId: z.string().max(200).optional(),
+        appSecret: z.string().max(400).optional()
+      })
       .optional()
   })
   .partial()
+
+/** 飞书私聊通道测试：openId 缺省 = 只验证 App ID/Secret 能否换取令牌 */
+export const zFeishuTest = z.object({
+  openId: z.string().min(1).max(120).optional()
+})
 
 export const zSchedulePreview = z.object({
   expr: z.string().max(160),
@@ -772,6 +787,9 @@ export const zBoardBind = z.object({
   steps: z.array(zPreprocessStep).max(10).optional()
 })
 
+/** 颜色值：hex/rgb/var() 等均放行（样式字段共用，必须声明在被引用的 schema 之前） */
+const zColor = z.string().max(120)
+
 export const zBoardStyle = z.object({
   unit: z.string().max(20).optional(),
   decimals: z.number().int().min(0).max(6).optional(),
@@ -793,6 +811,53 @@ export const zBoardStyle = z.object({
   compare: z.enum(['prev', 'yoy']).optional(),
   /** 对比涨跌颜色反转（绿跌红涨口径） */
   compareInverted: z.boolean().optional(),
+  /* 数值卡字号/颜色 */
+  valueSize: z.number().min(0).max(96).optional(),
+  valueColor: zColor.optional(),
+  labelSize: z.number().min(6).max(32).optional(),
+  /* 图表字号 */
+  axisLabelSize: z.number().min(6).max(24).optional(),
+  axisNameSize: z.number().min(6).max(24).optional(),
+  xAxisName: z.string().max(40).optional(),
+  legendSize: z.number().min(6).max(24).optional(),
+  tooltipSize: z.number().min(8).max(24).optional(),
+  /* 数据标签 */
+  dataLabelShow: z.boolean().optional(),
+  dataLabelSize: z.number().min(6).max(24).optional(),
+  dataLabelPos: z.enum(['top', 'inside', 'bottom']).optional(),
+  /* 网格线 / 零基准 */
+  gridShow: z.boolean().optional(),
+  gridStyle: z.enum(['solid', 'dashed', 'dotted']).optional(),
+  zeroLine: z.boolean().optional(),
+  /* 参考线 / 参考区间 */
+  markLines: z
+    .array(
+      z.object({
+        value: z.number(),
+        label: z.string().max(60).optional(),
+        color: zColor.optional(),
+        style: z.enum(['solid', 'dashed', 'dotted']).optional(),
+        width: z.number().min(0.5).max(8).optional()
+      })
+    )
+    .max(6)
+    .optional(),
+  markArea: z
+    .object({ from: z.number(), to: z.number(), label: z.string().max(60).optional(), color: zColor.optional() })
+    .nullable()
+    .optional(),
+  /* 表格 */
+  tableHeaderSize: z.number().min(6).max(24).optional(),
+  tableHeaderColor: zColor.optional(),
+  tableHeaderBg: zColor.optional(),
+  tableCellSize: z.number().min(6).max(24).optional(),
+  tableZebra: z.boolean().optional(),
+  tableDensity: z.enum(['compact', 'normal', 'relaxed']).optional(),
+  /* 文本卡 */
+  textAlign: z.enum(['left', 'center', 'right']).optional(),
+  textVAlign: z.enum(['top', 'middle', 'bottom']).optional(),
+  textSize: z.number().min(8).max(48).optional(),
+  textLineHeight: z.number().min(1).max(3).optional(),
   /* 图表坐标轴 / 图例 / 参考线 / 动画 */
   yMin: z.number().nullable().optional(),
   yMax: z.number().nullable().optional(),
@@ -803,8 +868,7 @@ export const zBoardStyle = z.object({
   animation: z.boolean().optional()
 })
 
-/** 卡片外观（背景/边框/间距/标题区），全部可选；颜色允许 hex/rgb/var() 形式 */
-const zColor = z.string().max(120)
+/** 卡片外观（背景/边框/间距/标题区），全部可选 */
 export const zBoardAppearance = z.object({
   bgMode: z.enum(['theme', 'solid', 'gradient', 'transparent']).optional(),
   bgColor: zColor.optional(),
@@ -821,7 +885,17 @@ export const zBoardAppearance = z.object({
   titleColor: zColor.optional(),
   titleWeight: z.enum(['normal', 'medium', 'semibold', 'bold']).optional(),
   subtitle: z.string().max(200).optional(),
-  titleDivider: z.boolean().optional()
+  titleDivider: z.boolean().optional(),
+  titleIcon: z.string().max(60).optional(),
+  titleBorderWidth: z.number().min(0).max(20).optional(),
+  titleBorderColor: zColor.optional(),
+  titleBorderStyle: z.enum(['solid', 'dashed', 'dotted']).optional(),
+  titleRadius: z.number().min(0).max(60).optional(),
+  titleShadow: z.enum(['none', 'sm', 'md', 'lg']).optional(),
+  titleBgColor: zColor.optional(),
+  titlePadding: z.number().min(0).max(40).optional(),
+  /** 卡片级：忽略板级默认外观 */
+  lockDefaults: z.boolean().optional()
 })
 
 export const zBoardWidget = z.object({
@@ -861,13 +935,24 @@ export const zBoardWidget = z.object({
   imageBorder: z.boolean().optional()
 })
 
+/** 飞书私聊接收人：应用机器人按 open_id 直发（报告/告警/快照三处共用） */
+export const zPushTarget = z.object({
+  id: z.string().min(1).max(80),
+  name: z.string().min(1).max(60),
+  openId: z.string().min(1).max(120),
+  enabled: z.boolean().optional()
+})
+
 export const zDashboardLayout = z.object({
   widgets: z.array(zBoardWidget).max(100),
   defaults: z
     .object({
       appearance: zBoardAppearance.optional(),
       palette: z.enum(['theme', 'tableau10', 'tableau20', 'monochrome', 'warm', 'cool']).optional(),
-      background: zColor.optional()
+      background: zColor.optional(),
+      /** 板底色透明度（0–100；空 = 不透明） */
+      backgroundOpacity: z.number().min(0).max(100).optional(),
+      density: z.enum(['compact', 'normal', 'relaxed']).optional()
     })
     .optional(),
   /** 数据告警规则（随看板落库，主进程 tick 评估） */
@@ -881,6 +966,7 @@ export const zDashboardLayout = z.object({
         min: z.number().optional(),
         intervalSec: z.number().int().min(60).max(86_400).optional(),
         webhookUrl: z.string().max(600).optional(),
+        targets: z.array(zPushTarget).max(50).optional(),
         enabled: z.boolean().optional()
       })
     )
@@ -904,6 +990,7 @@ export const zDashboardLayout = z.object({
   snapshot: z
     .object({
       webhookUrl: z.string().max(600).optional(),
+      targets: z.array(zPushTarget).max(50).optional(),
       cronExpr: z.string().max(100).optional(),
       enabled: z.boolean().optional()
     })
@@ -1056,6 +1143,8 @@ export const zReportDoc = z.object({
       background: zColor.optional(),
       backgroundImage: z.string().max(2_400_000).optional(),
       backgroundFit: z.enum(['cover', 'contain', 'repeat']).optional(),
+      /** 背景透明度（0–100；空 = 不透明） */
+      backgroundOpacity: z.number().min(0).max(100).optional(),
       // 子块：间距 / 圆角 / 边框（与 lib/report-style.ts 的上下限保持一致）
       blockGap: z.number().min(0).max(48).optional(),
       blockRadius: z.number().min(0).max(32).optional(),
@@ -1169,7 +1258,11 @@ export const zReportDocUpdate = z.object({
   name: z.string().min(1).max(120).optional(),
   doc: zReportDoc.optional(),
   channels: z
-    .object({ webhookUrl: z.string().max(600).optional() })
+    .object({
+      webhookUrl: z.string().max(600).optional(),
+      targets: z.array(zPushTarget).max(50).optional(),
+      format: z.enum(['card', 'image', 'pdf', 'html']).optional()
+    })
     .optional(),
   cronExpr: z.string().max(100).optional(),
   scheduleArmed: z.boolean().optional()

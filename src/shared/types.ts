@@ -638,6 +638,16 @@ export interface DataSource {
   updatedAt: string
 }
 
+/**
+ * 数据源引用者（删除前检查）：工作流节点 / 看板卡片 / 数据视图 / 报告块的查询里
+ * 都可能引用同一个数据源，删除会让这些位置取数失败。
+ */
+export interface DataSourceReference {
+  kind: 'workflow' | 'dashboard' | 'report' | 'view'
+  id: string
+  name: string
+}
+
 /* ------------------------------------------------------------------ */
 /* 数据看板（M8）                                                       */
 /* ------------------------------------------------------------------ */
@@ -755,6 +765,26 @@ export interface WidgetBind {
   steps?: PreprocessStep[]
 }
 
+/** Y 轴参考线（markLines 数组项）：比单值 markLine 多了颜色/线型/粗细 */
+export interface MarkLineSpec {
+  value: number
+  label?: string
+  /** 线色（空 = 主题警示红 #e11d48） */
+  color?: string
+  /** 线型（缺省 dashed） */
+  style?: 'solid' | 'dashed' | 'dotted'
+  /** 线宽（缺省 1.5） */
+  width?: number
+}
+
+/** 参考区间（两值之间着色，如「合理区间 80~120」） */
+export interface MarkAreaSpec {
+  from: number
+  to: number
+  label?: string
+  color?: string
+}
+
 /** 卡片样式 */
 export interface WidgetStyle {
   /** KPI：单位后缀；chart：Y 轴名 */
@@ -785,6 +815,13 @@ export interface WidgetStyle {
   compare?: 'prev' | 'yoy'
   /** 对比涨跌颜色反转（绿跌红涨，部分业务口径） */
   compareInverted?: boolean
+  /* —— 数值卡（KPI）字号与颜色 —— */
+  /** 主数值字号（px；空/0 = 按卡片尺寸自适应 clamp） */
+  valueSize?: number
+  /** 主数值颜色（空 = 主题主文字色；阈值 warn/danger 仍优先生效） */
+  valueColor?: string
+  /** 辅助行字号（对比 / 目标 / 迷你指标；缺省 11） */
+  labelSize?: number
   /* —— 图表坐标轴 / 图例（直角坐标图） —— */
   /** Y 轴最小值（空 = 自动）；yMin=yMax=同值时 ECharts 自动兜底 */
   yMin?: number | null
@@ -792,14 +829,62 @@ export interface WidgetStyle {
   yMax?: number | null
   /** X 轴类目标签旋转角度（0/15/30/45/90；长类目防重叠） */
   axisRotate?: number
+  /** 轴刻度标签字号（缺省 10） */
+  axisLabelSize?: number
+  /** 轴名 / 雷达轴名 / visualMap 字号（缺省 10） */
+  axisNameSize?: number
+  /** 轴标题（X 轴显示名；空 = 不显示。Y 轴名沿用 unit 字段） */
+  xAxisName?: string
   /** 图例显示（多系列图默认开；单系列默认关） */
   legendShow?: boolean
   /** 图例位置 */
   legendPos?: 'top' | 'bottom' | 'right'
+  /** 图例字号（缺省 11） */
+  legendSize?: number
+  /** 提示框字号（缺省 12） */
+  tooltipSize?: number
+  /** 数据标签：直角坐标显示每点数值；饼/漏斗/树图控制是否常显 */
+  dataLabelShow?: boolean
+  /** 数据标签字号（缺省 11） */
+  dataLabelSize?: number
+  /** 数据标签位置（直角坐标：top/inside/bottom；按形态自动兜底） */
+  dataLabelPos?: 'top' | 'inside' | 'bottom'
+  /** 网格线显示（直角坐标 Y 轴 splitLine；缺省 true） */
+  gridShow?: boolean
+  /** 网格线线型（缺省 solid，保持旧观感） */
+  gridStyle?: 'solid' | 'dashed' | 'dotted'
+  /** 零值基准线（Y=0 实线，缺省 false） */
+  zeroLine?: boolean
   /** Y 轴目标参考线（markLine）：值 + 标签，虚线横线 */
   markLine?: { value: number; label?: string } | null
+  /** 多参考线（颜色/线型/粗细可配；与旧 markLine 并存时合并渲染） */
+  markLines?: MarkLineSpec[]
+  /** 参考区间（两值之间着色，标记「合理区间」） */
+  markArea?: MarkAreaSpec | null
   /** 关闭图表动画（投屏/截图场景） */
   animation?: boolean
+  /* —— 表格 —— */
+  /** 表头字号（缺省 10） */
+  tableHeaderSize?: number
+  /** 表头文字颜色（空 = 主题次级文字色） */
+  tableHeaderColor?: string
+  /** 表头底色（空 = 主题 chip 底色） */
+  tableHeaderBg?: string
+  /** 单元格字号（缺省 12） */
+  tableCellSize?: number
+  /** 斑马纹（偶数行底色） */
+  tableZebra?: boolean
+  /** 行高密度 */
+  tableDensity?: 'compact' | 'normal' | 'relaxed'
+  /* —— 文本卡 —— */
+  /** 文本水平对齐（缺省 left） */
+  textAlign?: 'left' | 'center' | 'right'
+  /** 文本垂直对齐（缺省 top） */
+  textVAlign?: 'top' | 'middle' | 'bottom'
+  /** 文本字号（px；空 = 跟随卡片默认） */
+  textSize?: number
+  /** 文本行高倍数（缺省 1.6） */
+  textLineHeight?: number
 }
 
 /**
@@ -832,6 +917,21 @@ export interface WidgetAppearance {
   subtitle?: string
   /** 标题下分隔线 */
   titleDivider?: boolean
+  /** 标题图标（PrimeIcons 名称，渲染层按 ui/icons.ts 注册表解析；未登记的名字忽略） */
+  titleIcon?: string
+  /* —— 标题框（边框 + 内背景）：全部为空 = 不画框，观感与旧版一致 —— */
+  titleBorderWidth?: number
+  titleBorderColor?: string
+  /** 标题框线型（缺省 solid） */
+  titleBorderStyle?: 'solid' | 'dashed' | 'dotted'
+  titleRadius?: number
+  titleShadow?: 'none' | 'sm' | 'md' | 'lg'
+  /** 标题框内背景色（空 = 透明） */
+  titleBgColor?: string
+  /** 标题框内边距（px，四向等值；空 = 缺省 6px 上下 / 8px 左右） */
+  titlePadding?: number
+  /** 忽略板级默认外观（本卡只认自己配置 + 主题；用于「板级改了我不跟」） */
+  lockDefaults?: boolean
 }
 
 export interface BoardWidget {
@@ -875,6 +975,24 @@ export interface BoardWidget {
   imageBorder?: boolean
 }
 
+/**
+ * 飞书私聊接收人：应用机器人按 open_id 直发单聊卡片。
+ *
+ * 为什么只存 open_id：群自定义机器人 webhook 只能发到它自己所在的群，
+ * 无法触达个人；应用机器人（tenant_access_token + im/v1/messages）才能按
+ * receive_id_type=open_id 直发个人。open_id 是应用维度稳定标识，取一次即可长期用。
+ */
+export interface ReportPushTarget {
+  /** 稳定 id（列表增删/测试定位用，与 open_id 分开以免改名换 id） */
+  id: string
+  /** 接收人显示名（界面与推送留档用；不影响发送） */
+  name: string
+  /** 飞书 open_id（ou_ 开头） */
+  openId: string
+  /** 是否启用（缺省 true） */
+  enabled?: boolean
+}
+
 /** 看板告警规则：绑定某张数据卡的指标做阈值检查，越限推送（随 layout 落库） */
 export interface BoardAlert {
   id: string
@@ -889,6 +1007,8 @@ export interface BoardAlert {
   intervalSec?: number
   /** 飞书群机器人 webhook（空 = 只发桌面 toast） */
   webhookUrl?: string
+  /** 飞书私聊接收人（应用机器人按 open_id 直发；与 webhook 可同时用，各自独立成败） */
+  targets?: ReportPushTarget[]
   /** 规则开关 */
   enabled?: boolean
 }
@@ -897,6 +1017,8 @@ export interface BoardAlert {
 export interface BoardSnapshot {
   /** 飞书群机器人 webhook */
   webhookUrl?: string
+  /** 飞书私聊接收人（应用机器人按 open_id 直发；与 webhook 可同时用） */
+  targets?: ReportPushTarget[]
   /** 推送节奏（cron 表达式，如 0 9 * * * 每天早九点） */
   cronExpr?: string
   /** 推送开关 */
@@ -958,6 +1080,10 @@ export interface DashboardLayout {
     appearance?: WidgetAppearance
     palette?: ChartPalette
     background?: string
+    /** 板底色透明度（0–100，100 = 不透明；空 = 100）。缺省走主题凹陷画布色时不参与 */
+    backgroundOpacity?: number
+    /** 板级密度：卡片间距档位（缺省 normal = 12px） */
+    density?: 'compact' | 'normal' | 'relaxed'
   }
   /** 数据告警规则（随看板落库；主进程 tick 周期评估） */
   alerts?: BoardAlert[]
@@ -1006,6 +1132,8 @@ export interface ReportDocTheme {
   backgroundImage?: string
   /** 背景图铺法（缺省 cover） */
   backgroundFit?: 'cover' | 'contain' | 'repeat'
+  /** 背景透明度（0–100，100 = 不透明；空 = 100）。色与图一起淡出 */
+  backgroundOpacity?: number
   /** 子块间距（px，0–48；空 = 16） */
   blockGap?: number
   /** 子块圆角（px，0–32；空 = 12） */
@@ -1197,7 +1325,20 @@ export interface ReportDocSummary {
   createdAt: string
   updatedAt: string
   /** 推送渠道：飞书群机器人 webhook（空 = 不推送，仅生成留档） */
-  channels: { webhookUrl?: string }
+  channels: {
+    webhookUrl?: string
+    /** 飞书私聊接收人（应用机器人统一凭据 + 各自 open_id） */
+    targets?: ReportPushTarget[]
+    /**
+     * 推送形式（报告级统一选择，缺省 card = 飞书卡片）：
+     * - card：富文本卡片（群 webhook 与私聊同款，原有行为）
+     * - image：整份报告截成一张长图发给私聊
+     * - pdf：整份报告导出 PDF 附件发给私聊
+     * - html：自包含 HTML 文件附件发给私聊（对方下载后用浏览器打开，图表可交互）
+     * 群 webhook 只支持卡片，选择其它形式时群 webhook 仍发卡片。
+     */
+    format?: 'card' | 'image' | 'pdf' | 'html'
+  }
   /** 调度：cronExpr 空 = 不排期（仅手动生成）；armed = 点亮 */
   cronExpr?: string
   scheduleArmed?: boolean
@@ -1222,8 +1363,8 @@ export interface ReportDocRun {
   markdown: string
   /** 数据指纹（各块行集 hash）；同周期判重 */
   dataHash: string
-  /** 推送结果明细 */
-  pushes: Array<{ channel: 'webhook' | 'email'; ok: boolean; message: string; at: string }>
+  /** 推送结果明细（feishu = 应用机器人私聊；message 内含接收人名称） */
+  pushes: Array<{ channel: 'webhook' | 'email' | 'feishu'; ok: boolean; message: string; at: string }>
   error?: string
 }
 
@@ -1288,6 +1429,20 @@ export interface DataAgentSettings {
   dataSourceIds: string[]
 }
 
+/**
+ * 飞书应用机器人凭据（全局唯一）：企业自建应用把消息以机器人身份直发个人。
+ * App Secret 绝不落明文：只存 safeStorage 加密后的 `appSecretEnc`，
+ * 明文仅存在于设置保存的那一次 IPC 传输中。
+ */
+export interface FeishuAppSettings {
+  /** 总开关：关 = 所有私聊推送跳过（群 webhook 不受影响） */
+  enabled: boolean
+  /** 应用 App ID（cli_ 开头） */
+  appId: string
+  /** safeStorage 加密后的 App Secret（base64） */
+  appSecretEnc: string
+}
+
 export interface AppSettings {
   locale: Locale
   theme: ThemeMode
@@ -1313,6 +1468,11 @@ export interface AppSettings {
    * 弹自绘通知条，点击聚焦主窗口。用户正看着界面时不弹。
    */
   runNotify: boolean
+  /**
+   * 桌面提醒弹窗位置：工作区（扣掉任务栏）四角之一，默认右下 = 历史行为。
+   * 同时作用于运行结束提醒与数据告警提醒（两者共用同一自绘 toast 窗口）。
+   */
+  runNotifyPosition: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left'
   /**
    * 专家模式（默认关 = 简单模式）：关闭时界面隐藏技术性参数与高级概念
    * （节点并行度/运行节奏等资源参数），功能本身不受影响。面向非专业用户的默认形态。
@@ -1340,6 +1500,11 @@ export interface AppSettings {
   mcp: McpSettings
   /** 数据分析 Agent 的数据源访问权限（默认拒绝，见 DataAgentSettings） */
   dataAgent: DataAgentSettings
+  /**
+   * 飞书应用机器人（全局唯一凭据，所有报告/告警/快照共用）。
+   * 用于给个人发私聊卡片；与各报告自己的群 webhook 并存，互不替代。
+   */
+  feishuApp: FeishuAppSettings
 }
 
 /** 「检查更新」结果：主进程只做「取版本号 + 比较」，不负责下载安装 */

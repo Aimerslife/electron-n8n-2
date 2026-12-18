@@ -142,6 +142,10 @@ export const api = {
     exportFile: () => invoke(CH.setting.export),
     importFile: () => invoke(CH.setting.import)
   },
+  feishu: {
+    /** 连通性测试：不传 openId = 只验证凭据；传了则真发一条私聊卡片 */
+    test: (payload?: { openId?: string }) => invoke(CH.feishu.test, payload ?? {})
+  },
   env: {
     /** 变量名清单（值加密存储，渲染层永远拿不到明文） */
     list: () => invoke(CH.env.list),

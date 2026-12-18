@@ -15,10 +15,12 @@ import { request as undiciRequest } from 'undici'
 // xlsx 是 CJS 包：ESM 主进程里只能走默认导入，命名导入在运行时拿不到
 import XLSX from 'xlsx'
 import type Database from 'better-sqlite3'
-import type { DataSource, DataSourceType, JoinDiag, PreprocessStep } from '@shared/types'
+import type { DataSource, DataSourceReference, DataSourceType, JoinDiag, PreprocessStep } from '@shared/types'
 import type { DataSourcePreviewResult, DataSourceTestResult } from '@shared/api'
 import { applySteps, isStepsOutcome, type JoinSources } from '@shared/board-preprocess'
 import { dataSourceDao, type DataSourceRow } from '../store/dao/datasource.dao'
+import { dashboardDao } from '../store/dao/dashboard.dao'
+import { reportDocDao } from '../store/dao/reportdoc.dao'
 import { workflowDao } from '../store/dao/workflow.dao'
 import { newId, nowIso } from '../utils/id'
 import { parseCsv } from './csv'
@@ -583,6 +585,8 @@ const VIEW_JOIN_ROW_LIMIT = 20000
 
 export interface ExpandedViewResult {
   rows: Row[]
+  /** 截断前的总行数（rows 被 maxRows 截断时用它显示「共 N 条，仅显示前 M 条」） */
+  total: number
   /** join 步骤诊断（视图步骤链含 join 时产生；预览页与卡片管道可一并展示） */
   joinDiags?: JoinDiag[]
 }
@@ -649,7 +653,11 @@ async function applyViewSteps(
 ): Promise<ExpandedViewResult> {
   const steps = Array.isArray(config.steps) ? (config.steps as PreprocessStep[]) : []
   if (!steps.length) {
-    return { rows: maxRows > 0 ? rows.slice(0, maxRows) : rows }
+    return {
+      rows: maxRows > 0 ? rows.slice(0, maxRows) : rows,
+      // 截断前总量：预览页据此显示「共 N 条，仅显示前 M 条」
+      total: rows.length
+    }
   }
   // join 右表预读：readDataSourceById 只读继承（api 轮询缓存/门禁/maxRows 全继承）
   const joins: JoinSources = new Map()
@@ -666,12 +674,21 @@ async function applyViewSteps(
   const out = isStepsOutcome(outcome) ? outcome.rows : outcome
   return {
     rows: maxRows > 0 ? out.slice(0, maxRows) : out,
+    total: out.length,
     ...(isStepsOutcome(outcome) && outcome.joinDiags.length ? { joinDiags: outcome.joinDiags } : {})
   }
 }
 
-/** 供引擎执行器调用：读数据 + 解密密码；开了轮询的数据源直接吃缓存（零网络延迟） */
-export async function readDataSourceById(id: string, maxRows = 0): Promise<unknown> {
+/**
+ * 按数据源类型取解密后的密码（非密码类型返回空串）。
+ * 供看板/报表这类「自己组装 readPayload 参数」的调用方复用，避免它们漏传密码
+ * 导致 WebDAV / API Basic 认证在卡片取数时静默 401。
+ */
+export function dataSourcePasswordOf(type: string, secret: string | null): string {
+  return isPasswordType(type) ? decryptSecret(secret) : ''
+}
+
+/** 供引擎执行器调用：读数据 + 解密密码；开了轮询的数据源直接吃缓存（零网络延迟） */export async function readDataSourceById(id: string, maxRows = 0): Promise<unknown> {
   // view 类型必须先展开成行集（对下游透明：script 的 source 变量 /
   // datasource.read 节点拿到的就是加工后的行数组，零改动获得 join 能力）。
   // 展开内部读基础源走 readDataSourceById —— worker 快路径在那一层生效。
@@ -817,9 +834,24 @@ function mentionsDataSourceId(value: unknown, id: string, depth = 0): boolean {
   return false
 }
 
-/** 引用检查只看草稿图（运行前必经的编辑态）；draft_json 解析失败按无引用处理 */
-export function findDataSourceReferences(id: string): Array<{ workflowId: string; workflowName: string }> {
-  const references = new Map<string, string>()
+/**
+ * 引用检查：工作流草稿图 / 看板卡片 / 数据视图 / 报告块里所有引用该数据源的位置。
+ *
+ * 用深搜值匹配而不是逐种 schema 分支：查询/步骤链/看板布局的引用字段名各有不同
+ * （dataSourceId、baseSourceId、join.rightDataSourceId…），逐处枚举迟早漏；
+ * id 是全局唯一串，深搜不会误报。
+ */
+export function findDataSourceReferences(id: string): DataSourceReference[] {
+  const references: DataSourceReference[] = []
+  const seen = new Set<string>()
+  const push = (kind: DataSourceReference['kind'], refId: string, name: string): void => {
+    const key = `${kind}:${refId}`
+    if (seen.has(key)) return
+    seen.add(key)
+    references.push({ kind, id: refId, name })
+  }
+
+  // 工作流：只看草稿图（运行前必经的编辑态）
   for (const row of workflowDao.all(true)) {
     let draft: unknown
     try {
@@ -828,11 +860,44 @@ export function findDataSourceReferences(id: string): Array<{ workflowId: string
       continue
     }
     const nodes = (draft as { nodes?: unknown[] }).nodes ?? []
-    if (nodes.some((node) => mentionsDataSourceId(node, id))) {
-      references.set(row.id, row.name)
-    }
+    if (nodes.some((node) => mentionsDataSourceId(node, id))) push('workflow', row.id, row.name)
   }
-  return [...references].map(([workflowId, workflowName]) => ({ workflowId, workflowName }))
+
+  // 看板：卡片 query.dataSourceId / bind.steps 里的 join 右表都落在 layout_json 内
+  for (const row of dashboardDao.list()) {
+    let layout: unknown
+    try {
+      layout = JSON.parse(row.layoutJson)
+    } catch {
+      continue
+    }
+    if (mentionsDataSourceId(layout, id)) push('dashboard', row.id, row.name)
+  }
+
+  // 报告：KPI/图表/表格块的 query 与步骤链都在 doc_json 内
+  for (const row of reportDocDao.list()) {
+    let doc: unknown
+    try {
+      doc = JSON.parse(row.docJson)
+    } catch {
+      continue
+    }
+    if (mentionsDataSourceId(doc, id)) push('report', row.id, row.name)
+  }
+
+  // 数据视图：别的视图把它当基础源 / join 右表时，删除会让上层视图失效
+  for (const row of dataSourceDao.list()) {
+    if (row.id === id || row.type !== 'view') continue
+    let config: unknown
+    try {
+      config = JSON.parse(row.configJson)
+    } catch {
+      continue
+    }
+    if (mentionsDataSourceId(config, id)) push('view', row.id, row.name)
+  }
+
+  return references
 }
 
 export async function testDataSource(input: {
@@ -900,8 +965,9 @@ export async function previewDataSource(id: string, limit = 50): Promise<DataSou
     return {
       columns: deriveColumns(viewRows),
       rows: viewRows.map((r) => stringifyRow(r)),
-      total: expanded.rows.length,
-      truncated: expanded.rows.length > viewRows.length,
+      // total 是截断前的全量行数；预览行数比它少才标记 truncated
+      total: expanded.total,
+      truncated: expanded.total > viewRows.length,
       ...(expanded.joinDiags?.length ? { joinDiags: expanded.joinDiags } : {})
     }
   }
@@ -950,8 +1016,8 @@ export async function previewViewDraft(input: {
   return {
     columns: deriveColumns(viewRows),
     rows: viewRows.map((r) => stringifyRow(r)),
-    total: expanded.rows.length,
-    truncated: expanded.rows.length > viewRows.length,
+    total: expanded.total,
+    truncated: expanded.total > viewRows.length,
     ...(expanded.joinDiags?.length ? { joinDiags: expanded.joinDiags } : {})
   }
 }

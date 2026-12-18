@@ -67,6 +67,32 @@ test('配置背景色 + 背景图：body 落到导出 HTML，且强制打印底�
   assert.ok(body.includes('-webkit-print-color-adjust:exact'))
 })
 
+test('背景透明度 100 与未配置等价：导出的 body 内联样式逐字不变', () => {
+  const plain = bodyStyleOf(buildReportHtml(makeDoc({ background: '#0f172a' }), CTX))
+  const full = bodyStyleOf(buildReportHtml(makeDoc({ background: '#0f172a', backgroundOpacity: 100 }), CTX))
+  assert.equal(full, plain)
+})
+
+test('背景透明度 < 100：底色以 color-mix 混到白纸上（纸张不可透明，混色即等价观感）', () => {
+  const body = bodyStyleOf(buildReportHtml(makeDoc({ background: '#0f172a', backgroundOpacity: 40 }), CTX))
+  assert.ok(body.includes('background-color:color-mix(in srgb, #0f172a 40%, #ffffff)'))
+  assert.ok(body.includes('print-color-adjust:exact'), '半透明背景同样需要省墨模式放行')
+})
+
+test('背景图 + 透明度：导出叠一层 wash 把图压到 alpha，图铺法仍随 fit', () => {
+  const body = bodyStyleOf(
+    buildReportHtml(
+      makeDoc({ background: '#0f172a', backgroundImage: 'data:image/png;base64,AAA', backgroundFit: 'repeat', backgroundOpacity: 25 }),
+      CTX
+    )
+  )
+  assert.ok(body.includes('background-image:linear-gradient('))
+  assert.ok(body.includes('75%, transparent)'), '75% 的底色 wash（100 - 25）')
+  assert.ok(body.includes('url("data:image/png;base64,AAA")'))
+  assert.ok(body.includes('background-size:auto, auto'))
+  assert.ok(body.includes('background-repeat:no-repeat, repeat'))
+})
+
 test('配置间距/圆角/边框：章节卡片样式与首章 24px 间距写进 HTML', () => {
   const html = buildReportHtml(
     makeDoc({ blockGap: 30, blockRadius: 20, blockBorderColor: '#ff0000' }),

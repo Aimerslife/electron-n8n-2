@@ -7,7 +7,7 @@
  * 叙事卡（text/image/progress/kpiGrid/iframe）无数据 Tab，只出各自内容字段。
  */
 import { computed, ref, watch } from 'vue'
-import type { BoardWidget } from '@shared/types'
+import type { BoardWidget, MarkLineSpec } from '@shared/types'
 import { useI18n } from 'vue-i18n'
 import { useWorkflowStore } from '@/stores/workflow'
 import StepChainEditor from './StepChainEditor.vue'
@@ -20,6 +20,7 @@ import UiButton from '@/ui/UiButton.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
 import UiSegmented from '@/ui/UiSegmented.vue'
 import UiColorPicker from '@/ui/UiColorPicker.vue'
+import WidgetAppearanceForm from './WidgetAppearanceForm.vue'
 import MonacoEditor from '@/components/common/MonacoEditor.vue'
 import { api } from '@/lib/api'
 
@@ -207,6 +208,45 @@ function removeSeriesColor(index: number): void {
   delete widget.value.style.seriesColors
   emit('change')
 }
+
+/* ---------------- 参考线 / 参考区间 ---------------- */
+
+/** 参考线行：旧单值 markLine 归一化为首行（编辑后统一写 markLines，避免两处配置打架） */
+const markLineRows = computed<MarkLineSpec[]>(() => {
+  const s = widget.value?.style
+  if (!s) return []
+  const legacy: MarkLineSpec[] = s.markLine ? [{ value: s.markLine.value, label: s.markLine.label }] : []
+  return [...legacy, ...(s.markLines ?? [])]
+})
+function writeMarkLineRows(rows: MarkLineSpec[]): void {
+  if (!widget.value) return
+  // 旧单值字段迁到 markLines：同一张卡只留一套参考线配置
+  if (widget.value.style.markLine) delete widget.value.style.markLine
+  setStyle({ markLines: rows.length ? rows : undefined })
+}
+function patchMarkLineRow(index: number, part: Partial<MarkLineSpec>): void {
+  writeMarkLineRows(markLineRows.value.map((row, i) => (i === index ? { ...row, ...part } : row)))
+}
+function addMarkLine(): void {
+  writeMarkLineRows([...markLineRows.value, { value: 0 }])
+}
+function removeMarkLine(index: number): void {
+  writeMarkLineRows(markLineRows.value.filter((_, i) => i !== index))
+}
+
+/** 参考区间（两值之间着色）：两端都填才生效；清空任一端即撤掉 */
+function setMarkAreaPart(part: { from?: number | ''; to?: number | ''; label?: string }): void {
+  if (!widget.value) return
+  const cur = widget.value.style.markArea ?? { from: 0, to: 0 }
+  const from = part.from === undefined ? cur.from : part.from === '' ? undefined : Number(part.from)
+  const to = part.to === undefined ? cur.to : part.to === '' ? undefined : Number(part.to)
+  const label = part.label === undefined ? cur.label : part.label || undefined
+  if (from === undefined || to === undefined || !Number.isFinite(from) || !Number.isFinite(to)) {
+    setStyle({ markArea: null })
+    return
+  }
+  setStyle({ markArea: { from, to, label } })
+}
 /** 外观：null 值键直接落对象（「跟随主题」语义），解析器会 clean 掉 */
 function setAppearance(part: Partial<NonNullable<BoardWidget['appearance']>>): void {
   if (!widget.value) return
@@ -311,34 +351,6 @@ function removeKpiItem(index: number): void {
 
 const appearance = computed(() => (widget.value?.appearance ?? {}) as NonNullable<BoardWidget['appearance']>)
 
-const bgModeItems = computed(() => [
-  { label: t('board.bgTheme'), value: 'theme' },
-  { label: t('board.bgSolid'), value: 'solid' },
-  { label: t('board.bgGradient'), value: 'gradient' },
-  { label: t('board.bgTransparent'), value: 'transparent' }
-])
-const alignItems = computed(() => [
-  { label: t('board.alignLeft'), value: 'left' },
-  { label: t('board.alignCenter'), value: 'center' },
-  { label: t('board.alignRight'), value: 'right' }
-])
-const weightItems = computed(() => [
-  { label: t('board.weightNormal'), value: 'normal' },
-  { label: t('board.weightMedium'), value: 'medium' },
-  { label: t('board.weightSemibold'), value: 'semibold' },
-  { label: t('board.weightBold'), value: 'bold' }
-])
-const shadowItems = computed(() => [
-  { label: t('board.shadowNone'), value: 'none' },
-  { label: t('board.shadowSm'), value: 'sm' },
-  { label: t('board.shadowMd'), value: 'md' },
-  { label: t('board.shadowLg'), value: 'lg' }
-])
-const borderStyleItems = computed(() => [
-  { label: t('board.borderSolid'), value: 'solid' },
-  { label: t('board.borderDashed'), value: 'dashed' },
-  { label: t('board.borderDotted'), value: 'dotted' }
-])
 const paletteItems = computed(() =>
   (['theme', 'tableau10', 'tableau20', 'monochrome', 'warm', 'cool'] as const).map((p) => ({ label: t(`board.palette_${p}`), value: p }))
 )
@@ -736,74 +748,9 @@ let diagTimer = 0
 
       <!-- ============ 样式 Tab ============ -->
       <div v-show="tab === 'style'" class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3 py-3">
-        <!-- —— 标题区 —— -->
-        <div class="text-[11px] font-600" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.secTitle') }}</div>
-        <UiToggle :model-value="appearance.titleShow ?? true" :label="t('board.cfgShowTitle')" show-label @update:model-value="(v: boolean) => setAppearance({ titleShow: v })" />
-        <UiField :label="t('board.cfgSubtitle')">
-          <UiInput block :model-value="appearance.subtitle ?? ''" @update:model-value="(v: string) => setAppearance({ subtitle: v })" />
-        </UiField>
-        <div class="grid grid-cols-2 gap-2">
-          <UiField :label="t('board.cfgTitleAlign')">
-            <!-- 段高 30px + 上下 3px 内边距 = 36px，与同行的 UiSelect（--h-input）等高；双类名变体保证压过 sm 档内置高度 -->
-            <UiSegmented block class="[&_.p-togglebutton.p-togglebutton]:!h-[30px]" :model-value="appearance.titleAlign ?? 'left'" :items="alignItems" size="sm" @update:model-value="(v: string) => setAppearance({ titleAlign: v as 'left' | 'center' | 'right' })" />
-          </UiField>
-          <UiField :label="t('board.cfgTitleWeight')">
-            <UiSelect block :model-value="appearance.titleWeight ?? 'medium'" :options="weightItems" @update:model-value="(v: string) => setAppearance({ titleWeight: v as NonNullable<BoardWidget['appearance']>['titleWeight'] })" />
-          </UiField>
-        </div>
-        <UiField :label="t('board.cfgTitleSize')">
-          <UiInput block :model-value="String(appearance.titleSize ?? 12)" type="number" @update:model-value="(v: string) => setAppearance({ titleSize: Number(v) || 12 })" />
-        </UiField>
-        <UiField :label="t('board.cfgTitleColor')">
-          <UiColorPicker :model-value="appearance.titleColor ?? ''" @update:model-value="(v: string) => setAppearance({ titleColor: v })" />
-        </UiField>
-        <UiToggle :model-value="Boolean(appearance.titleDivider)" :label="t('board.cfgTitleDivider')" show-label @update:model-value="(v: boolean) => setAppearance({ titleDivider: v })" />
-
-        <div class="my-1 h-px" style="background: var(--border-default)"></div>
-
-        <!-- —— 背景 —— -->
-        <div class="text-[11px] font-600" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.secBackground') }}</div>
-        <UiField :label="t('board.cfgBgMode')">
-          <UiSegmented block :model-value="appearance.bgMode ?? 'theme'" :items="bgModeItems" size="sm" @update:model-value="(v: string) => setAppearance({ bgMode: v as NonNullable<BoardWidget['appearance']>['bgMode'] })" />
-        </UiField>
-        <UiField v-if="appearance.bgMode === 'solid'" :label="t('board.cfgBgColor')">
-          <UiColorPicker :model-value="appearance.bgColor ?? ''" :theme-fallback="false" @update:model-value="(v: string) => setAppearance({ bgColor: v })" />
-        </UiField>
-        <template v-if="appearance.bgMode === 'gradient'">
-          <UiField :label="t('board.cfgGradientFrom')">
-            <UiColorPicker :model-value="appearance.bgGradient?.[0] ?? ''" :theme-fallback="false" @update:model-value="(v: string) => setAppearance({ bgGradient: [v, appearance.bgGradient?.[1] ?? '#ffffff'] })" />
-          </UiField>
-          <UiField :label="t('board.cfgGradientTo')">
-            <UiColorPicker :model-value="appearance.bgGradient?.[1] ?? ''" :theme-fallback="false" @update:model-value="(v: string) => setAppearance({ bgGradient: [appearance.bgGradient?.[0] ?? '#6366f1', v] })" />
-          </UiField>
-        </template>
-
-        <div class="my-1 h-px" style="background: var(--border-default)"></div>
-
-        <!-- —— 边框与间距 —— -->
-        <div class="text-[11px] font-600" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.secBorder') }}</div>
-        <div class="grid grid-cols-2 gap-2">
-          <UiField :label="t('board.cfgBorderWidth')">
-            <UiInput block :model-value="String(appearance.borderWidth ?? 0)" type="number" @update:model-value="(v: string) => setAppearance({ borderWidth: Math.max(0, Number(v) || 0) })" />
-          </UiField>
-          <UiField :label="t('board.cfgBorderStyle')">
-            <UiSelect block :model-value="appearance.borderStyle ?? 'solid'" :options="borderStyleItems" @update:model-value="(v: string) => setAppearance({ borderStyle: v as NonNullable<BoardWidget['appearance']>['borderStyle'] })" />
-          </UiField>
-        </div>
-        <UiField :label="t('board.cfgBorderColor')">
-          <UiColorPicker :model-value="appearance.borderColor ?? ''" @update:model-value="(v: string) => setAppearance({ borderColor: v })" />
-        </UiField>
-        <div class="grid grid-cols-2 gap-2">
-          <UiField :label="t('board.cfgRadius')">
-            <UiInput block :model-value="String(appearance.radius ?? 8)" type="number" @update:model-value="(v: string) => setAppearance({ radius: Math.max(0, Number(v) || 0) })" />
-          </UiField>
-          <UiField :label="t('board.cfgPadding')">
-            <UiInput block :model-value="String(appearance.padding ?? 0)" type="number" @update:model-value="(v: string) => setAppearance({ padding: Math.max(0, Number(v) || 0) })" />
-          </UiField>
-        </div>
-        <UiField :label="t('board.cfgShadow')">
-          <UiSegmented block :model-value="appearance.shadow ?? 'sm'" :items="shadowItems" size="sm" @update:model-value="(v: string) => setAppearance({ shadow: v as NonNullable<BoardWidget['appearance']>['shadow'] })" />
-        </UiField>
+        <!-- —— 卡片外观（标题区/标题框/背景/边框与间距）—— -->
+        <!-- 控件抽到 WidgetAppearanceForm：板级「默认外观」弹窗复用同一套表单，避免字段漂移 -->
+        <WidgetAppearanceForm :value="appearance" show-lock @patch="setAppearance" />
 
         <div class="my-1 h-px" style="background: var(--border-default)"></div>
 
@@ -862,6 +809,35 @@ let diagTimer = 0
         <div v-if="widget.type === 'kpi'" class="text-[11px]" style="color: var(--text-tertiary, var(--text-secondary))">
           {{ t('board.kpiMiniHint') }}
         </div>
+        <!-- —— 数值卡字号与颜色（KPI / KPI 网格共用） —— -->
+        <template v-if="widget.type === 'kpi' || widget.type === 'kpiGrid'">
+          <div class="my-1 h-px" style="background: var(--border-default)"></div>
+          <div class="text-[11px] font-600" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.secValueFont') }}</div>
+          <div class="grid grid-cols-2 gap-2">
+            <UiField :label="t('board.cfgValueSize')">
+              <UiInput
+                block
+                type="number"
+                placeholder="auto"
+                :model-value="widget.style.valueSize ?? ''"
+                @update:model-value="(v: string) => setStyle({ valueSize: v === '' ? undefined : Math.max(0, Number(v) || 0) })"
+              />
+            </UiField>
+            <UiField :label="t('board.cfgLabelSize')">
+              <UiInput
+                block
+                type="number"
+                placeholder="11"
+                :model-value="widget.style.labelSize ?? ''"
+                @update:model-value="(v: string) => setStyle({ labelSize: v === '' ? undefined : Math.max(0, Number(v) || 0) })"
+              />
+            </UiField>
+          </div>
+          <UiField :label="t('board.cfgValueColor')">
+            <UiColorPicker :model-value="widget.style.valueColor ?? ''" @update:model-value="(v: string) => setStyle({ valueColor: v || undefined })" />
+          </UiField>
+          <div class="text-[11px]" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.cfgValueSizeHint') }}</div>
+        </template>
         <UiField :label="t('board.cfgDecimals')">
           <UiInput block :model-value="String(widget.style.decimals ?? 0)" type="number" @update:model-value="(v: string) => setStyle({ decimals: Number(v) || 0 })" />
         </UiField>
@@ -881,6 +857,38 @@ let diagTimer = 0
             show-label
             @update:model-value="(v: boolean) => setStyle({ dataZoom: v })"
           />
+
+          <!-- —— 字号 / 数据标签（全部图表形态共用） —— -->
+          <div class="my-1 h-px" style="background: var(--border-default)"></div>
+          <div class="text-[11px] font-600" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.secChartFont') }}</div>
+          <div class="grid grid-cols-2 gap-2">
+            <UiField :label="t('board.cfgLegendSize')">
+              <UiInput block type="number" placeholder="11" :model-value="widget.style.legendSize ?? ''" @update:model-value="(v: string) => setStyle({ legendSize: v === '' ? undefined : Math.max(6, Number(v) || 11) })" />
+            </UiField>
+            <UiField :label="t('board.cfgTooltipSize')">
+              <UiInput block type="number" placeholder="12" :model-value="widget.style.tooltipSize ?? ''" @update:model-value="(v: string) => setStyle({ tooltipSize: v === '' ? undefined : Math.max(8, Number(v) || 12) })" />
+            </UiField>
+          </div>
+          <UiToggle :model-value="widget.style.dataLabelShow ?? false" :label="t('board.cfgDataLabel')" show-label @update:model-value="(v: boolean) => setStyle({ dataLabelShow: v })" />
+          <template v-if="widget.style.dataLabelShow">
+            <div class="grid grid-cols-2 gap-2">
+              <UiField :label="t('board.cfgDataLabelSize')">
+                <UiInput block type="number" placeholder="11" :model-value="widget.style.dataLabelSize ?? ''" @update:model-value="(v: string) => setStyle({ dataLabelSize: v === '' ? undefined : Math.max(6, Number(v) || 11) })" />
+              </UiField>
+              <UiField :label="t('board.cfgDataLabelPos')">
+                <UiSelect
+                  block
+                  :model-value="widget.style.dataLabelPos ?? 'top'"
+                  :options="[
+                    { label: t('board.posTop'), value: 'top' },
+                    { label: t('board.posInside'), value: 'inside' },
+                    { label: t('board.posBottom'), value: 'bottom' }
+                  ]"
+                  @update:model-value="(v: string | number) => setStyle({ dataLabelPos: v as BoardWidget['style']['dataLabelPos'] })"
+                />
+              </UiField>
+            </div>
+          </template>
 
           <!-- —— 坐标轴 / 图例 / 参考线 / 动画 —— -->
           <template v-if="['line', 'area', 'bar', 'scatter', 'combo', 'heatmap'].includes(widget.chartKind ?? '')">
@@ -902,6 +910,35 @@ let diagTimer = 0
                 @update:model-value="(v: string | number) => setStyle({ axisRotate: Number(v) || 0 })"
               />
             </UiField>
+            <div class="grid grid-cols-2 gap-2">
+              <UiField :label="t('board.cfgAxisLabelSize')">
+                <UiInput block type="number" placeholder="10" :model-value="widget.style.axisLabelSize ?? ''" @update:model-value="(v: string) => setStyle({ axisLabelSize: v === '' ? undefined : Math.max(6, Number(v) || 10) })" />
+              </UiField>
+              <UiField :label="t('board.cfgAxisNameSize')">
+                <UiInput block type="number" placeholder="10" :model-value="widget.style.axisNameSize ?? ''" @update:model-value="(v: string) => setStyle({ axisNameSize: v === '' ? undefined : Math.max(6, Number(v) || 10) })" />
+              </UiField>
+            </div>
+            <UiField :label="t('board.cfgXAxisName')">
+              <UiInput block :model-value="widget.style.xAxisName ?? ''" :placeholder="t('board.cfgXAxisNameHint')" @update:model-value="(v: string) => setStyle({ xAxisName: v || undefined })" />
+            </UiField>
+            <div class="grid grid-cols-2 gap-2">
+              <UiField :label="t('board.cfgGridStyle')">
+                <UiSelect
+                  block
+                  :model-value="widget.style.gridStyle ?? 'solid'"
+                  :options="[
+                    { label: t('board.borderSolid'), value: 'solid' },
+                    { label: t('board.borderDashed'), value: 'dashed' },
+                    { label: t('board.borderDotted'), value: 'dotted' }
+                  ]"
+                  @update:model-value="(v: string | number) => setStyle({ gridStyle: v as BoardWidget['style']['gridStyle'] })"
+                />
+              </UiField>
+              <div class="flex flex-col justify-end gap-1 pb-1">
+                <UiToggle :model-value="widget.style.gridShow ?? true" :label="t('board.cfgGridShow')" show-label @update:model-value="(v: boolean) => setStyle({ gridShow: v })" />
+                <UiToggle :model-value="Boolean(widget.style.zeroLine)" :label="t('board.cfgZeroLine')" show-label @update:model-value="(v: boolean) => setStyle({ zeroLine: v })" />
+              </div>
+            </div>
             <UiToggle :model-value="widget.style.legendShow ?? false" :label="t('board.cfgLegendShow')" show-label @update:model-value="(v: boolean) => setStyle({ legendShow: v })" />
             <UiField v-if="widget.style.legendShow" :label="t('board.cfgLegendPos')">
               <UiSelect
@@ -915,16 +952,148 @@ let diagTimer = 0
                 @update:model-value="(v: string | number) => setStyle({ legendPos: v as BoardWidget['style']['legendPos'] })"
               />
             </UiField>
+            <!-- —— 参考线（多值，可配颜色/线型/粗细） —— -->
+            <div class="text-[11px] font-600" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.secReference') }}</div>
+            <div
+              v-for="(row, i) in markLineRows"
+              :key="i"
+              class="flex flex-col gap-1.5 rounded border p-1.5"
+              style="border-color: var(--border-default)"
+            >
+              <div class="grid grid-cols-2 gap-1.5">
+                <UiField :label="t('board.cfgMarkValue')">
+                  <UiInput block type="number" placeholder="—" :model-value="row.value" @update:model-value="(v: string) => patchMarkLineRow(i, { value: Number(v) || 0 })" />
+                </UiField>
+                <UiField :label="t('board.cfgMarkLabel')">
+                  <UiInput block :model-value="row.label ?? ''" placeholder="目标" @update:model-value="(v: string) => patchMarkLineRow(i, { label: v || undefined })" />
+                </UiField>
+              </div>
+              <div class="grid grid-cols-2 gap-1.5">
+                <UiField :label="t('board.cfgMarkColor')">
+                  <UiColorPicker :model-value="row.color ?? ''" :theme-fallback="false" @update:model-value="(v: string) => patchMarkLineRow(i, { color: v || undefined })" />
+                </UiField>
+                <div class="flex items-end gap-1">
+                  <UiSelect
+                    block
+                    :model-value="row.style ?? 'dashed'"
+                    :options="[
+                      { label: t('board.borderSolid'), value: 'solid' },
+                      { label: t('board.borderDashed'), value: 'dashed' },
+                      { label: t('board.borderDotted'), value: 'dotted' }
+                    ]"
+                    @update:model-value="(v: string | number) => patchMarkLineRow(i, { style: v as MarkLineSpec['style'] })"
+                  />
+                  <UiIconButton icon="trash" size="sm" :title="t('common.delete')" @click="removeMarkLine(i)" />
+                </div>
+              </div>
+            </div>
+            <UiButton size="sm" variant="ghost" @click="addMarkLine">+ {{ t('board.cfgMarkAdd') }}</UiButton>
+
+            <!-- —— 参考区间（两值之间着色） —— -->
             <div class="grid grid-cols-2 gap-2">
-              <UiField :label="t('board.cfgMarkValue')">
-                <UiInput block :model-value="widget.style.markLine?.value ?? ''" type="number" placeholder="—" @update:model-value="(v: string) => setStyle({ markLine: v === '' ? null : { value: Number(v), label: (widget as NonNullable<typeof widget>).style.markLine?.label } })" />
+              <UiField :label="t('board.cfgAreaFrom')">
+                <UiInput
+                  block
+                  type="number"
+                  placeholder="—"
+                  :model-value="widget.style.markArea?.from ?? ''"
+                  @update:model-value="(v: string) => setMarkAreaPart({ from: v === '' ? '' : Number(v) || 0 })"
+                />
               </UiField>
-              <UiField :label="t('board.cfgMarkLabel')">
-                <UiInput block :model-value="widget.style.markLine?.label ?? ''" placeholder="目标" @update:model-value="(v: string) => { const ml = (widget as NonNullable<typeof widget>).style.markLine; setStyle({ markLine: ml ? { ...ml, label: v || undefined } : null }) }" />
+              <UiField :label="t('board.cfgAreaTo')">
+                <UiInput
+                  block
+                  type="number"
+                  placeholder="—"
+                  :model-value="widget.style.markArea?.to ?? ''"
+                  @update:model-value="(v: string) => setMarkAreaPart({ to: v === '' ? '' : Number(v) || 0 })"
+                />
               </UiField>
             </div>
+            <UiField :label="t('board.cfgAreaLabel')">
+              <UiInput block :model-value="widget.style.markArea?.label ?? ''" :placeholder="t('board.cfgAreaLabelHint')" @update:model-value="(v: string) => setMarkAreaPart({ label: v })" />
+            </UiField>
+
             <UiToggle :model-value="widget.style.animation ?? true" :label="t('board.cfgAnimation')" show-label @update:model-value="(v: boolean) => setStyle({ animation: v })" />
           </template>
+        </template>
+
+        <!-- —— 表格排版 —— -->
+        <template v-if="widget.type === 'table'">
+          <div class="my-1 h-px" style="background: var(--border-default)"></div>
+          <div class="text-[11px] font-600" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.secTable') }}</div>
+          <div class="grid grid-cols-2 gap-2">
+            <UiField :label="t('board.cfgTableHeaderSize')">
+              <UiInput block type="number" placeholder="11" :model-value="widget.style.tableHeaderSize ?? ''" @update:model-value="(v: string) => setStyle({ tableHeaderSize: v === '' ? undefined : Math.max(6, Number(v) || 11) })" />
+            </UiField>
+            <UiField :label="t('board.cfgTableCellSize')">
+              <UiInput block type="number" placeholder="12" :model-value="widget.style.tableCellSize ?? ''" @update:model-value="(v: string) => setStyle({ tableCellSize: v === '' ? undefined : Math.max(6, Number(v) || 12) })" />
+            </UiField>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <UiField :label="t('board.cfgTableHeaderColor')">
+              <UiColorPicker :model-value="widget.style.tableHeaderColor ?? ''" @update:model-value="(v: string) => setStyle({ tableHeaderColor: v || undefined })" />
+            </UiField>
+            <UiField :label="t('board.cfgTableHeaderBg')">
+              <UiColorPicker :model-value="widget.style.tableHeaderBg ?? ''" :theme-fallback="false" @update:model-value="(v: string) => setStyle({ tableHeaderBg: v || undefined })" />
+            </UiField>
+          </div>
+          <UiField :label="t('board.cfgTableDensity')">
+            <UiSegmented
+              block
+              :model-value="widget.style.tableDensity ?? 'normal'"
+              :items="[
+                { label: t('board.densityCompact'), value: 'compact' },
+                { label: t('board.densityNormal'), value: 'normal' },
+                { label: t('board.densityRelaxed'), value: 'relaxed' }
+              ]"
+              size="sm"
+              @update:model-value="(v: string) => setStyle({ tableDensity: v as BoardWidget['style']['tableDensity'] })"
+            />
+          </UiField>
+          <UiToggle :model-value="Boolean(widget.style.tableZebra)" :label="t('board.cfgTableZebra')" show-label @update:model-value="(v: boolean) => setStyle({ tableZebra: v })" />
+        </template>
+
+        <!-- —— 文本卡排版 —— -->
+        <template v-if="widget.type === 'text'">
+          <div class="my-1 h-px" style="background: var(--border-default)"></div>
+          <div class="text-[11px] font-600" style="color: var(--text-tertiary, var(--text-secondary))">{{ t('board.secText') }}</div>
+          <div class="grid grid-cols-2 gap-2">
+            <UiField :label="t('board.cfgTextAlign')">
+              <UiSegmented
+                block
+                class="[&_.p-togglebutton.p-togglebutton]:!h-[30px]"
+                :model-value="widget.style.textAlign ?? 'left'"
+                :items="[
+                  { label: t('board.alignLeft'), value: 'left' },
+                  { label: t('board.alignCenter'), value: 'center' },
+                  { label: t('board.alignRight'), value: 'right' }
+                ]"
+                size="sm"
+                @update:model-value="(v: string) => setStyle({ textAlign: v as BoardWidget['style']['textAlign'] })"
+              />
+            </UiField>
+            <UiField :label="t('board.cfgTextVAlign')">
+              <UiSelect
+                block
+                :model-value="widget.style.textVAlign ?? 'top'"
+                :options="[
+                  { label: t('board.posTop'), value: 'top' },
+                  { label: t('board.posMiddle'), value: 'middle' },
+                  { label: t('board.posBottom'), value: 'bottom' }
+                ]"
+                @update:model-value="(v: string | number) => setStyle({ textVAlign: v as BoardWidget['style']['textVAlign'] })"
+              />
+            </UiField>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <UiField :label="t('board.cfgTextSize')">
+              <UiInput block type="number" placeholder="12" :model-value="widget.style.textSize ?? ''" @update:model-value="(v: string) => setStyle({ textSize: v === '' ? undefined : Math.max(8, Number(v) || 12) })" />
+            </UiField>
+            <UiField :label="t('board.cfgTextLineHeight')">
+              <UiInput block type="number" step="0.1" placeholder="1.6" :model-value="widget.style.textLineHeight ?? ''" @update:model-value="(v: string) => setStyle({ textLineHeight: v === '' ? undefined : Math.max(1, Number(v) || 1.6) })" />
+            </UiField>
+          </div>
         </template>
         <UiToggle v-if="widget.type === 'progress'" :model-value="Boolean(widget.style.donut)" :label="t('board.cfgDonutProgress')" show-label @update:model-value="(v: boolean) => setStyle({ donut: v ? 1 : 0 })" />
       </div>

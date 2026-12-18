@@ -18,7 +18,9 @@ import WidgetProgress from './WidgetProgress.vue'
 import WidgetKpiGrid from './WidgetKpiGrid.vue'
 import WidgetIframe from './WidgetIframe.vue'
 import UiIconButton from '@/ui/UiIconButton.vue'
-import { resolveAppearance, appearanceStyle } from '@/lib/board-style'
+import UiIcon from '@/ui/UiIcon.vue'
+import { ICONS, type IconName } from '@/ui/icons'
+import { resolveAppearance, appearanceStyle, titleFrameStyle } from '@/lib/board-style'
 import { useBoardStore } from '@/stores/board'
 
 const props = defineProps<{
@@ -65,6 +67,19 @@ const TITLE_ALIGN: Record<string, string> = {
   center: 'text-center',
   right: 'text-right'
 }
+
+/** 标题行（图标 + 文字）横向对齐：图标要跟着标题一起走，text-align 管不到 flex 子项 */
+const TITLE_JUSTIFY: Record<string, string> = {
+  left: 'justify-start',
+  center: 'justify-center',
+  right: 'justify-end'
+}
+
+/** 标题图标：只认已登记的 PrimeIcons（库里脏值 / 旧名字一律当无图标，不炸渲染） */
+const titleIconName = computed<IconName | null>(() => {
+  const name = appearance.value.titleIcon
+  return name && name in ICONS ? (name as IconName) : null
+})
 </script>
 
 <template>
@@ -90,16 +105,24 @@ const TITLE_ALIGN: Record<string, string> = {
       <UiIconButton icon="download" size="sm" :title="$t('board.exportWidgetPng')" @click.stop="emit('exportImage')" />
     </div>
 
-    <!-- 壳层标题区（titleShow 显式 false 才隐藏；副标题/对齐/分隔线） -->
+    <!-- 壳层标题区（titleShow 显式 false 才隐藏；图标/副标题/对齐/分隔线/标题框） -->
     <div v-if="appearance.titleShow" class="flex-none px-3 pt-2" :class="TITLE_ALIGN[appearance.titleAlign] ?? 'text-left'"
       :style="{ color: appearance.titleColor }">
-      <div class="truncate leading-tight" :style="{ fontSize: `${appearance.titleSize}px`, fontWeight: appearance.titleWeight }">
-        {{ widget.title }}
+      <!-- 标题框：边框/圆角/阴影/内背景都来自外观配置；未配置时不产生任何样式 -->
+      <div :style="titleFrameStyle(appearance)" :data-testid="appearance.titleFrame ? 'board-title-frame' : undefined">
+        <div
+          class="flex min-w-0 items-center gap-1.5 leading-tight"
+          :class="TITLE_JUSTIFY[appearance.titleAlign] ?? 'justify-start'"
+          :style="{ fontSize: `${appearance.titleSize}px`, fontWeight: appearance.titleWeight }"
+        >
+          <UiIcon v-if="titleIconName" :name="titleIconName" :size="appearance.titleSize + 2" class="flex-none" />
+          <span class="min-w-0 truncate">{{ widget.title }}</span>
+        </div>
+        <div v-if="appearance.subtitle" class="mt-0.5 truncate text-[11px] font-normal opacity-80">
+          {{ appearance.subtitle }}
+        </div>
+        <div v-if="appearance.titleDivider" class="mt-1.5 h-px w-full" style="background: var(--border-default)"></div>
       </div>
-      <div v-if="appearance.subtitle" class="mt-0.5 truncate text-[11px] font-normal opacity-80">
-        {{ appearance.subtitle }}
-      </div>
-      <div v-if="appearance.titleDivider" class="mt-1.5 h-px w-full" style="background: var(--border-default)"></div>
     </div>
 
     <!-- 内容区（padding 外观生效；内容组件只管数据渲染） -->

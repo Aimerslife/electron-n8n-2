@@ -55,6 +55,11 @@ export const CH = {
     export: 'setting:export',
     import: 'setting:import'
   },
+  // 飞书应用机器人（全局唯一凭据；按 open_id 给个人发私聊卡片）
+  feishu: {
+    /** 连通性测试：缺省只验证 App ID/Secret 能否换 token；带 openId 则真发一条私聊卡片 */
+    test: 'feishu:test'
+  },
   // 全局变量（应用级环境变量）：加密存储，渲染层只见变量名清单
   env: {
     list: 'env:list',

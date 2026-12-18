@@ -12,7 +12,9 @@ import type {
   BrowserDownloadStatus,
   Credential,
   DataSource,
+  DataSourceReference,
   DataSourceType,
+  FeishuAppSettings,
   McpSettings,
   PopupPolicy,
   Project,
@@ -559,16 +561,24 @@ export interface ApiMap {
   'setting:get': { req: void; res: AppSettings }
   /** ai 段放宽：apiKey 明文仅存在于传输，主进程加密后写 apiKeyEnc，不进入渲染层类型 */
   'setting:update': {
-    req: Partial<Omit<AppSettings, 'ai' | 'mcp'>> & {
+    req: Partial<Omit<AppSettings, 'ai' | 'mcp' | 'feishuApp'>> & {
       ai?: Partial<AiSettings> & { apiKey?: string }
       /** mcp 段放宽：字段可选，主进程折叠回填现值；token 传空串 = 重新生成 */
       mcp?: Partial<McpSettings>
+      /** 飞书应用机器人：appSecret 明文仅存在于传输，主进程加密后写 appSecretEnc */
+      feishuApp?: Partial<FeishuAppSettings> & { appSecret?: string }
     }
     res: AppSettings
   }
   'setting:reset': { req: void; res: AppSettings }
   'setting:export': { req: void; res: string | null }
   'setting:import': { req: void; res: AppSettings | null }
+
+  // --- feishu（应用机器人：按 open_id 直发私聊卡片）---
+  'feishu:test': {
+    req: { openId?: string }
+    res: { ok: boolean; message: string; latencyMs: number }
+  }
 
   // --- env（全局变量：safeStorage 加密落盘，明文只出现在保存的那一次请求里）---
   'env:list': { req: void; res: { keys: string[] } }
@@ -737,10 +747,10 @@ export interface ApiMap {
     req: { baseSourceId: string; steps: PreprocessStep[]; limit?: number }
     res: DataSourcePreviewResult
   }
-  /** 删除前引用检查：哪些工作流的节点配置里引用了该数据源 */
+  /** 删除前引用检查：工作流节点 / 看板卡片 / 数据视图 / 报告块里引用了该数据源的位置 */
   'datasource:references': {
     req: { id: string }
-    res: Array<{ workflowId: string; workflowName: string }>
+    res: DataSourceReference[]
   }
   /** 回写连接测试结果（卡片健康徽标） */
   'datasource:reportTest': {
